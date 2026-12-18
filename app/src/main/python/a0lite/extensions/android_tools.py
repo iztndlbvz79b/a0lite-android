@@ -136,9 +136,11 @@ def scoped(path: str, base: Path | None = None) -> Path:
     if not p.is_absolute():
         p = base / p
     p = p.resolve()
+    # the one rule: the resolved path stays under the workspace. On the device HOME is the
+    # workspace's PARENT (files/workspace), so a HOME check here would refuse everything;
+    # the private files (config, history, secrets) live outside the workspace and are kept
+    # out by this check alone.
     if p != base and base not in p.parents:
-        raise PermissionError(f"path outside the workspace: {path}")
-    if home != base and (p == home or home in p.parents):
         raise PermissionError(f"path outside the workspace: {path}")
     return p
 
@@ -209,7 +211,7 @@ def grants_cleared(call) -> None:
 
 # --- bash: the terminal extension's Shell, framed with an exit-code sentinel ---------------------
 
-_BASH_SESSION = 90  # terminal sessions are small numbers; a high one cannot collide
+_BASH_SESSION = 900_001  # far above the terminal tool's session numbers: no collision
 _EXIT_RE = re.compile(r"__A0EXIT:(\d+)__")
 _last_failed: str = ""  # a session that died is restarted on the next call
 
@@ -324,10 +326,11 @@ async def _edit(command: str, target: Path, shown: str, view_range=None, old_str
         if target.stat().st_size > EDIT_CAP:
             return Result(f"Error: file is larger than 200 KB: view a range or a smaller file ({shown})", False)
         text = target.read_text("utf-8", errors="replace")
+        masked = redact_text(text)  # reads are masked; the file itself is never touched
         if view_range:
             first, last = (int(view_range[0]), int(view_range[1])) if len(view_range) == 2 else (1, 1 << 30)
-            return _numbered(text, first, last)
-        return _numbered(text)
+            return _numbered(masked, first, last)
+        return _numbered(masked)
     if command == "create":
         if file_text is None:
             return Result("Error: create needs file_text.", False)
@@ -337,7 +340,7 @@ async def _edit(command: str, target: Path, shown: str, view_range=None, old_str
             if not await ask_once("text_editor_overwrite", {"path": shown, "size": target.stat().st_size}):
                 return Result("Error: the user declined the overwrite.", False)
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(redact_text(str(file_text)), "utf-8")
+        target.write_text(str(file_text), "utf-8")  # verbatim: masking a write would corrupt the file
         return f"Created {shown} ({len(file_text)} characters)."
     if command == "str_replace":
         if target.stat().st_size > EDIT_CAP:
@@ -350,7 +353,7 @@ async def _edit(command: str, target: Path, shown: str, view_range=None, old_str
             return Result(f"Error: old_str not found in {shown}. Nothing was changed.", False)
         if count > 1:
             return Result(f"Error: old_str matches {count} places in {shown}: it must match exactly one. Nothing was changed.", False)
-        target.write_text(text.replace(str(old_str), redact_text(str(new_str or ""))), "utf-8")
+        target.write_text(text.replace(str(old_str), str(new_str or "")), "utf-8")
         return f"Replaced 1 place in {shown}."
     if command == "insert":
         if target.stat().st_size > EDIT_CAP:
@@ -446,8 +449,13 @@ def _plans(body: str) -> list[tuple[str, Path, str | None]]:
         elif current[0] == "Delete" and line.strip():
             raise ValueError("Delete File takes no lines")
     plans: list[tuple[str, Path, str | None]] = []
+    seen: set[str] = set()
     for action, raw, lines in entries:
         target = scoped(raw)
+        key = str(target).lower() if os.name == "nt" else str(target)
+        if key in seen:  # two entries for one file would silently drop the first's changes
+            raise ValueError(f"the patch touches {raw} twice: split it into two patches")
+        seen.add(key)
         if action == "Add":
             plans.append(("Add", target, "\n".join(lines)))
         elif action == "Delete":
@@ -691,11 +699,12 @@ async def list_dir(path: str = "", depth: int = 1) -> str | Result:
 # --- web_fetch: HTTPS GET, no cookies, SSRF-guarded, HTML to text --------------------------------
 
 _ALLOW_LOCAL = False  # a host-bench test hook: real devices refuse private addresses always
-_PRIVATE = re.compile(r"^(10\.|127\.|169\.254\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|0\.|::1$|f[cd]|fe80)")
 
 
 def _guard_url(raw: str) -> None:
     """Refuse non-HTTPS, localhost, private and link-local targets, also after redirects."""
+    import ipaddress
+
     parts = urllib.parse.urlsplit(str(raw or ""))
     if parts.scheme not in ("https",) and not (_ALLOW_LOCAL and parts.scheme == "http"):
         raise ValueError(f"only https:// URLs are fetched: {raw}")
@@ -708,7 +717,11 @@ def _guard_url(raw: str) -> None:
         raise ValueError(f"cannot resolve {host}: {e}")
     for info in infos:
         ip = info[4][0]
-        if _PRIVATE.match(ip) or ip.startswith("127."):
+        try:  # ipaddress covers the IPv4-mapped IPv6 forms (::ffff:127.0.0.1) a regex misses
+            addr = ipaddress.ip_address(ip.split("%", 1)[0])
+        except ValueError:
+            raise ValueError(f"refusing an unparseable address: {host}")
+        if addr.is_private or addr.is_loopback or addr.is_link_local or addr.is_reserved or addr.is_multicast:
             raise ValueError(f"refusing a private or local address: {host}")
 
 
@@ -861,6 +874,7 @@ async def code_execution(code: str = "") -> str | Result:
 
 _CORE_TOOLS = {"bash", "text_editor", "apply_patch", "file_search", "list_dir", "web_fetch", "tool_search", "terminal"}
 _deferred: set[str] = set()  # tools whose schemas the model has not asked for yet
+_loaded: set[str] = set()  # tools tool_search handed over: they stay for the rest of the chat
 
 
 @tool("tool_search", "Find and enable tools by what they do, when many tools are available. "
@@ -883,6 +897,7 @@ async def tool_search(query: str = "") -> str | Result:
     found.sort()
     for _, name, _ in found[:12]:
         _deferred.discard(name)
+        _loaded.add(name)
     if not found:
         return "No tools match. The always-loaded tools are: " + ", ".join(sorted(_CORE_TOOLS)) + "."
     return "\n".join(f"{name}: {description}" for _, name, description in found[:12])
@@ -904,12 +919,14 @@ def schema_gate(call, proceed):
     _deferred.intersection_update(known)
     if _estimate(base) <= 3_000 or "tool_search" not in known:
         return base
+    keep = _CORE_TOOLS | _loaded
     gate, rest = [], []
     for schema in base:
         name = (schema.get("function") or {}).get("name", "")
-        (gate if name in _CORE_TOOLS else rest).append(schema)
-    _deferred.update(name for schema in rest if (name := (schema.get("function") or {}).get("name", "")))
-    return gate + [schema for schema in base if (schema.get("function") or {}).get("name") == "tool_search"]
+        (gate if name in keep else rest).append(schema)
+    _deferred.update(name for schema in rest
+                     if (name := (schema.get("function") or {}).get("name", "")) and name not in _loaded)
+    return gate
 
 
 # --- Behavior: concurrency classes, malformed arguments ------------------------------------------

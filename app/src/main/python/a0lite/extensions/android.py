@@ -753,6 +753,8 @@ def _plan_segments(command: str) -> list[str] | None:
             current.append(ch)
             if ch == quote:
                 quote = ""
+            elif quote == '"' and (ch == "`" or command.startswith("$(", i)):
+                return None  # real sh expands these inside double quotes too
             i += 1
             continue
         if ch in "'\"":
@@ -790,6 +792,8 @@ def _plan_segment_reason(segment: str) -> str | None:
         tokens = tokens[1:]  # VAR=value prefixes change nothing
     if not tokens:
         return None
+    if "/" in tokens[0] or "\\" in tokens[0]:
+        return "path-based command names are refused"  # a planted ./cat is not cat
     name = tokens[0].rsplit("/", 1)[-1]
     if name == "env":  # `env` alone prints; `env CMD` runs CMD: CMD must be allowlisted too
         rest = tokens[1:]
@@ -797,6 +801,8 @@ def _plan_segment_reason(segment: str) -> str | None:
             rest = rest[1:]
         if not rest:
             return None
+        if "/" in rest[0] or "\\" in rest[0]:
+            return "path-based command names are refused"
         name = rest[0].rsplit("/", 1)[-1]
     if name in _PLAN_BANNED_NAMES:
         return f"{name} is not read-only"

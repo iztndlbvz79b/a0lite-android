@@ -93,6 +93,15 @@ def main() -> None:
         check("quoted redirection stays allowed", False, "bash", "grep 'a>b' file")
         check("unbalanced quotes refused", True, "bash", "echo 'unterminated")
         check("empty command refused in plan", True, "bash", ";")
+
+        # regression: substitution inside DOUBLE quotes expands in real sh, so it is refused
+        # (single quotes keep it literal and stay allowed)
+        check("double-quoted substitution refused", True, "bash", 'echo "$(touch pwned.txt)"')
+        check("double-quoted backtick refused", True, "bash", 'echo "`touch x`"')
+        check("single-quoted substitution stays allowed", False, "bash", "echo '$(touch safe.txt)'")
+        check("path-qualified name refused", True, "bash", "./cat evil.sh")
+        check("path-qualified name refused 2", True, "bash", "/bin/sh -c ls")
+        check("env path-qualified refused", True, "bash", "env ./rm -rf /")
     finally:
         set_mode("build")
 

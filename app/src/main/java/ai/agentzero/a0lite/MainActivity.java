@@ -1494,25 +1494,28 @@ public class MainActivity extends Activity {
             final String payload = json;
             runUi(() -> {
                 java.util.List<String> names = new java.util.ArrayList<>();
+                java.util.List<String> paths = new java.util.ArrayList<>();
                 try {
                     JSONArray files = new JSONObject(payload).optJSONArray("files");
                     for (int i = 0; files != null && i < files.length(); i++) {
                         JSONObject f = files.getJSONObject(i);
+                        paths.add(f.optString("path"));
                         names.add(f.optString("path") + "  (" + f.optLong("size", 0) + " B)");
                     }
                 } catch (Exception ignored) {
                 }
                 if (names.isEmpty()) {
                     names.add("(no memory files)");
+                    paths.add("");
                 }
+                final java.util.List<String> thePaths = paths;
                 new android.app.AlertDialog.Builder(this)
                         .setTitle("Memory")
                         .setItems(names.toArray(new String[0]), (d, w) -> {
-                            String picked = names.get(w);
-                            if (picked.startsWith("(")) {
+                            if (w >= thePaths.size() || thePaths.get(w).isEmpty()) {
                                 return;
                             }
-                            memoryEditor(picked.substring(0, picked.lastIndexOf("  ")));
+                            memoryEditor(thePaths.get(w)); // the real path, not a parsed label
                         })
                         .setNeutralButton("Clear memory", (d, w) -> new android.app.AlertDialog.Builder(this)
                                 .setMessage("Delete all memory files?")

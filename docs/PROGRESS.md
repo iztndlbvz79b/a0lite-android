@@ -150,3 +150,26 @@ Crash reporting re-enabled:
 - Rebuilt: the token is baked into BuildConfig; crash reporting now sends (uncaught
   exceptions, unclean exits, failed boot/submit). v0.17.0 release asset replaced with the
   reporting-enabled APK (sha256 a10d3ffebe4908d5dc78db33b82a8c55c722e1af40a6f4adb6daef819dc4c171).
+
+Code review (sub-agent code-reviewer) — VERDICT was BLOCK; all verified bugs fixed:
+- HIGH: scoped() refused every workspace path on the device (HOME is the workspace's parent
+  there). The HOME clause is gone; the stay-under-workspace rule alone guards the private
+  files. Verified with the device layout simulated.
+- HIGH: plan-mode bypass — command substitution inside double quotes was allowed; now
+  refused (single quotes stay literal). Regression-tested.
+- MED: SSRF via IPv4-mapped IPv6 (::ffff:127.0.0.1); _guard_url now classifies resolved
+  addresses with ipaddress (private/loopback/link-local/reserved/multicast).
+- MED: apply_patch silently dropped changes when one file was patched twice; duplicate
+  targets are now refused.
+- MED: text_editor redacted file WRITES (corrupting files); writes are verbatim now, READS
+  are masked (spec 5.4).
+- MED: redact-before-truncate order fixed in bash; code_execution timeout/error paths now
+  redacted.
+- MED: tool_search-loaded schemas were re-deferred on the next turn; a _loaded set keeps
+  them for the rest of the chat.
+- LOW: path-qualified command names (./cat) refused in Plan mode; bash session moved to
+  900001 (no terminal collision); memoryDialog passes the real path instead of parsing the
+  label.
+- Left open (documented): Windows host prints the sentinel literally (host-only); grants
+  re-ask after compaction (fails closed); DNS rebinding race (resolve-then-connect) noted.
+All six suites pass; build exit=0.

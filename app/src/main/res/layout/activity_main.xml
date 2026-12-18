@@ -312,6 +312,41 @@
                 android:paddingTop="4dp" />
         </ScrollView>
 
+        <LinearLayout
+            android:id="@+id/history_undo_bar"
+            android:layout_width="match_parent"
+            android:layout_height="48dp"
+            android:orientation="horizontal"
+            android:gravity="center_vertical"
+            android:paddingStart="16dp"
+            android:paddingEnd="8dp"
+            android:visibility="gone">
+
+            <TextView
+                android:id="@+id/history_undo_text"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:textSize="13sp"
+                android:singleLine="true"
+                android:ellipsize="end"
+                android:contentDescription="@null" />
+
+            <TextView
+                android:id="@+id/history_undo"
+                android:layout_width="wrap_content"
+                android:layout_height="48dp"
+                android:gravity="center"
+                android:minWidth="48dp"
+                android:paddingStart="12dp"
+                android:paddingEnd="12dp"
+                android:text="UNDO"
+                android:textSize="13sp"
+                android:clickable="true"
+                android:focusable="true"
+                android:contentDescription="Undo the deletion" />
+        </LinearLayout>
+
         <View
             android:layout_width="match_parent"
             android:layout_height="1dp" />

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android backup and device-transfer rules (item 55): the conversation archive and any
+     preferences that may hold connector credentials never leave the phone. Everything else
+     backs up normally. -->
+<full-backup-content>
+    <exclude domain="file" path="history" />
+    <exclude domain="file" path="shared_prefs" />
+    <exclude domain="sharedpref" path="ui.xml" />
+</full-backup-content>

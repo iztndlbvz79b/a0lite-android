@@ -390,6 +390,13 @@ public class MainActivity extends Activity {
                 row.setTextColor(TEXT_COLOR());
             }
         }
+        LinearLayout undoBar = findViewById(R.id.history_undo_bar);
+        if (undoBar != null) {
+            undoBar.setBackgroundColor(SURFACE());
+            ((TextView) undoBar.findViewById(R.id.history_undo_text)).setTextColor(MUTED_COLOR());
+            TextView undo = undoBar.findViewById(R.id.history_undo);
+            undo.setTextColor(OK_COLOR());
+        }
         skillAddPaint();
         TextView welcome = findViewById(R.id.empty_welcome);
         if (welcome != null) {
@@ -463,7 +470,6 @@ public class MainActivity extends Activity {
                 v -> thinkingDialog());
         settingsAdd("Connector tool timeout", prefs.getInt(PREF_TOOL_TIMEOUT, 60) + " seconds",
                 v -> editToolTimeout());
-        settingsAdd("History", "Saved on this device; options arrive with chat history", null);
         TextView privacy = new TextView(this);
         privacy.setText("Chats stay on the phone except as normal model context when a chat "
                 + "is continued. History is excluded from Android backup.");
@@ -471,6 +477,85 @@ public class MainActivity extends Activity {
         privacy.setTextSize(12);
         privacy.setPadding(0, dip(12), 0, 0);
         settingsList.addView(privacy);
+        runBg(() -> { // the History rows come from Python's settings, off the UI thread
+            String options = "{}";
+            String used = "{}";
+            try {
+                options = boot.callAttr("history_options").toString();
+            } catch (Exception ignored) {
+            }
+            try {
+                used = boot.callAttr("history_storage").toString();
+            } catch (Exception ignored) {
+            }
+            final String optionsJson = options;
+            final String storageJson = used;
+            runUi(() -> buildHistorySettings(optionsJson, storageJson));
+        });
+    }
+
+    /** The History block of Settings (item 53): on/off, auto-delete, reasoning, storage, wipe. */
+    private void buildHistorySettings(String optionsJson, String storageJson) {
+        JSONObject options;
+        long usedBytes = 0;
+        try {
+            options = new JSONObject(optionsJson);
+        } catch (Exception e) {
+            options = new JSONObject();
+        }
+        try {
+            usedBytes = new JSONObject(storageJson).optLong("bytes", 0);
+        } catch (Exception ignored) {
+        }
+        final boolean enabled = options.optBoolean("enabled", true);
+        final int autodel = options.optInt("autodel_days", 0);
+        final boolean reasoning = options.optBoolean("reasoning", true);
+        settingsAdd("History", enabled ? "Saved on this device" : "Off: nothing is written",
+                v -> historyOptions(!enabled, null, null));
+        settingsAdd("Auto-delete after", autodel <= 0 ? "Never" : autodel + " days",
+                v -> historyOptions(null, autodel <= 0 ? 30 : autodel == 30 ? 90 : autodel == 365 ? 0 : 365, null));
+        settingsAdd("Save reasoning text", reasoning ? "On" : "Off",
+                v -> historyOptions(null, null, !reasoning));
+        settingsAdd("Storage used", humanBytes(usedBytes), usedBytes > 0 ? v -> Dialogs.confirm(this,
+                "Clear history storage", "Delete every saved conversation now?", "Clear",
+                () -> runBg(() -> {
+                    try {
+                        boot.callAttr("history_clear");
+                    } catch (Exception ignored) {
+                    }
+                    runUi(this::buildSettings);
+                })) : null);
+        settingsAdd("Delete all history", "Removes every saved chat, photos included", v ->
+                Dialogs.confirm(this, "Delete all history", "Every saved conversation will be deleted from this phone. Workspace files stay.", "Continue",
+                        () -> Dialogs.confirm(this, "Really delete all", "This cannot be undone.", "Delete all",
+                                () -> runBg(() -> {
+                                    try {
+                                        boot.callAttr("history_clear");
+                                    } catch (Exception ignored) {
+                                    }
+                                    runUi(this::buildSettings);
+                                }))));
+    }
+
+    private String humanBytes(long bytes) {
+        if (bytes < 1024) {
+            return bytes + " B";
+        }
+        if (bytes < 1024 * 1024) {
+            return String.format(java.util.Locale.US, "%.0f KB", bytes / 1024.0);
+        }
+        return String.format(java.util.Locale.US, "%.1f MB", bytes / 1024.0 / 1024.0);
+    }
+
+    /** One History setting; null leaves it as it is (Chaquopy maps null to None). */
+    private void historyOptions(Boolean enabled, Integer autodelDays, Boolean saveReasoning) {
+        runBg(() -> {
+            try {
+                boot.callAttr("history_options", enabled, autodelDays, saveReasoning);
+            } catch (Exception ignored) {
+            }
+            runUi(this::buildSettings);
+        });
     }
 
     private void settingsAdd(String label, String value, View.OnClickListener open) {
@@ -923,14 +1008,47 @@ public class MainActivity extends Activity {
         menu.show();
     }
 
-    /** The drawer's chat list: groups by day, one dim line per row (wired to history in F). */
+    /** The drawer's chat list: grouped by day, filled from the Python archive off the UI thread. */
     private void refreshHistory() {
         if (historyList == null) {
             return;
         }
+        String query = drawerSearch.getText().toString().trim();
+        runBg(() -> {
+            String json;
+            try {
+                json = boot == null ? "{\"groups\": []}" : boot.callAttr("history_list", query).toString();
+            } catch (Exception e) {
+                json = "{\"groups\": []}";
+            }
+            final String payload = json;
+            runUi(() -> renderHistory(payload));
+        });
+    }
+
+    /** Paints the archive index: section headers, rows, the current chat highlighted. */
+    private void renderHistory(String json) {
         historyList.removeAllViews();
         String query = drawerSearch.getText().toString().trim();
-        java.util.List<String[]> rows = historyRows(query); // [id, title, subtitle, section]
+        java.util.List<String[]> rows;
+        try {
+            JSONObject data = new JSONObject(json);
+            JSONArray groups = data.optJSONArray("groups");
+            rows = new java.util.ArrayList<>();
+            for (int g = 0; groups != null && g < groups.length(); g++) {
+                JSONObject group = groups.getJSONObject(g);
+                JSONArray list = group.optJSONArray("rows");
+                for (int r = 0; list != null && r < list.length(); r++) {
+                    JSONObject row = list.getJSONObject(r);
+                    rows.add(new String[]{row.optString("id"), row.optString("title", "(untitled)"),
+                            row.optString("subtitle"), group.optString("section"),
+                            String.valueOf(row.optBoolean("current")),
+                            String.valueOf(row.optBoolean("pinned"))});
+                }
+            }
+        } catch (Exception e) {
+            rows = new java.util.ArrayList<>();
+        }
         String lastSection = null;
         for (String[] row : rows) {
             if (!row[3].equals(lastSection)) {
@@ -951,7 +1069,7 @@ public class MainActivity extends Activity {
             line.setBackground(touchHighlight());
             TextView title = new TextView(this);
             title.setText(row[1]);
-            title.setTextColor(TEXT_COLOR());
+            title.setTextColor("true".equals(row[4]) ? OK_COLOR() : TEXT_COLOR());
             title.setTextSize(14);
             title.setSingleLine(true);
             title.setEllipsize(android.text.TextUtils.TruncateAt.END);
@@ -962,7 +1080,11 @@ public class MainActivity extends Activity {
             sub.setTextSize(11);
             sub.setSingleLine(true);
             line.addView(sub);
-            line.setOnClickListener(v -> openConversation(row[0]));
+            line.setOnClickListener(v -> openConversation(row[0], "true".equals(row[4])));
+            line.setOnLongClickListener(v -> {
+                conversationMenu(row[0], row[1], "true".equals(row[5]));
+                return true;
+            });
             historyList.addView(line);
         }
         if (rows.isEmpty()) {
@@ -976,14 +1098,159 @@ public class MainActivity extends Activity {
         }
     }
 
-    /** History rows for the drawer; the store lands with section F, until then empty. */
-    private java.util.List<String[]> historyRows(String query) {
-        return new java.util.ArrayList<>();
+    /** Rename, pin, export, delete for one saved conversation (long-press on its row). */
+    private void conversationMenu(String id, String title, boolean pinned) {
+        PopupMenu menu = new PopupMenu(this, historyList);
+        menu.getMenu().add("Rename");
+        menu.getMenu().add(pinned ? "Unpin" : "Pin to top");
+        menu.getMenu().add("Export as Markdown");
+        menu.getMenu().add("Export as JSON");
+        menu.getMenu().add("Delete");
+        menu.setOnMenuItemClickListener(item -> {
+            String what = item.getTitle().toString();
+            if ("Rename".equals(what)) {
+                renameConversation(id, title);
+            } else if ("Pin to top".equals(what) || "Unpin".equals(what)) {
+                runBg(() -> {
+                    try {
+                        boot.callAttr("history_pin", id, "Pin to top".equals(what));
+                    } catch (Exception ignored) {
+                    }
+                    runUi(this::refreshHistory);
+                });
+            } else if (what.startsWith("Export")) {
+                exportConversation(id, what.endsWith("JSON") ? "json" : "md");
+            } else if ("Delete".equals(what)) {
+                Dialogs.confirm(this, "Delete chat", "Delete this conversation from this device? Its files stay in the workspace.", "Delete",
+                        () -> deleteWithUndo(id));
+            }
+            return true;
+        });
+        menu.show();
     }
 
-    /** Opens a saved conversation; the store lands with section F. */
-    private void openConversation(String id) {
+    private void renameConversation(String id, String title) {
+        Dialogs.prompt(this, "Rename chat", title, value -> {
+            if (value == null || value.trim().isEmpty()) {
+                return;
+            }
+            runBg(() -> {
+                try {
+                    boot.callAttr("history_rename", id, value.trim());
+                } catch (Exception ignored) {
+                }
+                runUi(this::refreshHistory);
+            });
+        });
+    }
+
+    /** Export through the share sheet; the text passes the Python redaction first (item 52). */
+    private void exportConversation(String id, String fmt) {
+        runBg(() -> {
+            String text = "";
+            String name = "chat";
+            try {
+                JSONObject out = new JSONObject(boot.callAttr("history_export", id, fmt).toString());
+                text = out.optString("text", "");
+                name = out.optString("title", "chat").replaceAll("[^A-Za-z0-9 _-]", "").trim();
+                if (name.isEmpty()) {
+                    name = "chat";
+                }
+            } catch (Exception ignored) {
+            }
+            final String payload = text;
+            final String fileName = name;
+            runUi(() -> {
+                if (payload.isEmpty()) {
+                    chatNote("The chat could not be exported.");
+                    return;
+                }
+                android.content.Intent send = new android.content.Intent(android.content.Intent.ACTION_SEND);
+                send.setType("md".equals(fmt) ? "text/markdown" : "application/json");
+                send.putExtra(android.content.Intent.EXTRA_TEXT, payload);
+                send.putExtra(android.content.Intent.EXTRA_TITLE, fileName + ("md".equals(fmt) ? ".md" : ".json"));
+                startActivity(android.content.Intent.createChooser(send, "Export chat"));
+            });
+        });
+    }
+
+    /** Delete after 5 seconds unless the user taps Undo (item 51). */
+    private void deleteWithUndo(String id) {
+        refreshHistory(); // the row leaves the list at once
+        android.os.Handler handler = new android.os.Handler(android.os.Looper.getMainLooper());
+        Runnable gone = () -> runBg(() -> {
+            try {
+                boot.callAttr("history_delete", id);
+            } catch (Exception ignored) {
+            }
+        });
+        handler.postDelayed(gone, 5000);
+        View bar = findViewById(R.id.history_undo_bar);
+        if (bar != null) {
+            ((TextView) bar.findViewById(R.id.history_undo_text)).setText("Chat deleted");
+            bar.setVisibility(View.VISIBLE);
+            View undo = bar.findViewById(R.id.history_undo);
+            undo.setOnClickListener(v -> {
+                handler.removeCallbacks(gone);
+                bar.setVisibility(View.GONE);
+                refreshHistory();
+            });
+            handler.postDelayed(() -> runUi(() -> bar.setVisibility(View.GONE)), 5100);
+        }
+    }
+
+    /** Opens a saved conversation; long chats ask first whether to summarize (item 47). */
+    private void openConversation(String id, boolean isCurrent) {
+        if (isCurrent) {
+            openDrawer(false);
+            return;
+        }
+        runBg(() -> {
+            long tokens = 0;
+            try {
+                tokens = new JSONObject(boot.callAttr("history_size", id).toString()).optLong("tokens", 0);
+            } catch (Exception ignored) {
+            }
+            final long cost = tokens;
+            runUi(() -> {
+                if (cost > 20000) {
+                    new android.app.AlertDialog.Builder(this)
+                            .setTitle("Long chat")
+                            .setMessage("This chat is long. Summarize the older messages to save tokens?")
+                            .setPositiveButton("Yes", (d, w) -> resumeConversation(id, true))
+                            .setNegativeButton("Keep all", (d, w) -> resumeConversation(id, false))
+                            .show();
+                } else {
+                    resumeConversation(id, false);
+                }
+            });
+        });
+    }
+
+    private void resumeConversation(String id, boolean summarize) {
         openDrawer(false);
+        runBg(() -> {
+            String result;
+            try {
+                result = boot.callAttr("history_open", id, summarize).toString();
+            } catch (Exception e) {
+                result = "{\"error\": \"" + pythonMessage(e).replace("\"", "'") + "\"}";
+            }
+            final String payload = result;
+            runUi(() -> {
+                try {
+                    if (new JSONObject(payload).optString("error", "").isEmpty()) {
+                        applyThinking(thinkingLevel());
+                        setMode(planMode(), false);
+                        updateEmptyState();
+                        updateTitle();
+                    } else {
+                        chatNote("Couldn't load this chat. It can be deleted from the drawer.");
+                    }
+                } catch (Exception ignored) {
+                }
+            });
+        });
     }
 
     private android.graphics.drawable.Drawable touchHighlight() {
@@ -1588,6 +1855,16 @@ public class MainActivity extends Activity {
                 MainActivity me = current;
                 if (me != null) {
                     me.append(text, K_MD, null, null, null);
+                }
+            });
+        }
+
+        // A saved conversation is replayed into a clean view (section F): empty it first.
+        public void clearView() {
+            runOnUi(() -> {
+                MainActivity me = current;
+                if (me != null) {
+                    me.clearAndStart();
                 }
             });
         }
@@ -2468,6 +2745,22 @@ public class MainActivity extends Activity {
     protected void onSaveInstanceState(Bundle out) {
         super.onSaveInstanceState(out);
         out.putString("pendingSkillName", pendingSkillName);
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        // The conversation is archived when the app goes to the background (item 44); a turn
+        // saved mid-flight carries the interrupted flag, which a finished turn clears.
+        if (boot != null) {
+            final PyObject pyBoot = boot;
+            new Thread(() -> {
+                try {
+                    pyBoot.callAttr("history_autosave");
+                } catch (Exception ignored) {
+                }
+            }, "history-autosave").start();
+        }
     }
 
     @Override

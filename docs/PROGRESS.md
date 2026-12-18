@@ -85,25 +85,3 @@ section I. Never commit directly to main.
     circle centered above the pill (item 38). Empty screen (item 39): centered icon,
     welcome line, dim provider/model line (new boot.model_line forwarder).
 
-## Half-done
-
-(none — every section below this line is either done or not started)
-
-## Not started
-
-- C Custom connectors (MCP servers) — sub-agent `mcp-dev` building the new-file parts
-  (a0lite_android/mcp.py, extensions/connectors.py, tools/fake_mcp_server.py,
-  tools/test_connectors.py); MainActivity wiring not started
-- D Layout (top bar, drawer, messages, input pill)
-- E Theme tokens + contrast report
-- F Chat history save/resume
-- G Cards/icons/accessibility sweep
-- H Test suite expansion (fake MCP server, redaction, history round trip)
-- I Verify released features still work
-- J Version bump, final build, report, push for review
-
-## Next step
-
-Section C: MCP Streamable HTTP client (stdlib-only) + connectors screen; sub-agents build the
-self-contained new-file parts (MCP client, history store) while the main session keeps
-MainActivity wiring.

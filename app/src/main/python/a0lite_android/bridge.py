@@ -74,6 +74,21 @@ def write_md(text: str) -> None:
             write(text)
 
 
+def write_echo(text: str) -> None:
+    """A user message painted back from the archive, as its own echo line."""
+    echo(text)
+
+
+def clear_view() -> None:
+    """Empty the app's chat view: a saved conversation is replayed into a clean view."""
+    if sink is None:
+        return
+    try:
+        sink.clearView()
+    except AttributeError:
+        pass  # an older sink without the method: the replay appends to what is there
+
+
 def write_tool(text: str) -> None:
     """Show a tool call as one collapsed line; the app keeps the whole text to expand it."""
     if sink is None:

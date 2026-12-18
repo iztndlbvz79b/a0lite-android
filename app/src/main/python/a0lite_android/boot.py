@@ -220,11 +220,118 @@ def workspace_path() -> str:
     return str(path())
 
 
+# --- Section F: the conversation archive, saved outside the workspace --------------------------------
+
+def history_list(query: str = "") -> str:
+    """The archive index as JSON, grouped Pinned/Today/Yesterday/Previous 7 days/Older, or searched."""
+    try:
+        from extensions.android_history import history_list as listed
+
+        return str(listed(str(query or "")))
+    except Exception as e:
+        return '{"groups": [], "error": "history unavailable: %s"}' % str(e).replace('"', "'")
+
+
+def history_size(cid: str) -> str:
+    """Approximate token cost of resending this chat, for the ask-first dialog."""
+    try:
+        from extensions.android_history import history_size as size
+
+        return str(size(str(cid)))
+    except Exception as e:
+        return '{"error": "%s"}' % str(e).replace('"', "'")
+
+
+def history_open(cid: str, summarize: bool = False) -> str:
+    """Open a saved chat: rebuild the agent's full context, then replay it into the views."""
+    from extensions.android_history import history_open as open_
+
+    return str(open_(str(cid), bool(summarize)))
+
+
+def history_delete(cid: str) -> str:
+    """Remove a conversation file, its photos and the index entry; workspace files stay."""
+    from extensions.android_history import history_delete as delete
+
+    return str(delete(str(cid)))
+
+
+def history_rename(cid: str, title: str) -> str:
+    """Set the title shown in the drawer."""
+    from extensions.android_history import history_rename as rename
+
+    return str(rename(str(cid), str(title)))
+
+
+def history_pin(cid: str, pinned: bool) -> str:
+    """Pin a conversation to the top of the drawer, or unpin it."""
+    from extensions.android_history import history_pin as pin
+
+    return str(pin(str(cid), bool(pinned)))
+
+
+def history_export(cid: str, fmt: str = "md") -> str:
+    """The conversation as Markdown or JSON text, redacted, for the share sheet."""
+    from extensions.android_history import history_export as export
+
+    return str(export(str(cid), str(fmt)))
+
+
+def history_storage() -> str:
+    """Bytes used by the archive, for Settings."""
+    try:
+        from extensions.android_history import history_storage as storage
+
+        return str(storage())
+    except Exception as e:
+        return '{"error": "%s"}' % str(e).replace('"', "'")
+
+
+def history_clear() -> str:
+    """Delete the whole archive (Settings, double-confirmed)."""
+    from extensions.android_history import history_clear as clear
+
+    return str(clear())
+
+
+def history_autosave() -> str:
+    """Save the current conversation now: after each turn, on pause, before New chat."""
+    try:
+        from extensions.android_history import history_autosave
+
+        return str(history_autosave())
+    except Exception:
+        return '{"saved": false}'
+
+
+def history_interrupted() -> None:
+    """The app died mid-turn: the next save records it, the replay shows the note."""
+    try:
+        from extensions.android_history import history_interrupted
+    except Exception:
+        return
+    history_interrupted()
+
+
+def history_options(enabled=None, autodel_days=None, save_reasoning=None) -> str:
+    """Read or set the History settings; returns the current values as JSON."""
+    try:
+        from extensions.android_history import history_options as options
+
+        return str(options(enabled=enabled, autodel_days=autodel_days,
+                           save_reasoning=save_reasoning))
+    except Exception as e:
+        return '{"error": "%s"}' % str(e).replace('"', "'")
+
+
 # --- The self-check: every function MainActivity may call on this module exists ---------------------
 
 JAVA_SURFACE = ("submit", "start", "reattach", "chat_busy", "new_chat", "set_thinking",
                 "set_mode", "thinking", "thinking_supported", "stop", "stage_images",
-                "model_accepts_images", "workspace_files", "workspace_path", "model_line")
+                "model_accepts_images", "workspace_files", "workspace_path", "model_line",
+                "history_list", "history_size", "history_open", "history_delete",
+                "history_rename", "history_pin", "history_export", "history_storage",
+                "history_clear", "history_autosave", "history_interrupted", "history_options")
 
 
 def _self_check() -> None:

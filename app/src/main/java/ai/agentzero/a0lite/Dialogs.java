@@ -23,6 +23,40 @@ public final class Dialogs {
         return BuildConfig.DEBUG ? new Guarded(context) : new AlertDialog.Builder(context);
     }
 
+    /** A confirmation with one action; Cancel does nothing. */
+    public interface Action {
+        void run();
+    }
+
+    /** A line of text asked from the user; null when the dialog was left. */
+    public interface Answer {
+        void run(String value);
+    }
+
+    public static void confirm(Context context, String title, String message, String positive, Action action) {
+        newBuilder(context)
+                .setTitle(title)
+                .setMessage(message)
+                .setPositiveButton(positive, (d, w) -> action.run())
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    /** One EditText field in a dialog: rename, timeouts, tokens. */
+    public static void prompt(Context context, String title, String initial, Answer answer) {
+        final android.widget.EditText field = new android.widget.EditText(context);
+        field.setText(initial);
+        field.setSelection(field.getText().length());
+        int pad = (int) (16 * context.getResources().getDisplayMetrics().density);
+        field.setPadding(pad, pad / 2, pad, pad / 2);
+        newBuilder(context)
+                .setTitle(title)
+                .setView(field)
+                .setPositiveButton("Save", (d, w) -> answer.run(field.getText().toString()))
+                .setNegativeButton("Cancel", (d, w) -> answer.run(null))
+                .show();
+    }
+
     /** A builder that remembers whether a message and a list were both set. */
     private static final class Guarded extends AlertDialog.Builder {
         private boolean hasMessage;

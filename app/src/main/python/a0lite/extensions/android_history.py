@@ -13,6 +13,7 @@ from pathlib import Path
 
 from a0lite_android import bridge
 from core import config
+from core.extensions import after, before
 from extensions.android import (_debug_log, get_mode, schedule_on_loop, set_mode,
                                 set_thinking, thinking)
 
@@ -20,6 +21,18 @@ _HISTORY_TOOL_CAP = 8_000  # characters of a tool result kept per call, at save 
 
 _staged_image_names: list[str] = []
 _turn_was_interrupted = False
+
+
+@after("extensions.agent.turn")
+def turn_saved(call) -> None:
+    """The archive is written behind every finished turn; an interrupted one stays marked."""
+    history_autosave()
+
+
+@before("extensions.agent.restart")
+def saved_before_restart(call) -> None:
+    """New chat or resume: what the conversation holds now is archived before it is replaced."""
+    history_autosave()
 
 
 def history_dir() -> str:
@@ -33,11 +46,17 @@ def history_enabled() -> bool:
     return said.get("save", True)
 
 
-def history_options(**fields) -> None:
-    """Settings, History: save on/off, auto-delete days (0 = never), reasoning on/off."""
+def history_options(**fields) -> str:
+    """Settings, History: save on/off, auto-delete days (0 = never), reasoning on/off.
+
+    Returns the values as they stand now, so the app's screen can show them."""
     said = config.load().get("history", {})
     said.update({k: v for k, v in fields.items() if v is not None})
     config.save({"history": said})
+    now = config.load().get("history", {})
+    return json.dumps({"enabled": bool(now.get("enabled", True)),
+                       "autodel_days": int(now.get("autodel_days", 0)),
+                       "reasoning": bool(now.get("reasoning", True))})
 
 
 def _trim_tool_results(messages: list, cap: int = _HISTORY_TOOL_CAP) -> list:
@@ -83,6 +102,11 @@ def history_capture() -> dict:
             reasonings.append({"index": index, "text": said})
     said_config = config.load().get("history", {})
     keep_reasoning = said_config.get("reasoning", True)
+    busy = False
+    with suppress(Exception):
+        from core import kernel
+
+        busy = bool(kernel.busy())  # saved while a turn runs (app paused): it was cut off
     model = ""
     try:
         provider, model_name = llm.current()
@@ -99,7 +123,7 @@ def history_capture() -> dict:
         "mode": get_mode(),
         "messages": _trim_tool_results(messages),
         "attachments": _staged_names(),
-        "interrupted": _turn_was_interrupted,
+        "interrupted": bool(_turn_was_interrupted or busy),
     }
     if keep_reasoning:
         conv["reasoning"] = reasonings
@@ -149,14 +173,21 @@ def history_list(query: str = "") -> str:
     if query.strip():
         found = store.search(base, query.strip())
         rows = [{"id": row["id"], "title": row.get("title") or "(untitled)",
-                 "subtitle": row.get("snippet") or row.get("updated", ""), "pinned": False}
+                 "subtitle": row.get("snippet") or row.get("updated", ""), "pinned": False,
+                 "current": row["id"] == current}
                 for row in found]
         return json.dumps({"groups": [{"section": "Search", "rows": rows}]})
     groups: dict[str, list] = {}
+    try:
+        from extensions import chat as chat_mod
+
+        current = str(chat_mod.meta.get("id") or "")
+    except Exception:
+        current = ""
     for entry in store.list_index(base):
         row = {"id": entry["id"], "title": entry.get("title") or "(untitled)",
                "subtitle": f"{entry.get('updated', '')}  {entry.get('model', '')}".strip(),
-               "pinned": bool(entry.get("pinned"))}
+               "pinned": bool(entry.get("pinned")), "current": entry["id"] == current}
         groups.setdefault("Pinned" if row["pinned"] else _group_of(entry.get("updated", "")), []).append(row)
     order = ["Pinned", "Today", "Yesterday", "Previous 7 days", "Older"]
     return json.dumps({"groups": [{"section": name, "rows": groups[name]}

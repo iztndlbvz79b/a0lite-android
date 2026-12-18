@@ -92,6 +92,7 @@ def part_callattrs():
         "connectors_set_enabled": "disconnect",
         "connectors_refresh": "reconnect",
         "connectors_delete": "remove",
+        "gateway_add": "add a named custom gateway (v0.19.0)",
     }
     for name, why in sorted(wanted.items()):
         check("callAttr " + name + " (" + why + ")", name in calls, sorted(calls))

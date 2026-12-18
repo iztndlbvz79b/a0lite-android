@@ -893,14 +893,27 @@ def plan_guard(call) -> None:
 
 
 def thinking() -> str:
-    """The level of the current model: default, low, medium, high or max."""
+    """The level of the current model, read at the provider's reasoning field: default when none is set.
+
+    A body that still carries the legacy `reasoning.effort` / `reasoning.max_tokens`
+    shape is read as before, when the configured field says nothing.
+    """
+    body = None
     try:
         from extensions import llm
 
-        body = llm.current()[0].body
+        provider, _ = llm.current()
+        body = provider.body  # the merged body: params.merged puts the model's level into it
+        level = body
+        for key in reasoning_field(provider):
+            level = level.get(key) if isinstance(level, dict) else None
+            if level is None:
+                break
+        if isinstance(level, str) and level:
+            return level
     except Exception:
         return "default"
-    found = body.get("reasoning")
+    found = body.get("reasoning") if isinstance(body, dict) else None  # legacy shape
     if not isinstance(found, dict):
         return "default"
     if found.get("max_tokens"):
@@ -912,7 +925,10 @@ def reasoning_param(level: str):
     """The provider-body `reasoning` value a thinking level maps to: None for default.
 
     Pure and host-testable: the app's host tests pin this mapping, so the parameter the
-    provider is sent for each sheet row can be verified without a device.
+    provider is sent for each sheet row can be verified without a device. The request
+    itself is built field-aware instead (`field_value`, `reasoning_field`), so a gateway
+    whose level rides `reasoning_effort` and the Messages API's `output_config/effort`
+    are written where the provider reads them.
     """
     level = str(level).strip().lower()
     if level not in ("default", "low", "medium", "high", "max"):
@@ -923,6 +939,33 @@ def reasoning_param(level: str):
     # mutually exclusive, so "max" rides on effort alone, where the gateway gives it the
     # biggest share of the answer budget.
     return {"effort": "max" if level == "max" else level}
+
+
+def reasoning_field(provider) -> list[str]:
+    """The body path, as `/params` parts, the provider takes the thinking level at.
+
+    The provider level decides (`providers.<name>.reasoning.field`, a "/"-separated
+    path, said where the provider is defined); `reasoning_effort` is where most
+    providers, gateways included, take it.
+    """
+    from core import config
+
+    said = config.load()["providers"].get(provider.name, {}).get("reasoning", {})
+    return str(said.get("field") or "reasoning_effort").split("/")
+
+
+def field_value(level: str) -> str | None:
+    """The value the reasoning field itself is sent for a thinking level: None for default.
+
+    The field-aware counterpart of `reasoning_param`, which keeps the legacy
+    body.reasoning.effort object the host tests pin: this is the bare level saved at
+    whatever path the provider reads (`reasoning_effort`, `reasoning/effort`,
+    `output_config/effort`), so "max" is sent as "max" and nothing else moves.
+    """
+    level = str(level).strip().lower()
+    if level not in ("default", "low", "medium", "high", "max"):
+        raise ValueError(f"No thinking level '{level}'. They are: default, low, medium, high, max")
+    return None if level == "default" else level
 
 
 def thinking_supported() -> str:
@@ -943,26 +986,43 @@ def thinking_supported() -> str:
 
 
 def set_thinking(level: str) -> str:
-    """Set the level for the current model; a note when the provider may not take it, empty when all is well."""
+    """Set the level for the current model, at the provider's reasoning field; a note when the provider may not take it.
+
+    "default" saves null at the field path, which `params.sent` takes back out of the
+    request, and forgets the `body.reasoning` an older version of the app may have left
+    at the provider level; any other level is saved model-level, where `/reasoning`
+    keeps levels too, so `params.merged` puts it into the body every request is sent.
+    A level is never written to `reasoning/effort` of a provider whose field is
+    `reasoning_effort`, and the other way round.
+    """
     from core import config
-    from extensions import llm
+    from extensions import llm, params
 
     provider, model = llm.current()  # raises the reason when none is set: the app shows it
-    # The core merges only the provider-level body into requests (llm.chat_completions
-    # spreads `provider.body`), so the level lives at providers/<name>/body/reasoning;
-    # a model-level path would be saved but never sent.
-    keys = ["providers", provider.name, "body"]
-    value = reasoning_param(level)  # validates the level name itself
+    value = field_value(level)  # validates the level name itself
+    field = reasoning_field(provider)
+    try:  # the model-level path /params keeps levels at, as the reasoning command saves them
+        keys = params.keys("/".join(field))
+    except Exception:  # no model set (a replay before one is chosen): the provider level still merges
+        keys = ["providers", provider.name, "body", *field]
     if value is None:
-        config.forget(*keys, "reasoning")
-        _debug_log("reasoning param for default: none sent")
+        config.save(_nested(keys, None))  # null at the closer root takes the level back, as params.sent reads it
+        try:  # the provider-level shape an older app version saved for the same switch
+            config.forget("providers", provider.name, "body", "reasoning")
+        except Exception:
+            pass
+        _debug_log(f"reasoning param for default: {'/'.join(field)} unset")
         return ""
-    config.save(_nested([*keys, "reasoning"], value))
+    config.save(_nested(keys, value))
     # What goes out, logged so the parameter is checkable in the debug log (no secrets: a level name).
-    _debug_log(f"reasoning param for {level}: {value}")
-    # Whether the model will take the field cannot be known from here; the check only says
-    # whether the level actually landed in the provider body, the one path requests merge.
-    if not config.load().get("providers", {}).get(provider.name, {}).get("body", {}).get("reasoning"):
+    _debug_log(f"reasoning param for {level}: field {'/'.join(field)}")
+    try:  # whether the level actually landed in the body requests merge
+        body = llm.current()[0].body
+        for key in field:
+            body = body.get(key) if isinstance(body, dict) else None
+        if body != value:
+            return f"The level was not saved for {provider.title or provider.name}: it may be ignored."
+    except Exception:
         return f"The level was not saved for {provider.title or provider.name}: it may be ignored."
     return ""
 
@@ -1333,7 +1393,7 @@ async def model_deadline(call, proceed):
 # --- Attachments: the images of one message, and what the workspace holds --------------------------
 
 _staged_images: list = []  # data URLs of the images the NEXT user message carries, set by the app
-_modalities_cache: dict = {}  # provider name -> {model id: [input modalities]}, kept for the session
+_modalities_cache: dict = {}  # provider name -> {model id: (kind, value) capability probe}, kept for the session
 
 
 def stage_images(urls) -> str:
@@ -1373,7 +1433,9 @@ def _apply_images(messages: list) -> bool:
 def model_accepts_images() -> str:
     """Whether the current model takes image input, per the provider's model list: "yes",
     "no", or "unknown: <why>". The list is fetched once per provider and kept for the
-    session; a model the list does not name stays unknown, and the app then warns but sends."""
+    session; a model the list does not name stays unknown, and the app then warns but sends.
+    Gateway entries say it with capabilities.vision (a bool), OpenRouter ones with
+    architecture.input_modalities; an entry that carries neither is never read as a no."""
     try:
         from extensions import llm
 
@@ -1387,16 +1449,31 @@ def model_accepts_images() -> str:
 
             response = llm.fetch(provider, "/models", timeout=25)
             try:
-                known = {entry.get("id", ""): entry.get("architecture", {}).get("input_modalities") or []
-                         for entry in _json.load(response).get("data", [])}
+                known = {}
+                for entry in _json.load(response).get("data", []):
+                    if not isinstance(entry, dict):
+                        continue
+                    caps = entry.get("capabilities")
+                    arch = entry.get("architecture")
+                    if isinstance(caps, dict) and isinstance(caps.get("vision"), bool):
+                        known[entry.get("id", "")] = ("vision", caps["vision"])
+                    elif isinstance(arch, dict) and "input_modalities" in arch:
+                        known[entry.get("id", "")] = ("modalities", arch.get("input_modalities"))
+                    else:  # no metadata at all: unknown, never a no
+                        known[entry.get("id", "")] = (None, None)
             finally:
                 with suppress(Exception):
                     response.close()
             _modalities_cache[provider.name] = known
-        modalities = known.get(model)
-        if modalities is None:
+        found = known.get(model)
+        if found is None:
             return "unknown: the model is not in the provider's list"
-        return "yes" if "image" in modalities else "no"
+        kind, value = found
+        if kind == "vision":
+            return "yes" if value else "no"
+        if kind == "modalities":
+            return "yes" if isinstance(value, (list, tuple)) and "image" in value else "no"
+        return "unknown: the provider's list carries no metadata for the model"
     except Exception as e:
         return "unknown: " + str(e)
 

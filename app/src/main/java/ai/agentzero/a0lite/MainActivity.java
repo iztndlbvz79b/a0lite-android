@@ -158,6 +158,9 @@ public class MainActivity extends Activity {
     private static final String PREF_THINKING = "thinking";
     private static final String PREF_MODE = "mode";
     private static final String[] THINKING_LEVELS = {"default", "low", "medium", "high", "max"};
+    // the provider picker's fixed "Add gateway..." row: a tag no provider name can carry
+    // (names are slugs of [a-z0-9_-], this starts with a control character)
+    private static final String GATEWAY_ROW_TAG = "\u0000add-gateway";
     private int fontIndex = 1;
 
     private boolean atBottom = true;
@@ -1551,7 +1554,142 @@ public class MainActivity extends Activity {
                             .show();
                     return;
                 }
-                filterListDialog("Provider", rows, current, this::providerFields, null);
+                // the fixed "Add gateway..." row at the bottom of the picker (v0.19.0);
+                // its tag cannot collide with a provider name, which is always a slug
+                rows.add(new String[]{"Add gateway...", "Connect a custom OpenAI- or Anthropic-compatible endpoint",
+                        GATEWAY_ROW_TAG});
+                filterListDialog("Provider", rows, current, picked -> {
+                    if (GATEWAY_ROW_TAG.equals(picked)) {
+                        addGatewayDialog();
+                        return;
+                    }
+                    providerFields(picked);
+                }, null);
+            });
+        });
+    }
+
+    /** The "Add gateway..." form: a named custom gateway the Python side saves as a
+     *  provider of its own (boot.gateway_add). The key is never prefilled or echoed;
+     *  it goes to the environment on the Python side, config.json keeps a placeholder. */
+    private void addGatewayDialog() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        int pad = dip(16);
+        box.setPadding(pad, pad, pad, 0);
+
+        TextView nameLabel = new TextView(this);
+        nameLabel.setText("Display name");
+        nameLabel.setTextColor(MUTED_COLOR());
+        nameLabel.setTextSize(12);
+        box.addView(nameLabel);
+        EditText nameField = new EditText(this);
+        nameField.setHint("My gateway");
+        nameField.setSingleLine(true);
+        box.addView(nameField);
+
+        TextView urlLabel = new TextView(this);
+        urlLabel.setText("Base URL");
+        urlLabel.setTextColor(MUTED_COLOR());
+        urlLabel.setTextSize(12);
+        box.addView(urlLabel);
+        EditText urlField = new EditText(this);
+        urlField.setHint("https://example.com/v1");
+        urlField.setSingleLine(true);
+        box.addView(urlField);
+
+        TextView protoLabel = new TextView(this);
+        protoLabel.setText("Protocol");
+        protoLabel.setTextColor(MUTED_COLOR());
+        protoLabel.setTextSize(12);
+        box.addView(protoLabel);
+        // an EXPLICIT two-choice picker, not free text: the values are fixed on both sides
+        android.widget.RadioGroup proto = new android.widget.RadioGroup(this);
+        android.widget.RadioButton chatChoice = new android.widget.RadioButton(this);
+        chatChoice.setText("OpenAI-compatible (chat completions)");
+        chatChoice.setTextColor(TEXT_COLOR());
+        chatChoice.setTextSize(14);
+        android.widget.RadioButton anthropicChoice = new android.widget.RadioButton(this);
+        anthropicChoice.setText("Anthropic Messages");
+        anthropicChoice.setTextColor(TEXT_COLOR());
+        anthropicChoice.setTextSize(14);
+        proto.addView(chatChoice);
+        proto.addView(anthropicChoice);
+        chatChoice.setChecked(true);
+        box.addView(proto);
+
+        TextView keyLabel = new TextView(this);
+        keyLabel.setText("API key (optional)");
+        keyLabel.setTextColor(MUTED_COLOR());
+        keyLabel.setTextSize(12);
+        box.addView(keyLabel);
+        EditText keyField = new EditText(this);
+        keyField.setHint("enter a new value");
+        keyField.setInputType(android.text.InputType.TYPE_CLASS_TEXT
+                | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        keyField.setSingleLine(true);
+        box.addView(keyField);
+
+        TextView note = new TextView(this);
+        note.setText("The API key is stored privately on the phone and is never shown again.");
+        note.setTextColor(MUTED_COLOR());
+        note.setTextSize(12);
+        note.setPadding(0, dip(8), 0, 0);
+        box.addView(note);
+
+        android.app.AlertDialog dialog = Dialogs.newBuilder(this)
+                .setTitle("Add gateway")
+                .setView(box)
+                .setPositiveButton("Save", null) // replaced below: Save only after the fields check out
+                .setNegativeButton("Cancel", null)
+                .show();
+        dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            String title = nameField.getText().toString().trim();
+            String url = urlField.getText().toString().trim();
+            String api = anthropicChoice.isChecked() ? "anthropic" : "chat";
+            if (title.isEmpty()) {
+                Toast.makeText(this, "A display name is required", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            if (!url.startsWith("http://") && !url.startsWith("https://")) {
+                Toast.makeText(this, "The base URL must start with http:// or https://",
+                        Toast.LENGTH_SHORT).show();
+                return;
+            }
+            final String theTitle = title;
+            final String theUrl = url;
+            final String theApi = api;
+            final String theKey = keyField.getText().toString().trim();  // read on the UI thread
+            runBg(() -> {
+                String said;
+                try {
+                    said = boot.callAttr("gateway_add", theTitle, theUrl, theApi, theKey).toString();
+                } catch (Exception e) {
+                    said = "{\"ok\": false, \"error\": \""
+                            + pythonMessage(e).replace("\"", "'") + "\"}";
+                }
+                final String payload = said;
+                runUi(() -> {
+                    try {
+                        JSONObject answer = new JSONObject(payload);
+                        if (answer.optBoolean("ok", false)) {
+                            dialog.dismiss();
+                            String slug = answer.optString("name", "");
+                            append("Gateway added: " + slug + " - now pick a model.", K_ECHO, null, null, null);
+                            providerModels(slug);
+                        } else {
+                            // the Python validation refused: the reason goes in a dialog,
+                            // the form stays open (its fields keep the typed values)
+                            Dialogs.newBuilder(this)
+                                    .setTitle("Add gateway")
+                                    .setMessage("Could not add the gateway:\n"
+                                            + answer.optString("error", "unknown error"))
+                                    .setPositiveButton("OK", null)
+                                    .show();
+                        }
+                    } catch (Exception ignored) {
+                    }
+                });
             });
         });
     }
@@ -1575,6 +1713,8 @@ public class MainActivity extends Activity {
                 box.setPadding(pad, pad, pad, 0);
                 java.util.List<android.widget.EditText> edits = new java.util.ArrayList<>();
                 java.util.List<String> names = new java.util.ArrayList<>();
+                // a gateway's protocol field: a two-choice picker instead of a text box
+                final String[] apiChoice = {null};
                 String pythonError = "";
                 try {
                     JSONObject data = new JSONObject(payload);
@@ -1588,6 +1728,27 @@ public class MainActivity extends Activity {
                         label.setTextColor(MUTED_COLOR());
                         label.setTextSize(12);
                         box.addView(label);
+                        if ("api".equals(f.optString("field"))) { // gateway protocol (v0.19.0)
+                            android.widget.RadioGroup proto = new android.widget.RadioGroup(this);
+                            android.widget.RadioButton chatChoice = new android.widget.RadioButton(this);
+                            chatChoice.setText("OpenAI-compatible (chat completions)");
+                            chatChoice.setTextColor(TEXT_COLOR());
+                            chatChoice.setTextSize(14);
+                            android.widget.RadioButton anthropicChoice = new android.widget.RadioButton(this);
+                            anthropicChoice.setText("Anthropic Messages");
+                            anthropicChoice.setTextColor(TEXT_COLOR());
+                            anthropicChoice.setTextSize(14);
+                            proto.addView(chatChoice);
+                            proto.addView(anthropicChoice);
+                            boolean isAnthropic = "anthropic".equals(f.optString("value"));
+                            (isAnthropic ? anthropicChoice : chatChoice).setChecked(true);
+                            android.widget.RadioButton[] buttons = {chatChoice, anthropicChoice};
+                            proto.setOnCheckedChangeListener((g, id2) ->
+                                    apiChoice[0] = buttons[0].isChecked() ? "chat" : "anthropic");
+                            apiChoice[0] = isAnthropic ? "anthropic" : "chat";
+                            box.addView(proto);
+                            continue; // no EditText for this one; apiChoice rides the Save below
+                        }
                         android.widget.EditText edit = new android.widget.EditText(this);
                         edit.setHint(f.optBoolean("secret") ? "enter a new value" : "");
                         if (!f.optBoolean("secret")) {
@@ -1609,7 +1770,7 @@ public class MainActivity extends Activity {
                     return;  // an empty fields dialog would only pretend to save
                 }
                 TextView note = new TextView(this);
-                note.setText("The API key is stored on the phone (config or environment) and is never shown again.");
+                note.setText("The API key is stored privately on the phone and is never shown again.");
                 note.setTextColor(MUTED_COLOR());
                 note.setTextSize(12);
                 note.setPadding(0, dip(8), 0, 0);
@@ -1626,6 +1787,12 @@ public class MainActivity extends Activity {
                                         values.put(names.get(i), value);
                                     } catch (Exception ignored) {
                                     }
+                                }
+                            }
+                            if (apiChoice[0] != null) { // the gateway's protocol picker
+                                try {
+                                    values.put("api", apiChoice[0]);
+                                } catch (Exception ignored) {
                                 }
                             }
                             final String theName = name;

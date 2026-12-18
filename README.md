@@ -25,6 +25,9 @@ The complete <a href="https://github.com/agent0ai/a0lite">Agent Zero Lite</a> �
 1. Grab the prebuilt debug APK from the [GitHub Releases](https://github.com/iztndlbvz79b/a0lite-android/releases) (~33 MB) and install it. (Or [build from source](#build-from-source).)
 2. Open **A0 Lite**.
 3. Type `/provider` and follow the plain-text prompts to pick a provider and enter your API key.
+   Bundled presets include Slexer (Slexer AI Gateway); Settings -> Provider & model also has an
+   "Add gateway..." action for your own OpenAI/Anthropic-compatible gateways (chat completions
+   or Anthropic Messages protocol).
 4. Chat. `/help` lists all commands.
 
 ## Build from source
@@ -86,7 +89,7 @@ a0lite-android/
 
 ## Usage
 
-- `/provider` — pick an AI provider and enter its API key (plain-text prompts, first run)
+- `/provider` — pick an AI provider and enter its API key (plain-text prompts, first run). Includes the Slexer gateway preset; use "Add gateway..." in the provider picker to add your own named gateways (chat-completions or Anthropic-Messages protocol, key stored in `.env`, never in the config or chat).
 - `/help` — list all commands
 - Everything else: just talk to the agent. It reads, writes, and runs commands through the on-device terminal tool.
 

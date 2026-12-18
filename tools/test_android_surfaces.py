@@ -706,10 +706,390 @@ def part16():
         llm.events = real_events
 
 
+def part_gateway_core():
+    """Gateway provider support (v0.19.0, CORE side): the slexer preset, gateway-aware
+    model_accepts_images, field-aware thinking, and the anthropic plugin's gateway
+    hardening (default anthropic-version header, max_tokens fallbacks, models fallback).
+    All offline: llm.fetch and llm.events are stubbed, no network."""
+    import importlib
+
+    import extensions.android as android
+    from core import config as core_config
+    from core.extensions import Call
+    from extensions import llm
+
+    class FakeResponse:
+        def __init__(self, payload):
+            self._payload = json.dumps(payload).encode()
+
+        def read(self):
+            return self._payload
+
+        def close(self):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            self.close()
+            return False
+
+    class FakeProvider:
+        def __init__(self, name, api="chat", headers=None, body=None):
+            self.name, self.title, self.description, self.url = name, name, "", "http://x"
+            self.api, self.headers, self.body, self.key = api, dict(headers or {}), dict(body or {}), ""
+
+    anthro = importlib.import_module("plugins.a0lite.anthropic.extensions.anthropic")
+    real_fetch, real_current, real_events = llm.fetch, llm.current, llm.events
+
+    def call_of(provider):
+        return Call(func=llm.models, args=(provider,), kwargs={})
+
+    def forget_provider(name):
+        try:
+            core_config.forget("providers", name)
+        except Exception:
+            pass
+
+    try:
+        # a: the slexer preset resolves through llm.providers()
+        got = llm.providers().get("slexer")
+        check("18 slexer preset present", got is not None, "no slexer provider")
+        if got is not None:
+            check("18 slexer title and url",
+                  got.title == "Slexer" and got.url == "https://slexer.in/v1", (got.title, got.url))
+            check("18 slexer api defaults to chat", got.api == "chat", got.api)
+            check("18 slexer key defaults to $SLEXER_API_KEY", got.key == "$SLEXER_API_KEY", got.key)
+            said = core_config.load()["providers"].get("slexer", {})
+            check("18 slexer reasoning field is reasoning_effort",
+                  said.get("reasoning", {}).get("field") == "reasoning_effort", said.get("reasoning"))
+
+        # b: model_accepts_images over the gateway shapes (capabilities.vision vs input_modalities)
+        listings = {
+            "gw1": {"data": [{"id": "vision-yes", "capabilities": {"vision": True}},
+                             {"id": "vision-no", "capabilities": {"vision": False}},
+                             {"id": "nometa", "display_name": "No metadata"}]},
+            "gw2": {"data": [{"id": "mods-image", "architecture": {"input_modalities": ["text", "image"]}},
+                             {"id": "mods-text", "architecture": {"input_modalities": ["text"]}}]},
+        }
+
+        def fake_fetch(provider, path, body=None, timeout=600):
+            return FakeResponse(listings[provider.name])
+
+        llm.fetch = fake_fetch
+        for name, model, want in (("gw1", "vision-yes", "yes"), ("gw1", "vision-no", "no"),
+                                  ("gw1", "nometa", "unknown"), ("gw2", "mods-image", "yes"),
+                                  ("gw2", "mods-text", "no"), ("gw1", "absent", "unknown")):
+            llm.current = lambda n=name, m=model: (FakeProvider(n), m)
+            out = android.model_accepts_images()
+            if want == "unknown":
+                check("18 images %s/%s unknown" % (name, model), out.startswith("unknown"), out)
+            else:
+                check("18 images %s/%s == %s" % (name, model, want), out == want, out)
+        llm.current = real_current
+
+        # c: field-aware thinking for the three field styles
+        for name, field in (("slex", "reasoning_effort"), ("oroute", "reasoning/effort"),
+                            ("anout", "output_config/effort")):
+            core_config.save({"provider": name, "model": "test-model",
+                              "providers": {name: {"url": "http://x", "reasoning": {"field": field}}}})
+            try:
+                parts = field.split("/")
+                note = android.set_thinking("low")
+                check("18 %s set_thinking low without note" % name, note == "", note)
+                saved = core_config.load()["providers"][name]["models"]["test-model"]["body"]
+                for key in parts:
+                    saved = saved.get(key)
+                check("18 %s low saved at %s" % (name, field), saved == "low", saved)
+                provider, model = llm.current()
+                walked = provider.body
+                for key in parts:
+                    walked = walked.get(key)
+                check("18 %s low is sent in the merged body" % name, walked == "low", provider.body)
+                check("18 %s thinking reads low" % name, android.thinking() == "low", android.thinking())
+                check("18 %s no legacy body.reasoning written" % name,
+                      "reasoning" not in core_config.load()["providers"][name].get("body", {}), "")
+                check("18 %s default clears the level" % name,
+                      android.set_thinking("default") == "" and android.thinking() == "default",
+                      android.thinking())
+            finally:
+                forget_provider(name)
+
+        # legacy body.reasoning is still read when the configured field is absent
+        core_config.save({"provider": "slex", "model": "test-model",
+                          "providers": {"slex": {"url": "http://x", "reasoning": {"field": "reasoning_effort"},
+                                                 "body": {"reasoning": {"effort": "high"}}}}})
+        check("18 legacy reasoning.effort read", android.thinking() == "high", android.thinking())
+        core_config.save({"providers": {"slex": {"body": {"reasoning": {"max_tokens": 4096}}}}})
+        check("18 legacy reasoning.max_tokens reads max", android.thinking() == "max", android.thinking())
+        try:
+            android.set_thinking("ultra")
+            check("18 unknown level rejected", False, "no exception")
+        except ValueError:
+            check("18 unknown level rejected", True)
+        check("18 level names normalized",
+              android.set_thinking(" High ") == "" and android.thinking() == "high", android.thinking())
+        forget_provider("slex")
+        core_config.save({"provider": "", "model": ""})
+        llm.current = real_current
+
+        # d: the default anthropic-version header, only when absent
+        plain = FakeProvider("plain")
+        anthro.api_version(call_of(plain))
+        check("18 non-anthropic provider untouched", plain.headers == {}, plain.headers)
+        gateway = FakeProvider("gwA", api="anthropic")
+        anthro.api_version(call_of(gateway))
+        check("18 default anthropic-version added",
+              gateway.headers.get("anthropic-version") == "2023-06-01", gateway.headers)
+        preset = FakeProvider("gwA", api="anthropic", headers={"anthropic-version": "2026-10-21"})
+        anthro.api_version(call_of(preset))
+        check("18 preset anthropic-version preserved",
+              preset.headers == {"anthropic-version": "2026-10-21"}, preset.headers)
+        mixed = FakeProvider("gwA", api="anthropic", headers={"Anthropic-Version": "1999-01-01"})
+        anthro.api_version(call_of(mixed))
+        check("18 explicit header wins case-insensitively",
+              mixed.headers == {"Anthropic-Version": "1999-01-01"}, mixed.headers)
+
+        # e: models(): unusable ?limit=1000 answers fall back to a plain, tolerant /models read
+        asked = []
+
+        def fetch_models(provider, path, body=None, timeout=600):
+            asked.append(path)
+            if "limit=" in path:
+                raise RuntimeError("gateway answered 400: limit unsupported")
+            return FakeResponse({"data": [{"id": "b-model"}, {"nope": 1}, {"id": "a-model"}]})
+
+        llm.fetch = fetch_models
+        call = call_of(FakeProvider("gwB", api="anthropic"))
+        asyncio.run(anthro.models(call))
+        check("18 models fall back to plain /models",
+              call.result == ["a-model", "b-model"], getattr(call, "result", None))
+        check("18 fallback asked plainly after the limit try",
+              asked == ["/models?limit=1000", "/models"], asked)
+
+        def fetch_dead(provider, path, body=None, timeout=600):
+            raise RuntimeError("down")
+
+        llm.fetch = fetch_dead
+        call = call_of(FakeProvider("gwC", api="anthropic"))
+        try:
+            asyncio.run(anthro.models(call))
+            check("18 unusable model lists raise clearly", False, "no exception")
+        except RuntimeError as e:
+            check("18 unusable model lists raise clearly", "model" in str(e).lower(), str(e))
+
+        asked.clear()
+
+        def fetch_shape(provider, path, body=None, timeout=600):
+            asked.append(path)
+            if "limit=" in path:
+                return FakeResponse({"object": "list"})  # a usable status, no data list
+            return FakeResponse({"data": [{"id": "solo"}]})
+
+        llm.fetch = fetch_shape
+        call = call_of(FakeProvider("gwD", api="anthropic"))
+        asyncio.run(anthro.models(call))
+        check("18 unusable limit shape falls back",
+              call.result == ["solo"] and asked[-1] == "/models", (call.result, asked))
+
+        # f: ask(): max_tokens from max_output_tokens metadata, the fallbacks, the cache key
+        meta_asked = []
+
+        def fetch_meta(provider, path, body=None, timeout=600):
+            if path.startswith("/models/meta-1"):
+                meta_asked.append((provider.name, path))
+                return FakeResponse({"id": "meta-1", "max_output_tokens": 32000})
+            if path.startswith("/models/meta-2"):
+                raise RuntimeError("metadata down")
+            if path.startswith("/models/meta-3"):
+                return FakeResponse({"id": "meta-3"})
+            raise RuntimeError("unexpected path " + path)
+
+        sent = []
+
+        async def fake_events(provider, path, body):
+            sent.append(body)
+            yield {"type": "message_start", "message": {"usage": {"input_tokens": 1, "output_tokens": 2}}}
+            yield {"type": "content_block_start", "content_block": {"type": "text", "text": ""}}
+            yield {"type": "content_block_delta", "delta": {"text": "hi"}}
+
+        llm.fetch, llm.events = fetch_meta, fake_events
+        anthro.limits.clear()
+        provider = FakeProvider("gwA", api="anthropic")
+        reply = asyncio.run(anthro.ask(provider, "meta-1",
+                                       [{"role": "user", "content": "hello"}], lambda t: None, None))
+        check("18 max_output_tokens metadata used",
+              reply["content"] == "hi" and sent[0]["max_tokens"] == 32000, sent[0].get("max_tokens"))
+        check("18 limits cached per (provider, model)",
+              anthro.limits.get(("gwA", "meta-1")) == 32000, anthro.limits)
+        asyncio.run(anthro.ask(FakeProvider("gwE", api="anthropic"), "meta-1",
+                               [{"role": "user", "content": "hello"}], lambda t: None, None))
+        check("18 same model under another provider is looked up again",
+              len(meta_asked) == 2 and meta_asked[-1][0] == "gwE", meta_asked)
+        asyncio.run(anthro.ask(provider, "meta-2",
+                               [{"role": "user", "content": "hello"}], lambda t: None, None))
+        check("18 failed metadata falls back to 8192", sent[-1]["max_tokens"] == 8192, sent[-1].get("max_tokens"))
+        check("18 failure never cached", ("gwA", "meta-2") not in anthro.limits, anthro.limits)
+        quiet = FakeProvider("gwA", api="anthropic", body={"max_tokens": 4096})
+        asyncio.run(anthro.ask(quiet, "meta-3",
+                               [{"role": "user", "content": "hello"}], lambda t: None, None))
+        check("18 silent metadata: provider body max_tokens wins", sent[-1]["max_tokens"] == 4096,
+              sent[-1].get("max_tokens"))
+        check("18 silent metadata never cached", ("gwA", "meta-3") not in anthro.limits, anthro.limits)
+    finally:
+        llm.fetch, llm.current, llm.events = real_fetch, real_current, real_events
+        android._modalities_cache.clear()
+        anthro.limits.clear()
+
+
+def part_gateway_bridge():
+    """The bridge side of named custom gateways (v0.19.0): boot.gateway_add creates,
+    validates and makes current a provider under providers.<slug>, keeps the key out of
+    config.json (placeholder + .env only), lets gateways coexist and show up in
+    providers_list(), and mirrors part12's live-loop variant for idle/note."""
+    import extensions.android  # noqa: F401  loads the fcntl-free config lock wrap on the host
+    from a0lite_android import boot
+    from core import config as core_config
+    from core import paths as core_paths
+
+    root = str((getattr(core_config, "local", None) or core_paths.personal()))
+    env_names = []
+
+    def cleanup(*slugs):
+        for slug in slugs:
+            core_config.forget("providers", slug)
+        for name in env_names:
+            os.environ.pop(name, None)
+        envp = os.path.join(root, ".env")
+        if os.path.exists(envp):
+            kept = [line for line in open(envp).read().splitlines()
+                    if line.split("=", 1)[0] not in env_names]
+            with open(envp, "w", encoding="utf-8") as f:
+                f.write("\n".join(kept) + ("\n" if kept else ""))
+        core_config.save({"provider": "", "model": ""})
+
+    # a: valid creation, both protocols; the key goes to the env, config keeps the placeholder
+    said = json.loads(boot.gateway_add("Bridge One", "https://bridge.example/v1", "chat",
+                                       "sk-bridge-live-1"))
+    check("19a chat gateway created", said == {"ok": True, "name": "bridge-one"}, said)
+    entry = core_config.load().get("providers", {}).get("bridge-one", {})
+    check("19a saved with the gateway shape",
+          entry.get("title") == "Bridge One" and entry.get("description") == "Custom gateway"
+          and entry.get("url") == "https://bridge.example/v1" and entry.get("api") == "chat"
+          and entry.get("ask") == ["url"] and entry.get("placement") == "last", entry)
+    check("19a key is the placeholder in config", entry.get("key") == "$BRIDGE_ONE_API_KEY", entry)
+    check("19a provided key set in the environment",
+          os.environ.get("BRIDGE_ONE_API_KEY") == "sk-bridge-live-1", os.environ.get("BRIDGE_ONE_API_KEY"))
+    env_names.append("BRIDGE_ONE_API_KEY")
+
+    said = json.loads(boot.gateway_add("Bridge Two", "http://127.0.0.1:8987/v1", "anthropic", ""))
+    check("19b anthropic gateway created", said == {"ok": True, "name": "bridge-two"}, said)
+    entry2 = core_config.load().get("providers", {}).get("bridge-two", {})
+    check("19b blank key: placeholder written, NO env value",
+          entry2.get("key") == "$BRIDGE_TWO_API_KEY" and "BRIDGE_TWO_API_KEY" not in os.environ,
+          (entry2.get("key"), os.environ.get("BRIDGE_TWO_API_KEY")))
+    env_names.append("BRIDGE_TWO_API_KEY")
+
+    # c: config.json on disk never holds the key; the .env of the config root does.
+    #    The files are located exactly as core.config itself locates them: save() writes
+    #    closest()/config.json, set_env() writes (local or personal())/.env.
+    with open(str(core_config.closest() / "config.json"), "r", encoding="utf-8") as f:
+        raw = f.read()
+    check("19c config.json keeps only the placeholder",
+          "sk-bridge-live-1" not in raw and "$BRIDGE_ONE_API_KEY" in raw, "")
+    envp = str((getattr(core_config, "local", None) or core_paths.personal()) / ".env")
+    check("19c the key itself lives in .env",
+          os.path.exists(envp) and "BRIDGE_ONE_API_KEY=sk-bridge-live-1" in open(envp).read(), envp)
+
+    # d: refusals - collisions, bad URL, bad protocol, empty title (JSON only, never a crash)
+    said = json.loads(boot.gateway_add("Bridge One", "https://other.example/v1", "chat", ""))
+    check("19d slug collision refused",
+          said.get("ok") is False and "already exists" in said.get("error", ""), said)
+    said = json.loads(boot.gateway_add("OpenRouter", "https://other.example/v1", "chat", ""))
+    check("19d preset collision refused",
+          said.get("ok") is False and "already exists" in said.get("error", ""), said)
+    for bad_url in ("ftp://x", "example.com", ""):
+        said = json.loads(boot.gateway_add("Url Test " + bad_url, bad_url, "chat", ""))
+        check("19d bad URL refused: %r" % bad_url,
+              said.get("ok") is False and "URL" in said.get("error", ""), said)
+    for bad_api in ("grpc", "chat completions", ""):
+        said = json.loads(boot.gateway_add("Api Test", "https://ok.example/v1", bad_api, ""))
+        check("19d bad protocol refused: %r" % bad_api,
+              said.get("ok") is False and "protocol" in said.get("error", ""), said)
+    said = json.loads(boot.gateway_add("   ", "https://ok.example/v1", "chat", ""))
+    check("19d blank title refused", said.get("ok") is False, said)
+    said = json.loads(boot.gateway_add("///", "https://ok.example/v1", "chat", ""))
+    check("19d separator-only title refused (empty slug)", said.get("ok") is False, said)
+
+    # e: the gateways made current (the last one won), models cleared, both in providers_list
+    said_config = core_config.load()
+    check("19e gateway made current and model cleared",
+          said_config.get("provider") == "bridge-two" and said_config.get("model") == "",
+          (said_config.get("provider"), said_config.get("model")))
+    listed = json.loads(boot.providers_list()).get("providers", [])
+    names = [row.get("name") for row in listed]
+    check("19e both gateways in providers_list", "bridge-one" in names and "bridge-two" in names, names)
+    mine = [row for row in listed if row.get("name") == "bridge-one"]
+    check("19e providers_list carries title and description",
+          mine and mine[0].get("title") == "Bridge One"
+          and mine[0].get("description") == "Custom gateway", mine)
+
+    # f: optional protocol edit - provider_fields offers api to gateways only, and
+    #    provider_apply validates a changed protocol
+    fields = {f["field"]: f for f in json.loads(boot.provider_fields("bridge-one")).get("fields", [])}
+    check("19f gateway fields offer the protocol",
+          fields.get("api", {}).get("value") == "chat" and fields.get("api", {}).get("secret") is False,
+          fields.get("api"))
+    said = json.loads(boot.provider_apply("bridge-one", json.dumps({"api": "anthropic"})))
+    check("19f protocol change applied",
+          said.get("ok") is True
+          and core_config.load().get("providers", {}).get("bridge-one", {}).get("api") == "anthropic", said)
+    said = json.loads(boot.provider_apply("bridge-one", json.dumps({"api": "grpc"})))
+    check("19f invalid protocol refused by provider_apply",
+          said.get("ok") is False and "protocol" in said.get("error", ""), said)
+    core_config.save({"providers": {"plainp": {"title": "Plain", "url": "https://plain.example/v1"}}})
+    env_names.append("PLAINP_API_KEY")  # providers() derives $PLAINP_API_KEY by default
+    fields_plain = {f["field"] for f in json.loads(boot.provider_fields("plainp")).get("fields", [])}
+    check("19f non-gateway provider is not offered the protocol", "api" not in fields_plain, fields_plain)
+    core_config.forget("providers", "plainp")
+
+    # g: the LIVE-session path (mirror of part12): runs on a real loop, idle + note fire
+    import extensions.agent as agent_mod
+    from extensions import android as _android_module  # noqa: F401  (keeps parity with part12's import style)
+
+    loop = asyncio.new_event_loop()
+    thread = threading.Thread(target=loop.run_forever, daemon=True)
+    thread.start()
+    real_loop, real_note, real_idle = extensions.android._loop, agent_mod.note, agent_mod.idle
+    called = []
+    agent_mod.note = lambda command, result: called.append(("note", command))
+    agent_mod.idle = lambda *a, **k: called.append(("idle",))
+    try:
+        extensions.android._loop = loop  # schedule_on_loop then takes the live branch, as on device
+        said = json.loads(boot.gateway_add("Bridge Live", "https://live.example/v1", "chat", ""))
+        check("19g gateway_add ok on the live loop", said == {"ok": True, "name": "bridge-live"}, said)
+        check("19g idle called and /provider noted on the live loop",
+              ("idle",) in called and ("note", "/provider bridge-live") in called, called)
+        said_config = core_config.load()
+        check("19g live path persisted provider and cleared model",
+              said_config.get("provider") == "bridge-live" and said_config.get("model") == "",
+              (said_config.get("provider"), said_config.get("model")))
+        env_names.append("BRIDGE_LIVE_API_KEY")
+    finally:
+        extensions.android._loop = real_loop
+        agent_mod.note, agent_mod.idle = real_note, real_idle
+        loop.call_soon_threadsafe(loop.stop)
+        thread.join(timeout=5)
+
+    cleanup("bridge-one", "bridge-two", "bridge-live")
+
+
 PARTS = [(1, part1), (2, part2), (3, part3), (4, part4), (5, part5),
          (6, part6), (7, part7), (8, part8), (9, part9), (10, part10), (11, part11),
          (12, part12), (13, part13), (14, part14),
-         (15, part15), (16, part16), (17, part17)]
+         (15, part15), (16, part16), (17, part17), (18, part_gateway_core),
+         (19, part_gateway_bridge)]
 
 
 def main():

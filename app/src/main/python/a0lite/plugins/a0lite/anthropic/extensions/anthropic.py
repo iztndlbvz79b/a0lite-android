@@ -22,15 +22,72 @@ PRESET = {
 KEPT = "anthropic.content"  # in the `_extras` of a reply the model thought for: its content as it came
 PIECES = {"text": "text", "thinking": "thinking", "signature": "signature", "partial_json": "input"}  # field of a delta -> the field it goes on with
 PASSING = ("overloaded_error", "api_error", "rate_limit_error")  # errors inside a stream that another try can get past
-limits: dict[str, int] = {}  # model -> the most tokens a reply of it can have
+VERSION = "2023-06-01"  # the API version a Messages provider gets when it names none; the bundled preset keeps its own
+FALLBACK = 8192  # max_tokens when the model's metadata says nothing and the provider's body has none
+limits: dict[tuple[str, str], int] = {}  # (provider, model) -> the most tokens a reply of it can have
+
+
+@before("extensions.llm.fetch")
+def api_version(call: Call) -> None:
+    """A provider on the Messages API that names no anthropic-version gets the stable one; explicit headers win."""
+    provider = call.args[0]
+    if provider.api != "anthropic" or any(name.lower() == "anthropic-version" for name in provider.headers):
+        return
+    provider.headers = {"anthropic-version": VERSION, **provider.headers}
 
 
 @before("extensions.llm.models")
 async def models(call: Call) -> None:
+    """The model ids of a Messages provider: `GET /models?limit=1000`, a plain `GET /models` behind it.
+
+    A gateway that takes no limit parameter, or answers a shape the first read cannot
+    use, is asked plainly and read tolerantly; a provider that says nothing usable
+    raises, so the model dialog falls back to typed ids.
+    """
     provider = call.args[0]
-    if provider.api == "anthropic":
+    if provider.api != "anthropic":
+        return
+    try:
         with await asyncio.to_thread(llm.fetch, provider, "/models?limit=1000") as response:
             call.result = sorted(model["id"] for model in json.load(response)["data"])
+        return
+    except Exception:
+        pass  # the limit parameter refused, or the shape is not the list it should be: ask plainly
+    try:
+        with await asyncio.to_thread(llm.fetch, provider, "/models") as response:
+            data = json.load(response).get("data") or []
+        call.result = sorted(model["id"] for model in data if isinstance(model, dict) and model.get("id"))
+    except Exception as e:
+        raise RuntimeError(f"{provider.name} listed no models ({e}): type the model id instead") from None
+    if not call.result:
+        raise RuntimeError(f"{provider.name} listed no models: type the model id instead")
+
+
+async def max_tokens_of(provider: llm.Provider, model: str) -> int:
+    """The most tokens a reply of the model can have: its metadata, else the provider's body, else 8192.
+
+    Asked once per (provider, model) and kept in `limits`. A lookup that fails, or that
+    names neither max_tokens nor max_output_tokens, is never cached: a metadata failure
+    never blocks sending.
+    """
+    key = (provider.name, model)
+    if key in limits:
+        return limits[key]
+    found = 0
+    try:
+        with await asyncio.to_thread(llm.fetch, provider, f"/models/{model}") as response:
+            said = json.load(response)
+        found = int(said.get("max_tokens") or said.get("max_output_tokens") or 0)
+    except Exception:
+        found = 0
+    if found > 0:
+        limits[key] = found
+        return found
+    try:
+        fallback = int(provider.body.get("max_tokens") or FALLBACK)
+    except Exception:
+        fallback = FALLBACK
+    return fallback
 
 
 def given(arguments: str) -> dict:
@@ -74,11 +131,8 @@ def turns(messages: list[dict]) -> list[dict]:
 async def ask(provider: llm.Provider, model: str, messages: list[dict], on_text, tools) -> dict:
     """`POST /messages`, streamed."""
     llm.usage.clear()
-    if model not in limits:
-        with await asyncio.to_thread(llm.fetch, provider, f"/models/{model}") as response:
-            limits[model] = json.load(response)["max_tokens"]
+    asked = {"model": model, "max_tokens": await max_tokens_of(provider, model), "messages": turns(messages), "stream": True}
     system = "\n\n".join(message["content"] for message in messages if message["role"] == "system")
-    asked = {"model": model, "max_tokens": limits[model], "messages": turns(messages), "stream": True}
     if system:
         asked["system"] = system
     if tools:

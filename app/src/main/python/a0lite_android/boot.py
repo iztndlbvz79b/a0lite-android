@@ -644,7 +644,14 @@ def provider_fields(name) -> str:
         if provider is None:
             return '{"fields": [], "error": "unknown provider"}'
         fields = []
-        for field_name in [*provider.ask, *(["key"] if provider.key.startswith("$") else [])]:
+        # a gateway may switch its protocol later (v0.19.0): offer api to the gateways
+        # this app created, never to the presets (the merged config would offer it to
+        # every plugin provider too)
+        from core import config as core_config
+
+        entry = core_config.load().get("providers", {}).get(str(name), {})
+        extra = ["api"] if entry.get("description") == "Custom gateway" and entry.get("api") in ("chat", "anthropic") else []
+        for field_name in [*provider.ask, *extra, *(["key"] if provider.key.startswith("$") else [])]:
             value = getattr(provider, field_name)
             secret = value.startswith("$")
             fields.append({"field": field_name, "secret": secret,
@@ -680,6 +687,10 @@ def provider_apply(name, values) -> str:
                 return '{"ok": false, "error": "unknown provider"}'
             given = json.loads(str(values or "{}"))
             new_key = None
+            if "api" in given and str(given["api"]).strip():
+                api_value = str(given["api"]).strip()
+                if api_value not in ("chat", "anthropic"):
+                    return '{"ok": false, "error": "the protocol must be chat or anthropic"}'
             for field_name in provider.ask:
                 if field_name not in given:
                     continue
@@ -698,6 +709,10 @@ def provider_apply(name, values) -> str:
                     core_config.set_env(provider.key[1:], key)
                 else:
                     new_key = key  # saved below together with the provider's state
+            if "api" in given and str(given["api"]).strip():
+                api_value = str(given["api"]).strip()
+                core_config.save({"providers": {provider.name: {"api": api_value}}})
+                provider.api = api_value  # the live provider keeps up
             core_config.save({"providers": {provider.name: {"key": new_key if new_key else provider.key}}})
             if new_key:
                 provider.key = new_key
@@ -789,6 +804,88 @@ def model_set(model_id) -> str:
         return '{"ok": false, "error": "%s: %s"}' % (type(e).__name__, str(e).replace('"', "'"))
 
 
+def gateway_add(title, url, api, key) -> str:
+    """Add a named custom gateway provider and make it current; JSON only, never a crash.
+
+    `title` is the display name and yields the provider's slug (lowercase [a-z0-9_-]*),
+    `url` must be an http(s) endpoint, `api` exactly "chat" or "anthropic", and `key`
+    the optional API key: it goes to the environment under $<SLUG>_API_KEY, while the
+    config keeps the placeholder only - the key itself never lands in config.json, a
+    response, a note or a log. Like provider_apply, this makes the gateway current on
+    the session's loop when one runs (idle first, the change noted), config-only
+    otherwise.
+    """
+    import concurrent.futures
+    import re
+
+    clean_title = str(title or "").strip()
+    clean_url = str(url or "").strip()
+    clean_api = str(api or "").strip()
+    clean_key = str(key or "").strip()
+    future: concurrent.futures.Future = concurrent.futures.Future()
+
+    def fail(reason: str) -> str:
+        return '{"ok": false, "error": "%s"}' % str(reason).replace('"', "'")
+
+    def add_now(live: bool) -> str:
+        try:
+            from urllib.parse import urlparse
+
+            if not clean_title:
+                return fail("a display name is required")
+            slug = re.sub(r"[^a-z0-9]+", "-", clean_title.lower()).strip("-")
+            if not slug or not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", slug):
+                return fail("the name needs at least one letter or digit")
+            if not clean_url:
+                return fail("a base URL is required")
+            if not (clean_url.startswith("http://") or clean_url.startswith("https://")):
+                return fail("the base URL must start with http:// or https://")
+            if not urlparse(clean_url).netloc:
+                return fail("the base URL has no host")
+            if clean_api not in ("chat", "anthropic"):
+                return fail("the protocol must be chat or anthropic")
+            from core import config as core_config
+
+            if live:
+                from extensions import agent as agent_ext, llm
+            else:  # no session: the imports may not exist yet
+                from extensions import llm
+            if slug in llm.providers():
+                return fail("a provider named %s already exists" % slug)
+            env_name = re.sub(r"\W", "_", slug).upper() + "_API_KEY"
+            if clean_key:
+                core_config.set_env(env_name, clean_key)
+            core_config.save({"providers": {slug: {
+                "title": clean_title, "description": "Custom gateway", "url": clean_url,
+                "api": clean_api, "ask": ["url"], "key": "$" + env_name,
+                "placement": "last"}}})
+            if live:
+                agent_ext.idle()  # a turn running now would keep the old provider
+                core_config.save({"provider": slug, "model": ""})  # the model belonged to the other provider
+                agent_ext.note(f"/provider {slug}", f"Provider changed to {slug}")
+            elif slug != core_config.load().get("provider"):
+                core_config.save({"provider": slug, "model": ""})
+            return '{"ok": true, "name": "%s"}' % slug
+        except Exception as e:
+            return fail("%s: %s" % (type(e).__name__, str(e).replace('"', "'")))
+
+    def job():
+        future.set_result(add_now(True))
+
+    try:
+        from extensions.android import schedule_on_loop
+
+        if not schedule_on_loop(job):
+            return add_now(False)
+        try:
+            return future.result(15)
+        except concurrent.futures.TimeoutError:
+            # the loop was busy ending the running turn; add_now usually finishes anyway
+            return fail("timed out - the gateway may still have been added; check the provider list before retrying")
+    except Exception as e:
+        return fail("%s: %s" % (type(e).__name__, str(e).replace('"', "'")))
+
+
 # --- The self-check: every function MainActivity may call on this module exists ---------------------
 
 JAVA_SURFACE = ("submit", "start", "reattach", "chat_busy", "new_chat", "set_thinking",
@@ -807,7 +904,7 @@ JAVA_SURFACE = ("submit", "start", "reattach", "chat_busy", "new_chat", "set_thi
                 "tools_search_key", "memory_files", "memory_read", "memory_write",
                 "memory_delete", "memory_clear",
                 "providers_list", "provider_fields", "provider_apply",
-                "models_list", "model_set")
+                "models_list", "model_set", "gateway_add")
 
 
 def _self_check() -> None:

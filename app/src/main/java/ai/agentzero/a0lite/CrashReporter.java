@@ -60,6 +60,8 @@ public final class CrashReporter {
         final Thread.UncaughtExceptionHandler previous = Thread.getDefaultUncaughtExceptionHandler();
         Thread.setDefaultUncaughtExceptionHandler((thread, throwable) -> {
             try {
+                // Synchronous, on the dying thread: the default handler below kills the
+                // process as soon as we return, so a background thread would not finish.
                 crash("Uncaught exception on " + thread.getName(), throwable, null);
             } catch (Throwable ignored) {
             }
@@ -88,12 +90,12 @@ public final class CrashReporter {
         Throwable cause = throwable != null ? throwable : new Exception(kind);
         String title = "[crash] " + kind
                 + (throwable != null ? ": " + throwable.getClass().getSimpleName() : "");
-        post(title, sb.toString());
+        post(title, sb.toString(), true);
     }
 
-    /** Send a plain-text report (used for fatal Python errors). */
+    /** Send a plain-text report (used for fatal Python errors); async: the process stays alive. */
     public static void report(String title, String body) {
-        post(title, body + "\n\n" + deviceBlock());
+        post(title, body + "\n\n" + deviceBlock(), false);
     }
 
     private static String deviceBlock() {
@@ -117,7 +119,7 @@ public final class CrashReporter {
         return sb.toString();
     }
 
-    private static void post(final String title, final String body) {
+    private static void post(final String title, final String body, final boolean blocking) {
         if (repo.isEmpty() || token.isEmpty()) {
             return; // reporting not configured (token file absent at build time)
         }
@@ -134,33 +136,42 @@ public final class CrashReporter {
             reports++;
             lastSent = android.os.SystemClock.elapsedRealtime();
         }
-        new Thread(() -> {
-            HttpURLConnection conn = null;
-            try {
-                conn = (HttpURLConnection) new URL("https://api.github.com/repos/" + repo + "/issues")
-                        .openConnection();
-                conn.setRequestMethod("POST");
-                conn.setRequestProperty("Authorization", "Bearer " + token);
-                conn.setRequestProperty("Accept", "application/vnd.github+json");
-                conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
-                conn.setConnectTimeout(10_000);
-                conn.setReadTimeout(15_000);
-                conn.setDoOutput(true);
-                String json = "{\"title\":" + jstr(title) + ",\"body\":" + jstr(trimmed)
-                        + ",\"labels\":[\"crash\"]}";
-                byte[] out = json.getBytes(StandardCharsets.UTF_8);
-                conn.setFixedLengthStreamingMode(out.length);
-                try (OutputStream os = conn.getOutputStream()) {
-                    os.write(out);
-                }
-                conn.getResponseCode(); // fire and forget; the result only matters to nobody here
-            } catch (Throwable ignored) {
-            } finally {
-                if (conn != null) {
-                    conn.disconnect();
-                }
+        if (blocking) {
+            send(title, trimmed, true); // inline: the caller may be an uncaught handler on a dying thread
+        } else {
+            new Thread(() -> send(title, trimmed, false), "crash-report").start();
+        }
+    }
+
+    private static void send(String title, String body, boolean blocking) {
+        HttpURLConnection conn = null;
+        try {
+            conn = (HttpURLConnection) new URL("https://api.github.com/repos/" + repo + "/issues")
+                    .openConnection();
+            conn.setRequestMethod("POST");
+            conn.setRequestProperty("Authorization", "Bearer " + token);
+            conn.setRequestProperty("Accept", "application/vnd.github+json");
+            conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+            conn.setConnectTimeout(blocking ? 6_000 : 10_000);
+            conn.setReadTimeout(blocking ? 6_000 : 15_000);
+            conn.setDoOutput(true);
+            String json = "{\"title\":" + jstr(title) + ",\"body\":" + jstr(body)
+                    + ",\"labels\":[\"crash\"]}";
+            byte[] out = json.getBytes(StandardCharsets.UTF_8);
+            conn.setFixedLengthStreamingMode(out.length);
+            try (OutputStream os = conn.getOutputStream()) {
+                os.write(out);
             }
-        }, "crash-report").start();
+            conn.getResponseCode();
+        } catch (Throwable e) {
+            synchronized (CrashReporter.class) {
+                lastSignature = ""; // the send failed: let the same crash report again
+            }
+        } finally {
+            if (conn != null) {
+                conn.disconnect();
+            }
+        }
     }
 
     private static String jstr(String s) {

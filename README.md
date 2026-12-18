@@ -43,6 +43,28 @@ The APK lands at `app/build/outputs/apk/debug/app-debug.apk` (~33 MB).
 
 Build targets both **arm64-v8a** (physical phones) and **x86_64** (emulator). Runs on Android 8.0+ (`minSdk 26`, `targetSdk 36`).
 
+### Signing (fixed keystore)
+
+Every APK this repo releases is signed with **one fixed keystore**, so each new version installs over the previous one without a signature conflict. The keystore is **not in git** (losing it means no more updates over installed copies — back it up):
+
+```bash
+# once: generate the keystore OUTSIDE the repo (validity ~27 years, RSA-4096)
+keytool -genkeypair -v -keystore "$HOME/.vibe/keystores/a0lite.jks" -alias a0lite \
+  -keyalg RSA -keysize 4096 -validity 10000
+```
+
+Then point the build at it with a properties file next to it (also outside git), same handling as `crash.properties`:
+
+```ini
+# $SIGNING_PROPERTIES, or ~/.vibe/keystores/signing.properties by default
+storeFile=C:/path/to/a0lite.jks   # absolute path
+storePassword=...
+keyAlias=a0lite
+keyPassword=...                   # keep equal to storePassword (PKCS12)
+```
+
+`app/build.gradle.kts` applies this config to **both** debug and release build types when the file exists; without it a build falls back to Android's machine-generated debug key (fine for local testing, but those APKs cannot update a fixed-key install). One consequence to know: if a phone has a copy installed that was signed with a *different* key (for example the old auto-generated debug key), the new signed APK shows only "App not installed" — uninstall the old copy once, and every later version updates cleanly.
+
 ## How it works
 
 ```

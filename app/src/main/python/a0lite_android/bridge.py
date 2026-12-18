@@ -164,3 +164,54 @@ async def read_async() -> str:
                 _waiters.remove(entry)
             except ValueError:
                 pass  # a submit claimed and removed it already
+
+
+def tool_start(id: str, tool: str, text: str) -> None:
+    """A tool call began: the app draws it as a card, collapsed to its header line."""
+    if sink is None:
+        return
+    try:
+        sink.toolStart(str(id), str(tool), redact(_clean(text)))
+    except AttributeError:
+        write(text)
+
+
+def tool_live(id: str, tail: str) -> None:
+    """The output a running terminal command has printed so far, for the open card."""
+    if sink is None:
+        return
+    try:
+        sink.toolLive(str(id), redact(_clean(tail)))
+    except AttributeError:
+        pass  # an older sink without cards: the output arrives with the result instead
+
+
+def tool_end(id: str, ok, took: float, output: str) -> None:
+    """A tool call ended: `ok` is how it went (None: it went to the background), with its output."""
+    if sink is None:
+        return
+    try:
+        sink.toolEnd(str(id), None if ok is None else bool(ok),
+                     round(float(took or 0.0), 1), redact(_clean(output or "")))
+    except AttributeError:
+        write(output or "")
+
+
+def thinking_start() -> None:
+    """The model began to think: the app shows its live indicator."""
+    if sink is None:
+        return
+    try:
+        sink.thinkingStart()
+    except AttributeError:
+        pass
+
+
+def thinking_end(reasoning: str) -> None:
+    """The model's visible reasoning, as one collapsible block above its answer."""
+    if sink is None:
+        return
+    try:
+        sink.thinkingEnd(redact(_clean(reasoning or "")))
+    except AttributeError:
+        pass

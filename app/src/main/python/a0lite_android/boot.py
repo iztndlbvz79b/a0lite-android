@@ -42,6 +42,49 @@ def reattach(sink) -> None:
     bridge.sink = sink
 
 
+# What the app's buttons do, resolved lazily: the extensions exist once the session has booted.
+
+def chat_busy() -> bool:
+    """Whether a turn is being answered."""
+    try:
+        from extensions.android import chat_busy as busy
+
+        return bool(busy())
+    except Exception:
+        return False
+
+
+def new_chat() -> None:
+    """A new chat: stop a running turn, fresh terminals, archive the old conversation."""
+    from extensions.android import new_chat
+
+    new_chat()
+
+
+def thinking() -> str:
+    """The thinking level now set: default, low, medium, high or max."""
+    try:
+        from extensions.android import thinking
+
+        return thinking()
+    except Exception:
+        return "default"
+
+
+def set_thinking(level: str) -> str:
+    """Set the thinking level for the current model; a note when it may not be understood."""
+    from extensions.android import set_thinking
+
+    return set_thinking(str(level))
+
+
+def set_mode(mode: str) -> None:
+    """Build or Plan."""
+    from extensions.android import set_mode
+
+    set_mode(str(mode))
+
+
 def start(files_dir: str, sink) -> None:
     """Set the environment up, load extensions, run the interactive session."""
     global _fault_log

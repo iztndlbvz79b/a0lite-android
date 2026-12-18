@@ -2,11 +2,15 @@ package ai.agentzero.a0lite;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Color;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.text.Editable;
 import android.text.SpannableString;
 import android.text.SpannableStringBuilder;
@@ -21,6 +25,7 @@ import android.util.Log;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.KeyEvent;
+import android.view.MotionEvent;
 import android.view.View;
 import android.widget.Button;
 import android.widget.EditText;
@@ -43,6 +48,9 @@ public class MainActivity extends Activity {
     private static final int ACCENT_COLOR = 0xFFA6E3A1; // what the user said, echoed
     private static final int MUTED_COLOR = 0xFF6C7086;  // status lines, tool rows, hints
     private static final int TAB_COLOR = 0xFF89B4FA;    // the selected tab
+    private static final int CARD_BG = 0xFF11111B;      // behind the body of an open card
+
+    private static final String WELCOME = "A0 Lite is ready. Configure a provider with /provider if this is your first run.";
 
     // Segment kinds: what a piece of the chat is, and so how it is painted.
     private static final String K_TEXT = "text";
@@ -50,12 +58,13 @@ public class MainActivity extends Activity {
     private static final String K_ECHO = "echo";
     private static final String K_MASKED = "masked";
     private static final String K_MD = "md";
-    private static final String K_TOOL = "tool";
+    private static final String K_TOOL = "tool";      // [0]=command [2]=output [3]=state [4]=id
+    private static final String K_THINK = "think";    // [0]=reasoning [2]=seconds
     private static final String K_STATUS = "status";
+    private static final String K_ACTION = "action";  // the switch-to-Build button under a plan
 
-    // The chat as segments (text, kind, and for a tool call its whole text), kept for the
-    // Activity's lifetime: a rotation or a tab switch rebuilds the view, the conversation
-    // stays. The process holds it.
+    // The chat as segments: {text, kind, extra, state, id}, kept for the process's lifetime:
+    // a rotation or a tab switch rebuilds the view, the conversation stays.
     private static final java.util.ArrayDeque<String[]> SEGMENTS = new java.util.ArrayDeque<>();
     private static int segmentChars = 0;
     private static final int MAX_SEGMENTS = 400;
@@ -65,6 +74,9 @@ public class MainActivity extends Activity {
     private EditText input;
     private ScrollView scroll;
     private TextView jumpLatest;
+    private TextView workIndicator;
+    private TextView chipThinking;
+    private TextView chipMode;
     private PyObject boot;
     private PyObject manage;
     private Md markdown; // the renderer, replayed and continued in order with the segments
@@ -87,6 +99,9 @@ public class MainActivity extends Activity {
     private static final int[] FONT_SIZES = {13, 15, 17}; // sp, small to large; remembered
     private static final String PREFS = "ui";
     private static final String PREF_FONT = "font_size";
+    private static final String PREF_THINKING = "thinking";
+    private static final String PREF_MODE = "mode";
+    private static final String[] THINKING_LEVELS = {"default", "low", "medium", "high", "max"};
     private int fontIndex = 1;
 
     private boolean atBottom = true; // the user reads the latest: new output may scroll
@@ -94,6 +109,26 @@ public class MainActivity extends Activity {
     private static final int PICK_SKILL_FILE = 7001;
     private String pendingSkillName = ""; // the Add dialog the picked file belongs to
     private AlertDialog addDialog; // that dialog, dismissed once the file installed
+
+    // Tool cards, by the key the Python side gave them. A rotation replays the segments and
+    // re-registers each card under its old key, so events that come later find them again.
+    private final java.util.Map<String, ToolCard> cards = new java.util.HashMap<>();
+    private static int thinkSeq = 0; // static: a rotation replays old "think#N" ids, so counting must not restart
+    private boolean planOffered; // one switch-to-Build button per turn
+    private float touchX, touchY; // where the finger came down, for the long-press hit test
+
+    private final Handler ticker = new Handler(Looper.getMainLooper());
+    private static long thinkingSince; // static: a rotation mid-thinking keeps the timer, instead of aging 55 years
+    private final Runnable tick = new Runnable() {
+        public void run() {
+            if (workIndicator == null) {
+                return;
+            }
+            long seconds = (System.currentTimeMillis() - thinkingSince) / 1000;
+            workIndicator.setText("⬡ Thinking… " + seconds + "s");
+            ticker.postDelayed(this, 1000);
+        }
+    };
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -110,19 +145,39 @@ public class MainActivity extends Activity {
         input = findViewById(R.id.input);
         scroll = findViewById(R.id.scroll);
         jumpLatest = findViewById(R.id.jump_latest);
+        workIndicator = findViewById(R.id.work_indicator);
+        chipThinking = findViewById(R.id.chip_thinking);
+        chipMode = findViewById(R.id.chip_mode);
         Button send = findViewById(R.id.send);
-        output.setMovementMethod(LinkMovementMethod.getInstance()); // tap: tool rows, copy actions
+        output.setMovementMethod(LinkMovementMethod.getInstance()); // tap: cards, copy actions
         markdown = new Md();
 
         SharedPreferences prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         fontIndex = Math.max(0, Math.min(FONT_SIZES.length - 1, prefs.getInt(PREF_FONT, 1)));
         applyFontSize();
+        chipThinking.setText("⚡ " + labelOf(prefs.getString(PREF_THINKING, "default")));
+        applyModeChip(prefs.getString(PREF_MODE, "build"));
         output.setOnScrollChangeListener((v, x, y, oldX, oldY) -> updateBottom());
         scroll.setOnScrollChangeListener((v, x, y, oldX, oldY) -> updateBottom());
         jumpLatest.setOnClickListener(v -> {
             atBottom = true;
             jumpLatest.setVisibility(View.GONE);
             scroll.post(() -> scroll.fullScroll(View.FOCUS_DOWN));
+        });
+        // Where the finger came down, so a long-press can tell a card header from text to select.
+        output.setOnTouchListener((v, event) -> {
+            if (event.getAction() == MotionEvent.ACTION_DOWN) {
+                touchX = event.getX();
+                touchY = event.getY();
+            }
+            return false;
+        });
+        output.setOnLongClickListener(v -> {
+            if (headerAt(touchX, touchY) != null) {
+                toggleAllCards();
+                return true;
+            }
+            return false; // plain text: the usual selection takes over
         });
         replaySegments();
 
@@ -141,6 +196,9 @@ public class MainActivity extends Activity {
         }
         setTab(0);
         findViewById(R.id.font_toggle).setOnClickListener(v -> cycleFontSize());
+        findViewById(R.id.new_chat).setOnClickListener(v -> requestNewChat());
+        chipThinking.setOnClickListener(v -> thinkingDialog());
+        chipMode.setOnClickListener(v -> setMode(!planMode(), true));
 
         instructions.addTextChangedListener(new TextWatcher() {
             public void beforeTextChanged(CharSequence s, int a, int b, int c) {
@@ -198,6 +256,168 @@ public class MainActivity extends Activity {
         getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putInt(PREF_FONT, fontIndex).apply();
         Toast.makeText(this, "Font size: " + (fontIndex == 0 ? "small" : fontIndex == 1 ? "medium" : "large"),
                 Toast.LENGTH_SHORT).show();
+    }
+
+    // --- Thinking level and mode ------------------------------------------------------------------
+
+    private static String labelOf(String level) {
+        switch (level) {
+            case "low":
+                return "Low";
+            case "medium":
+                return "Medium";
+            case "high":
+                return "High";
+            case "max":
+                return "Max";
+            default:
+                return "Default";
+        }
+    }
+
+    private String thinkingLevel() {
+        return getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(PREF_THINKING, "default");
+    }
+
+    private void thinkingDialog() {
+        String current = thinkingLevel();
+        String[] labels = new String[THINKING_LEVELS.length];
+        for (int i = 0; i < THINKING_LEVELS.length; i++) {
+            labels[i] = labelOf(THINKING_LEVELS[i]);
+        }
+        int picked = java.util.Arrays.asList(THINKING_LEVELS).indexOf(current);
+        new AlertDialog.Builder(this)
+                .setTitle("Thinking level")
+                .setMessage("Higher levels reason longer: they cost more tokens and are slower. "
+                        + "Default sends no reasoning parameter and lets the model decide.")
+                .setSingleChoiceItems(labels, picked, (d, which) -> {
+                    d.dismiss();
+                    applyThinking(THINKING_LEVELS[which]);
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private void applyThinking(String level) {
+        getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(PREF_THINKING, level).apply();
+        chipThinking.setText("⚡ " + labelOf(level));
+        if (!ready) {
+            return;
+        }
+        runBg(() -> {
+            try {
+                Object note = boot.callAttr("set_thinking", level);
+                String text = note == null ? "" : note.toString();
+                if (!text.isEmpty()) {
+                    runUi(() -> chatNote("Note: " + text));
+                }
+            } catch (Exception e) {
+                String reason = pythonMessage(e);
+                runUi(() -> chatNote("The thinking level could not be set: " + reason));
+            }
+        });
+    }
+
+    private boolean planMode() {
+        return "plan".equals(getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(PREF_MODE, "build"));
+    }
+
+    private void setMode(boolean plan, boolean tell) {
+        getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(PREF_MODE, plan ? "plan" : "build").apply();
+        applyModeChip(plan ? "plan" : "build");
+        planOffered = false;
+        if (tell && ready) {
+            runBg(() -> {
+                try {
+                    boot.callAttr("set_mode", plan ? "plan" : "build");
+                } catch (Exception ignored) {
+                }
+            });
+            chatNote(plan ? "Plan mode: the agent can only read, research and plan until you switch back to Build."
+                          : "Build mode: the agent may edit files and run commands again.");
+        }
+    }
+
+    private void applyModeChip(String mode) {
+        boolean plan = "plan".equals(mode);
+        chipMode.setText(plan ? "Plan" : "Build");
+        chipMode.setTextColor(plan ? 0xFFF9E2AF : TAB_COLOR);
+    }
+
+    // --- New chat ---------------------------------------------------------------------------------
+
+    private void requestNewChat() {
+        if (sessionEnded) {
+            append("The session has ended. Close and reopen the app to start a new one.\n", K_ERROR, null, null, null);
+            return;
+        }
+        if (!ready) {
+            append("(starting...)\n", K_ERROR, null, null, null);
+            return;
+        }
+        runBg(() -> {
+            boolean busy;
+            try {
+                busy = Boolean.parseBoolean(boot.callAttr("chat_busy").toString());
+            } catch (Exception e) {
+                busy = false;
+            }
+            final boolean running = busy;
+            runUi(() -> {
+                if (running) {
+                    new AlertDialog.Builder(this)
+                            .setTitle("A task is still running")
+                            .setMessage("A task is still running. Stop it and start a new chat?")
+                            .setPositiveButton("Stop and start", (d, w) -> clearAndStart())
+                            .setNegativeButton("Cancel", null)
+                            .show();
+                } else {
+                    clearAndStart();
+                }
+            });
+        });
+    }
+
+    private void clearAndStart() {
+        synchronized (SEGMENTS) {
+            SEGMENTS.clear();
+            segmentChars = 0;
+        }
+        cards.clear();
+        planOffered = false;
+        stopThinking();
+        markdown = new Md();
+        if (output != null) {
+            output.setText("");
+        }
+        atBottom = true;
+        if (jumpLatest != null) {
+            jumpLatest.setVisibility(View.GONE);
+        }
+        if (input != null) {
+            input.setText("");
+        }
+        CrashReporter.clearLog(); // the old chat's output is not context for a crash of the new one
+        runBg(() -> {
+            try {
+                boot.callAttr("new_chat");
+            } catch (Exception e) {
+                String reason = pythonMessage(e);
+                runUi(() -> chatNote("The new chat could not be started: " + reason));
+            }
+        });
+        showWelcome();
+    }
+
+    private void showWelcome() {
+        append(WELCOME + "\n", K_TEXT, null, null, null);
+    }
+
+    private void stopThinking() {
+        ticker.removeCallbacks(tick);
+        if (workIndicator != null) {
+            workIndicator.setText("");
+        }
     }
 
     // --- Reading position -------------------------------------------------------------------------
@@ -568,20 +788,27 @@ public class MainActivity extends Activity {
         return message;
     }
 
-    /** A note in the chat, for what the tabs did: seen when the user switches back. */
+    /** A note in the chat, for what the tabs and buttons did: seen when the user switches back. */
     private void chatNote(String text) {
-        append(text + "\n", K_TEXT, null);
+        append(text + "\n", K_TEXT, null, null, null);
     }
 
     private void submit() {
         String text = input.getText().toString();
         input.setText("");
         if (sessionEnded) {
-            append("The session has ended. Close and reopen the app to start a new one.\n", K_ERROR, null);
+            append("The session has ended. Close and reopen the app to start a new one.\n", K_ERROR, null, null, null);
             return;
         }
         if (!ready) {
-            append("(starting...)\n", K_ERROR, null);
+            append("(starting...)\n", K_ERROR, null, null, null);
+            return;
+        }
+        String trimmed = text.trim().toLowerCase();
+        if (trimmed.equals("/new") || trimmed.equals("/clear")) { // the app's own new chat: upstream would exec a new process
+            CrashReporter.log("› (user message, " + text.length() + " chars)");
+            append("› " + text.trim(), K_ECHO, null, null, null);
+            clearAndStart();
             return;
         }
         try {
@@ -589,7 +816,7 @@ public class MainActivity extends Activity {
         } catch (Exception e) {
             // A Python-side refusal must never take the app down; report asynchronously:
             // the process is alive here, so a blocking send would only freeze the UI.
-            append("Could not deliver that: " + e.getMessage() + "\n", K_ERROR, null);
+            append("Could not deliver that: " + e.getMessage() + "\n", K_ERROR, null, null, null);
             CrashReporter.report("[crash] submit() failed in Python",
                     Log.getStackTraceString(e) + "\nuser input: " + redactInput(text));
         }
@@ -598,6 +825,22 @@ public class MainActivity extends Activity {
     /** The user's words out of a report: only that input happened, and how long it was. */
     private static String redactInput(String text) {
         return "(user input of " + (text == null ? 0 : text.length()) + " characters, not reported)";
+    }
+
+    private static void runOnUi(Runnable task) {
+        MainActivity me = current;
+        if (me != null) {
+            me.runOnUiThread(task);
+        }
+    }
+
+    private void copyText(String label, String text) {
+        ClipboardManager clipboard = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+        if (clipboard == null) {
+            return;
+        }
+        clipboard.setPrimaryClip(ClipData.newPlainText(label, text));
+        Toast.makeText(this, label + " copied", Toast.LENGTH_SHORT).show();
     }
 
     private class Bridge {
@@ -609,7 +852,7 @@ public class MainActivity extends Activity {
             runOnUi(() -> {
                 MainActivity me = current;
                 if (me != null) {
-                    me.append(text, error ? K_ERROR : K_TEXT, null);
+                    me.append(text, error ? K_ERROR : K_TEXT, null, null, null);
                 }
             });
         }
@@ -622,7 +865,8 @@ public class MainActivity extends Activity {
             runOnUi(() -> {
                 MainActivity me = current;
                 if (me != null) {
-                    me.append("› " + text, "••••".equals(text) ? K_MASKED : K_ECHO, null);
+                    me.planOffered = false; // a new turn: its plan may end with a button again
+                    me.append("› " + text, "••••".equals(text) ? K_MASKED : K_ECHO, null, null, null);
                 }
             });
         }
@@ -633,18 +877,19 @@ public class MainActivity extends Activity {
             runOnUi(() -> {
                 MainActivity me = current;
                 if (me != null) {
-                    me.append(text, K_MD, null);
+                    me.append(text, K_MD, null, null, null);
                 }
             });
         }
 
-        // A tool call: one collapsed line, tapped to see the whole of it.
+        // A tool call as a collapsed line (a card without its events, for safety's sake:
+        // the normal path is toolStart/toolEnd below). Replaces the old hexagon rows.
         public void writeTool(final String text) {
             CrashReporter.log(text);
             runOnUi(() -> {
                 MainActivity me = current;
                 if (me != null) {
-                    me.append(text, K_TOOL, text);
+                    me.append(text, K_TOOL, null, "ok", null);
                 }
             });
         }
@@ -655,7 +900,67 @@ public class MainActivity extends Activity {
             runOnUi(() -> {
                 MainActivity me = current;
                 if (me != null) {
-                    me.append(text, K_STATUS, null);
+                    me.append(text, K_STATUS, null, null, null);
+                    if (text != null && text.startsWith("✔") && me.planMode() && !me.planOffered) {
+                        me.planOffered = true; // a plan is on the table: offer to run it
+                        me.append("▶ Switch to Build and run this plan", K_ACTION, null, null, null);
+                    }
+                }
+            });
+        }
+
+        // A tool call begins: a card opens in its header line, live while it runs.
+        public void toolStart(final String id, final String tool, final String text) {
+            CrashReporter.log("tool " + tool + ": " + text);
+            runOnUi(() -> {
+                MainActivity me = current;
+                if (me != null) {
+                    me.append(text, K_TOOL, null, "run", id); // the id already names the tool: "terminal#17"
+                }
+            });
+        }
+
+        // Output of a running terminal command, streamed into the open card.
+        public void toolLive(final String id, final String tail) {
+            runOnUi(() -> {
+                MainActivity me = current;
+                if (me != null) {
+                    me.cardLive(id == null ? "" : id, tail);
+                }
+            });
+        }
+
+        // A tool call ended: the card settles to its outcome, open if it failed.
+        public void toolEnd(final String id, final Boolean ok, final double took, final String output) {
+            CrashReporter.log("tool ended: " + (output == null ? 0 : output.length()) + " chars");
+            runOnUi(() -> {
+                MainActivity me = current;
+                if (me != null) {
+                    me.cardEnd(id == null ? "" : id, ok == null ? "bg" : ok ? "ok" : "fail", took, output == null ? "" : output);
+                }
+            });
+        }
+
+        // The model began to think: a live indicator with a running timer.
+        public void thinkingStart() {
+            runOnUi(() -> {
+                MainActivity me = current;
+                if (me != null) {
+                    me.startThinking();
+                }
+            });
+        }
+
+        // The model's visible reasoning, as one collapsible block above its answer.
+        public void thinkingEnd(final String reasoning) {
+            runOnUi(() -> {
+                MainActivity me = current;
+                if (me != null) {
+                    long seconds = Math.max(1, (System.currentTimeMillis() - me.thinkingSince) / 1000);
+                    me.stopThinking();
+                    if (reasoning != null && !reasoning.trim().isEmpty()) {
+                        me.append(reasoning, K_THINK, String.valueOf(seconds), null, "think#" + (me.thinkSeq++));
+                    }
                 }
             });
         }
@@ -666,7 +971,7 @@ public class MainActivity extends Activity {
             runOnUi(() -> {
                 MainActivity me = current;
                 if (me != null) {
-                    me.append(title + "\n", K_ERROR, null);
+                    me.append(title + "\n", K_ERROR, null, null, null);
                 }
             });
         }
@@ -676,7 +981,8 @@ public class MainActivity extends Activity {
             runOnUi(() -> {
                 MainActivity me = current;
                 if (me != null) {
-                    me.append("A0 Lite is ready. Configure a provider with /provider if this is your first run.\n", K_TEXT, null);
+                    me.showWelcome();
+                    me.syncSettingsToPython();
                 }
             });
         }
@@ -686,11 +992,14 @@ public class MainActivity extends Activity {
             sessionEnded = true;
             runOnUi(() -> { // a reply that ended inside a code block is kept as text, shown whole
                 MainActivity me = current;
-                if (me != null && me.markdown != null) {
-                    String rest = me.markdown.flush(); // the open block back as markdown
-                    if (!rest.isEmpty()) {
-                        me.append(rest, K_MD, null); // stored and painted: the render re-buffers it
-                        me.append(null, K_MD, me.markdown.flush()); // closed for the live view now
+                if (me != null) {
+                    me.stopThinking(); // no session left to think: the ⬡ ticker must not tick on
+                    if (me.markdown != null) {
+                        String rest = me.markdown.flush(); // the open block back as markdown
+                        if (!rest.isEmpty()) {
+                            me.append(rest, K_MD, null, null, null); // stored and painted: the render re-buffers it
+                            me.append(null, K_MD, me.markdown.flush(), null, null); // closed for the live view now
+                        }
                     }
                 }
             });
@@ -701,11 +1010,29 @@ public class MainActivity extends Activity {
         }
     }
 
-    private static void runOnUi(Runnable task) {
-        MainActivity me = current;
-        if (me != null) {
-            me.runOnUiThread(task);
-        }
+    /** The chip choices reach the session once it exists: the mode it starts in, and the
+     * thinking level it should send. The level is PUSHED from the saved pref, not pulled
+     * from Python: a level chosen before `ready` would otherwise be silently reverted. */
+    private void syncSettingsToPython() {
+        runBg(() -> {
+            try {
+                boot.callAttr("set_mode", planMode() ? "plan" : "build");
+            } catch (Exception ignored) {
+            }
+            try {
+                String level = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                        .getString(PREF_THINKING, "default");
+                boot.callAttr("set_thinking", level);
+            } catch (Exception ignored) {
+            }
+        });
+    }
+
+    private void startThinking() {
+        thinkingSince = System.currentTimeMillis();
+        workIndicator.setText("⬡ Thinking… 0s");
+        ticker.removeCallbacks(tick);
+        ticker.post(tick);
     }
 
     // --- The chat text, kept across rotations and tab switches ------------------------------------
@@ -730,11 +1057,11 @@ public class MainActivity extends Activity {
         }
     }
 
-    private synchronized void append(final String text, final String kind, final CharSequence pre) {
-        if (K_MD.equals(kind) && pre != null) { // rendered elsewhere: kept as it will be shown
+    private void append(final String text, final String kind, final String extra, final String state, final String id) {
+        if (K_MD.equals(kind) && text == null && extra != null) { // rendered elsewhere: live view only
             if (output != null) {
                 ensureOwnLine(kind);
-                output.append(pre);
+                output.append(extra);
             }
             scrollAfter();
             return;
@@ -742,22 +1069,30 @@ public class MainActivity extends Activity {
         if (text == null || text.isEmpty()) {
             return;
         }
-        SEGMENTS.addLast(new String[]{text, kind, kind.equals(K_TOOL) ? text : null});
-        segmentChars += Math.min(text.length(), 200);
-        while (SEGMENTS.size() > MAX_SEGMENTS || segmentChars > MAX_SEGMENT_CHARS && SEGMENTS.size() > 1) {
-            String[] dropped = SEGMENTS.removeFirst();
-            segmentChars -= Math.min(dropped[0].length(), 200);
+        String[] segment = {text, kind,
+                extra == null ? "" : extra,
+                state == null ? "" : state,
+                id == null ? "" : id};
+        synchronized (SEGMENTS) {
+            SEGMENTS.addLast(segment);
+            segmentChars += Math.min(text.length(), 200);
+            while (SEGMENTS.size() > MAX_SEGMENTS || segmentChars > MAX_SEGMENT_CHARS && SEGMENTS.size() > 1) {
+                String[] dropped = SEGMENTS.removeFirst();
+                segmentChars -= Math.min(dropped[0].length(), 200);
+            }
         }
         if (output != null) {
-            paint(text, kind);
+            paint(segment);
         }
     }
 
     /** The kept chat, replayed into the fresh view after a rotation or a tab switch. */
-    private synchronized void replaySegments() {
+    private void replaySegments() {
         markdown = new Md();
-        for (String[] segment : SEGMENTS) {
-            paint(segment[0], segment[1]);
+        synchronized (SEGMENTS) {
+            for (String[] segment : SEGMENTS) {
+                paint(segment);
+            }
         }
         CharSequence rest = markdown.flush(); // a reply that ended inside a fence renders whole again
         if (rest.length() > 0) {
@@ -771,7 +1106,8 @@ public class MainActivity extends Activity {
         });
     }
 
-    private void paint(final String text, final String kind) {
+    private void paint(final String[] segment) {
+        final String text = segment[0], kind = segment[1];
         if (text == null || text.isEmpty()) {
             return;
         }
@@ -783,7 +1119,12 @@ public class MainActivity extends Activity {
                     output.append(rendered);
                 }
             }
-            case K_TOOL -> output.append(toolLine(text));
+            case K_TOOL -> paintCard(segment, segment[4], segment[3], segment[2]);
+            case K_THINK -> {
+                String[] think = {null, K_THINK, segment[2], "ok", segment[4]};
+                paintCard(think, segment[4], "ok", segment[0]);
+            }
+            case K_ACTION -> output.append(planButton());
             case K_STATUS -> output.append(colored(text, MUTED_COLOR));
             case K_ERROR -> output.append(colored(text, ERROR_COLOR));
             case K_ECHO -> output.append(colored(text, ACCENT_COLOR));
@@ -793,70 +1134,373 @@ public class MainActivity extends Activity {
         scrollAfter();
     }
 
-    /** A tool call collapsed to one dim monospace line: "▸ ran: …", tapped to unfold in place. */
-    private static String toolCollapsed(final String full) {
-        String first = full.split("\n", 2)[0].trim();
-        String shown = first.length() > 60 ? first.substring(0, 60) + "…" : first;
-        return "▸ " + shown;
-    }
+    // --- Tool cards -------------------------------------------------------------------------------
 
-    private SpannableStringBuilder toolLine(final String full) {
-        String collapsed = toolCollapsed(full);
-        SpannableStringBuilder line = new SpannableStringBuilder(collapsed);
-        line.setSpan(new ToolSpan(full), 0, line.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        return line;
-    }
-
-    /** The tap target of a tool row: dim gray monospace, no link underline; the row unfolds to
-     * the whole command and output in place (the arrow turns ▸ to ▾), and folds back on a tap. */
-    private class ToolSpan extends ClickableSpan {
-        final String full;
+    /** One call of a tool: a collapsible card with its command, its output and how it went.
+     * The span sits on the header line; the body carries its own copy and show-more spans. */
+    private class ToolCard extends ClickableSpan {
+        final String id; // "" when replayed without one
+        final String tool; // "terminal", another tool's name, or "thinking"
+        final String command; // what runs; null for a thinking block
+        String output;
+        String state; // run | ok | fail | bg
+        double took;
         boolean expanded;
+        boolean fullOutput;
+        int headerLength = 1;
+        String[] segment; // the segment this card paints, so its end state is replayed
 
-        ToolSpan(final String full) {
-            this.full = full;
+        ToolCard(String id, String tool, String command, String output, String state) {
+            this.id = id == null ? "" : id;
+            this.tool = tool == null ? "" : tool;
+            this.command = command;
+            this.output = output == null ? "" : output;
+            this.state = state == null ? "ok" : state;
+        }
+
+        boolean running() {
+            return "run".equals(state);
+        }
+
+        boolean terminal() {
+            return "terminal".equals(tool);
         }
 
         @Override
         public void onClick(final View widget) {
-            if (!(output.getText() instanceof Editable)) {
-                return;
+            if (!running()) {
+                expanded = !expanded;
+                repaintCard(this);
             }
-            Editable out = (Editable) output.getText();
-            int from = out.getSpanStart(this);
-            int to = out.getSpanEnd(this);
-            if (from < 0 || to < 0) {
-                return;
-            }
-            out.removeSpan(this);
-            expanded = !expanded;
-            String replacement = expanded ? "▾ " + full : toolCollapsed(full);
-            for (Object stale : out.getSpans(from, to, TypefaceSpan.class)) { // my own styling from
-                if (out.getSpanStart(stale) >= from && out.getSpanEnd(stale) <= to) { // a fold before
-                    out.removeSpan(stale);
-                }
-            }
-            for (Object stale : out.getSpans(from, to, BackgroundColorSpan.class)) {
-                if (out.getSpanStart(stale) >= from && out.getSpanEnd(stale) <= to) {
-                    out.removeSpan(stale);
-                }
-            }
-            out.replace(from, to, replacement);
-            int end = from + replacement.length();
-            out.setSpan(new TypefaceSpan("monospace"), from, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-            if (expanded) {
-                out.setSpan(new BackgroundColorSpan(0xFF11111B), from, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-            }
-            out.setSpan(this, from, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE); // taps fold it back
-            scrollAfter();
         }
 
         @Override
         public void updateDrawState(final android.text.TextPaint ds) {
             ds.setColor(MUTED_COLOR);
             ds.setUnderlineText(false); // a row, not a link
-            ds.bgColor = 0xFF11111B;
+            ds.bgColor = CARD_BG;
         }
+    }
+
+    /** A piece inside a card's body: a copy button or a show-more toggle. */
+    private class CardPart extends ClickableSpan {
+        final ToolCard card;
+        final String kind; // "cmd" | "out" | "more"
+        final int color;
+
+        CardPart(ToolCard card, String kind, int color) {
+            this.card = card;
+            this.kind = kind;
+            this.color = color;
+        }
+
+        @Override
+        public void onClick(View widget) {
+            switch (kind) {
+                case "cmd" -> copyText("Command", (card.terminal() ? "$ " : "") + nullSafe(card.command));
+                case "out" -> copyText("Output", nullSafe(card.output));
+                default -> {
+                    card.fullOutput = !card.fullOutput;
+                    repaintCard(card);
+                }
+            }
+        }
+
+        @Override
+        public void updateDrawState(android.text.TextPaint ds) {
+            ds.setColor(color);
+            ds.setUnderlineText(false);
+            ds.bgColor = CARD_BG;
+        }
+    }
+
+    private static String nullSafe(String text) {
+        return text == null ? "" : text;
+    }
+
+    /** The exit code a terminal result carries, from its `[exit code N]` note. */
+    private static String exitCode(ToolCard card) {
+        java.util.regex.Matcher matcher = java.util.regex.Pattern
+                .compile("\\[exit code (\\d+)]").matcher(nullSafe(card.output));
+        String found = null;
+        while (matcher.find()) {
+            found = matcher.group(1);
+        }
+        return found;
+    }
+
+    private static boolean timedOut(ToolCard card) {
+        return nullSafe(card.output).contains("[Still running after");
+    }
+
+    private static String secondsOf(double took) {
+        if (took <= 0) {
+            return "";
+        }
+        long whole = (long) took;
+        long tenth = Math.round((took - whole) * 10);
+        return whole >= 60 ? (whole / 60) + "m " + (whole % 60) + "s" : whole + (tenth > 0 ? "." + tenth : "") + "s";
+    }
+
+    /** The card's whole text: its header line, and its body when it is open or still running. */
+    private SpannableStringBuilder buildCard(ToolCard card) {
+        SpannableStringBuilder b = new SpannableStringBuilder();
+        boolean thinking = "thinking".equals(card.tool);
+        boolean running = card.running();
+
+        // The header line, which folds and unfolds the card.
+        String shownCommand = "";
+        if (!thinking) {
+            String first = nullSafe(card.command).split("\n", 2)[0].trim();
+            shownCommand = first.length() > 60 ? first.substring(0, 60) + "…" : first;
+        }
+        String head;
+        if (thinking) {
+            head = (card.expanded ? "▾" : "▸") + " Thinking (" + Math.round(card.took) + " s)";
+        } else {
+            String price = card.took > 0 ? " · " + secondsOf(card.took) : "";
+            String outcome;
+            if (running) {
+                outcome = "  running…";
+            } else if ("bg".equals(card.state)) {
+                outcome = "  ⏳ background" + price;
+            } else if ("ok".equals(card.state)) {
+                String code = card.terminal() ? " " + nullToZero(exitCode(card)) : "";
+                outcome = "  ✓" + code + price;
+            } else if (timedOut(card)) {
+                outcome = "  ✗ ⏱ timed out";
+            } else {
+                String code = exitCode(card);
+                outcome = "  ✗ " + (code == null ? "failed" : "exit " + code) + price;
+            }
+            head = (card.expanded && !running ? "▾" : running ? "⬡" : "▸") + " "
+                    + (card.terminal() ? "$ " : "") + shownCommand + outcome;
+        }
+        card.headerLength = head.length();
+        int headAt = b.length();
+        b.append(head);
+        int failAt = head.lastIndexOf("✗");
+        if (failAt >= 0) {
+            b.setSpan(new ForegroundColorSpan(ERROR_COLOR), headAt + failAt, b.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        }
+        if (!thinking && !running && !nullSafe(card.command).isEmpty()) { // copy the whole command
+            b.append(" ⧉");
+            b.setSpan(new CardPart(card, "cmd", TAB_COLOR), b.length() - 2, b.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        }
+
+        // The body: the whole output, or its first lines with a show-more toggle.
+        if (card.expanded || running) {
+            b.append("\n──────── result ────────\n");
+            int bodyAt = b.length();
+            String body = nullSafe(card.output);
+            if (body.isEmpty() && running) {
+                body = "…";
+            }
+            String[] lines = body.split("\n", -1);
+            if (!card.fullOutput && lines.length > 15) {
+                StringBuilder kept = new StringBuilder();
+                for (int i = 0; i < 10; i++) {
+                    kept.append(lines[i]).append('\n');
+                }
+                b.append(kept);
+                int moreAt = b.length();
+                b.append("▸ show " + (lines.length - 10) + " more lines");
+                b.setSpan(new CardPart(card, "more", TAB_COLOR), moreAt, b.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            } else {
+                b.append(body);
+            }
+            b.setSpan(new ForegroundColorSpan(TEXT_COLOR), bodyAt, b.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            if (!body.isEmpty() && !"…".equals(body)) {
+                b.append(" ⧉");
+                b.setSpan(new CardPart(card, "out", TAB_COLOR), b.length() - 2, b.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            }
+            if (card.terminal() && !running) {
+                String exit = exitCode(card);
+                b.append("\n[exit ").append(exit == null ? "?" : exit);
+                if (card.took > 0) {
+                    b.append(" · ").append(secondsOf(card.took));
+                }
+                b.append("]");
+                b.setSpan(new ForegroundColorSpan("ok".equals(card.state) ? MUTED_COLOR : ERROR_COLOR),
+                        b.length() - (exit == null ? 7 : exit.length() + 7), b.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            }
+            b.setSpan(new BackgroundColorSpan(CARD_BG), headAt, b.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        }
+        b.setSpan(new TypefaceSpan("monospace"), headAt, b.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        return b;
+    }
+
+    private static String nullToZero(String code) {
+        return code == null ? "0" : code;
+    }
+
+    /** Paint a card, new or known, at the end of the view or over where it already stands. */
+    private void paintCard(final String[] segment, final String id, final String state, final String outputText) {
+        boolean thinking = K_THINK.equals(segment[1]);
+        ToolCard card = cards.get(id);
+        if (card == null) {
+            card = new ToolCard(id, thinking ? "thinking" : toolOf(id), thinking ? null : segment[0],
+                    thinking ? segment[0] : outputText, state);
+            if (thinking) {
+                try {
+                    card.took = Double.parseDouble(segment[2]);
+                } catch (NumberFormatException ignored) {
+                }
+            }
+            if (id != null) { // null id (the legacy writeTool row) stays out of the map: two of them would collide
+                cards.put(id, card);
+            }
+        }
+        card.segment = segment;
+        if (state != null && !state.isEmpty()) {
+            card.state = state;
+        }
+        if (outputText != null && !outputText.isEmpty() && !card.running()) {
+            card.output = outputText;
+        }
+        if ("run".equals(card.state)) {
+            card.expanded = true; // a card is open while it runs, then folds, unless it failed
+        } else if ("fail".equals(card.state) || timedOut(card) || "fail".equals(segment[3])) {
+            card.expanded = true; // a failure stays open, so the error is visible
+        }
+        appendBuilt(card);
+    }
+
+    /** Which tool a card key belongs to: the key is `<tool>#<id>`. */
+    private static String toolOf(String id) {
+        int at = id == null ? -1 : id.indexOf('#');
+        return at <= 0 ? "" : id.substring(0, at);
+    }
+
+    /** Paint a card at the end of the view: build its text, then put the spans over it. */
+    private void appendBuilt(ToolCard card) {
+        CharSequence built = buildCard(card);
+        int at = output.length();
+        output.append(built);
+        if (output.getText() instanceof Editable) {
+            ((Editable) output.getText()).setSpan(card, at, at + card.headerLength, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        }
+    }
+
+    /** Rebuild a card where it stands: its state, output or fold changed. */
+    private void repaintCard(ToolCard card) {
+        if (!(output.getText() instanceof Editable)) {
+            return;
+        }
+        Editable out = (Editable) output.getText();
+        int from = out.getSpanStart(card);
+        int to = out.getSpanEnd(card);
+        if (from < 0 || to < 0) {
+            return; // its place is gone with the old view: the segments rebuild it
+        }
+        for (Object stale : out.getSpans(from, to, Object.class)) { // my own styling and parts from
+            if (stale == card) { // the paint before; neighbors keep their spans
+                continue;
+            }
+            int start = out.getSpanStart(stale), end = out.getSpanEnd(stale);
+            if (start >= from && end <= to && (stale instanceof TypefaceSpan || stale instanceof BackgroundColorSpan
+                    || stale instanceof ForegroundColorSpan || stale instanceof CardPart)) {
+                out.removeSpan(stale);
+            }
+        }
+        CharSequence built = buildCard(card);
+        out.replace(from, to, built);
+        out.setSpan(card, from, from + card.headerLength, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        scrollAfter();
+    }
+
+    /** The output a running command has printed so far, replacing what the card showed. */
+    private void cardLive(String id, String tail) {
+        ToolCard card = cards.get(id);
+        if (card == null || !card.running()) {
+            return;
+        }
+        card.output = tail;
+        if (card.expanded) {
+            repaintCard(card);
+        }
+    }
+
+    /** A call ended: the card settles to its outcome, open when it failed. */
+    private void cardEnd(String id, String state, double took, String outputText) {
+        // Keep memory bounded: the card and its replay data hold the tail, not the whole output.
+        if (outputText != null && outputText.length() > 20000) {
+            outputText = "…(older output cut, " + (outputText.length() - 20000) + " chars)…\n"
+                    + outputText.substring(outputText.length() - 20000);
+        }
+        ToolCard card = cards.get(id);
+        if (card == null) { // its segment was dropped with the view: show the result as text
+            append(outputText, K_TEXT, null, null, null);
+            return;
+        }
+        card.state = state;
+        card.took = took;
+        card.output = outputText;
+        card.expanded = "fail".equals(state) || timedOut(card);
+        if (card.segment != null) {
+            card.segment[2] = outputText; // the replay sees the end state, whatever happened since
+            card.segment[3] = state;
+        }
+        repaintCard(card);
+    }
+
+    /** The card whose header the touch landed on, for the long-press expand/collapse all. */
+    private ToolCard headerAt(float x, float y) {
+        if (!(output.getText() instanceof Editable)) {
+            return null;
+        }
+        int offset = output.getOffsetForPosition(x, y);
+        Editable out = (Editable) output.getText();
+        for (ToolCard card : cards.values()) {
+            int from = out.getSpanStart(card);
+            int to = out.getSpanEnd(card);
+            if (from >= 0 && to > from && offset >= from && offset < to) {
+                return card;
+            }
+        }
+        return null;
+    }
+
+    private void toggleAllCards() {
+        boolean anyClosed = false;
+        for (ToolCard card : cards.values()) {
+            if (!card.running() && !card.expanded) {
+                anyClosed = true;
+                break;
+            }
+        }
+        for (ToolCard card : cards.values()) {
+            if (card.running()) {
+                continue;
+            }
+            card.expanded = anyClosed;
+            repaintCard(card);
+        }
+        Toast.makeText(this, anyClosed ? "Expanded all" : "Collapsed all", Toast.LENGTH_SHORT).show();
+    }
+
+    /** The button under a plan: switches to Build and runs the plan above. */
+    private SpannableString planButton() {
+        SpannableString span = new SpannableString("▶ Switch to Build and run this plan");
+        span.setSpan(new ClickableSpan() {
+            @Override
+            public void onClick(View widget) {
+                if (!planMode()) {
+                    return; // already switched: the replayed button does nothing
+                }
+                setMode(false, true);
+                input.setText("Execute the plan above.");
+                submit();
+            }
+
+            @Override
+            public void updateDrawState(android.text.TextPaint ds) {
+                ds.setColor(ACCENT_COLOR);
+                ds.setUnderlineText(false);
+                ds.bgColor = CARD_BG;
+            }
+        }, 0, span.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        return span;
     }
 
     private static SpannableString colored(final String text, final int color) {

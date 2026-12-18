@@ -10,11 +10,13 @@ from contextlib import nullcontext, suppress
 import asyncio
 import codecs
 import os
+import re
 import shutil
 import signal
 import stat
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 
 from a0lite_android import bridge
@@ -71,9 +73,8 @@ def android_write(call, proceed) -> None:
     if mark == "md":  # a piece of the reply, as the markdown it was written as
         bridge.write_md(text)
         return
-    if any(line.lstrip().startswith(_STEP) for line in text.splitlines()):  # a tool-call row
-        bridge.write_tool(text)
-        return
+    if any(line.lstrip().startswith(_STEP) for line in text.splitlines()):
+        return  # a tool-call row: the app draws the call as a card from the tool events instead
     if text.lstrip().startswith(_STATUS):  # how the response ended
         bridge.write_status(text)
         return
@@ -608,3 +609,321 @@ async def android_complete(call, proceed):
         call.kwargs = kwargs
     return await proceed()
 
+
+
+
+
+# --- Mode: Build or Plan ------------------------------------------------------------------------
+
+_mode = "build"  # what the agent may do: "build" edits and runs, "plan" reads and plans only
+
+
+def set_mode(mode: str) -> None:
+    """The app's Build/Plan toggle. Reaching the model needs no pushing: the section below
+    is re-sent on the first turn whose text changed, which `agent.renew` does every turn."""
+    global _mode
+    _mode = "plan" if str(mode).strip().lower() == "plan" else "build"
+
+
+def get_mode() -> str:
+    return _mode
+
+
+@after("extensions.agent.sections")
+def mode_section(call) -> None:
+    """Which mode the agent is in, in the system prompt of the first turn and again whenever it flips."""
+    if _mode == "plan":
+        call.result["mode"] = (
+            "Mode: PLAN (read-only). You may research and read files via terminal commands "
+            "(ls, cat, grep, find, head, tail, wc, du, df, ps, curl GET). You must NOT write or edit "
+            "files, install anything, or run state-changing commands: the app blocks them and returns "
+            "[Plan mode: blocked ...]. Work out a numbered plan and present it, then stop and wait. "
+            "Do not attempt to work around a block; the user switches to Build when the plan is agreed.")
+    else:
+        call.result["mode"] = ("Mode: BUILD. The user agreed to changes: you may create and edit files "
+                               "and run commands as they asked.")
+
+
+# What Plan mode refuses, before anything runs. A denylist of the state-changing shapes, so
+# the long tail of read-only commands still runs: this is a guard, not a sandbox.
+_PLAN_DENY = re.compile(
+    r"\brm\b|\brmdir\b|\bmv\b|\bcp\b|\bln\b|\bmkdir\b|\bmktemp\b|\btouch\b|\bchmod\b|\bchown\b|\bchgrp\b"
+    r"|\bdd\b|\bmkfs\b|\bshred\b|\btruncate\b|\bmount\b|\bumount\b|\bformat\b"
+    r"|\btee\b|\bsed\b[^|;&]*\s-i\b|\bpatch\b|\binstall\b"
+    r"|\b(pip3?|pipx|npm|pnpm|yarn|gem|cargo|composer|uv)\s+(install|add|remove|uninstall|update|upgrade|sync)\b"
+    r"|\b(apt|apt-get|apk|yum|dnf|pacman|brew|pkg|opkg)\s+(install|add|remove|purge|upgrade|update)\b"
+    r"|\bgit\s+(add|commit|push|pull|fetch|clone|checkout|switch|reset|clean|merge|rebase|stash|apply|mv|rm|tag)\b"
+    r"|\bsudo\b|\bsu\s|\bkill\b|\bpkill\b|\bkillall\b|\breboot\b|\bshutdown\b|\bpoweroff\b"
+    r"|\bnohup\b|\bsetsid\b"
+    r"|(?<![0-9&])>>?(?![$=&\d])|(?<![\w&])[12]>>?(?!\$|&|\d|=|/dev/null\b)|<<<"
+    r"|\bcurl\b[^|;&]*\s(-o\b|--output\b|-T\b|--upload-file\b|-d\b|--data\b|-F\b|--form\b"
+    r"|-X\s*(POST|PUT|DELETE|PATCH)\b|--request\s+(POST|PUT|DELETE|PATCH)\b)"
+    r"|\bwget\b(?!\s+(-O\s*-|-O-|-qO-))", re.X)
+
+
+@before("extensions.tools.invoke")
+def plan_guard(call) -> None:
+    """In Plan mode nothing state-changing runs: the tool call is answered with the reason instead."""
+    if _mode != "plan":
+        return
+    from .tools import Result
+
+    tool, arguments = call.args
+    name = getattr(tool, "name", str(tool))
+    if name == "terminal":
+        command = str(arguments.get("command", ""))
+        found = _PLAN_DENY.search(command)
+        if found:
+            shown = command if len(command) <= 80 else command[:80] + "…"
+            call.result = Result(f"[Plan mode: blocked {shown} — the app is in Plan mode; switch to Build to run it.]", False)
+    else:  # the app's other tools write nothing, but Plan mode reads only
+        call.result = Result(f"[Plan mode: blocked {name} — read-only mode.]", False)
+
+
+# --- The thinking level: how much the model reasons ----------------------------------------------
+
+
+def thinking() -> str:
+    """The level of the current model: default, low, medium, high or max."""
+    try:
+        from extensions import llm
+
+        body = llm.current()[0].body
+    except Exception:
+        return "default"
+    found = body.get("reasoning")
+    if not isinstance(found, dict):
+        return "default"
+    if found.get("max_tokens"):
+        return "max"
+    return found.get("effort") or "default"
+
+
+def set_thinking(level: str) -> str:
+    """Set the level for the current model; a note when the provider may not take it, empty when all is well."""
+    from core import config
+    from extensions import llm
+
+    provider, model = llm.current()  # raises the reason when none is set: the app shows it
+    # The core merges only the provider-level body into requests (llm.chat_completions
+    # spreads `provider.body`), so the level lives at providers/<name>/body/reasoning;
+    # a model-level path would be saved but never sent.
+    keys = ["providers", provider.name, "body"]
+    level = str(level).strip().lower()
+    if level not in ("default", "low", "medium", "high", "max"):
+        raise ValueError(f"No thinking level '{level}'. They are: default, low, medium, high, max")
+    if level == "default":
+        config.forget(*keys, "reasoning")
+        return ""
+    # `effort: max` is a value OpenRouter itself takes; effort and reasoning.max_tokens are
+    # mutually exclusive, so "max" rides on effort alone, where the gateway gives it the
+    # biggest share of the answer budget.
+    value = {"effort": "max"} if level == "max" else {"effort": level}
+    config.save(_nested([*keys, "reasoning"], value))
+    # Whether the model will take the field cannot be known from here; the check only says
+    # whether the level actually landed in the provider body, the one path requests merge.
+    if not config.load().get("providers", {}).get(provider.name, {}).get("body", {}).get("reasoning"):
+        return f"The level was not saved for {provider.title or provider.name}: it may be ignored."
+    return ""
+
+
+def _nested(keys: list, value) -> dict:
+    for key in reversed(keys):
+        value = {key: value}
+    return value
+
+
+# --- A new chat: the + button and /new, /clear ----------------------------------------------------
+
+def chat_busy() -> bool:
+    """Whether a turn is being answered: the app asks before stopping one."""
+    try:
+        from core import kernel
+
+        return bool(kernel.busy())
+    except Exception:
+        return False
+
+
+def new_chat() -> None:
+    """Stop a running turn, end every terminal session, archive the old conversation, open a fresh one.
+
+    Kept are the provider, model, thinking level, mode, instructions, skills and settings; the
+    old chat stays on disk (its `messages.jsonl` copied to `messages.<n>.jsonl`, its meta
+    stamped `archived`), so /resume can bring it back. Runs on the session's loop."""
+    def job() -> None:
+        async def run():
+            from core import kernel
+            from extensions import agent, terminal
+            from extensions import chat as chat_mod
+
+            turn = kernel.turn
+            if turn is not None and not turn.done():
+                turn.cancel()
+                with suppress(Exception):
+                    await asyncio.wait([turn], timeout=15)
+            for number, shell in list(terminal.shells.items()):  # a fresh terminal: no processes or folders carry over
+                with suppress(Exception):
+                    shell.close()
+                terminal.shells.pop(number, None)
+            if agent.messages:
+                with suppress(Exception):
+                    chat_mod.update("archived", time.strftime("%Y-%m-%d %H:%M:%S"))
+            agent.restart([])  # the old conversation is archived here, the new one starts empty
+            chat_mod.new(chat_mod.identifier())
+            chat_mod.events.clear()
+            chat_mod.saved = False
+        asyncio.ensure_future(run())
+
+    if not schedule_on_loop(job):
+        raise RuntimeError("The session is not running; close and reopen the app.")
+
+
+@before("core.kernel.handle")
+def keep_app_commands(call) -> None:
+    """`/clear` and `/new` replace the process upstream (os.execve), which would kill the app:
+    the + button and the app's own handling do the same job, so they are answered here instead."""
+    first = str(call.args[0]).strip().split(" ")[0].lower() if call.args else ""
+    if first in ("/clear", "/new"):
+        call.result = None
+        ui.write("Use the + button (or this command's app handling) to start a new chat.\n")
+    elif first == "/reload":
+        call.result = None
+        ui.write("/reload would restart the whole process, which an app cannot do. Close and reopen the app instead.\n", True)
+
+
+# --- What a tool call is as a card: it starts, streams, and ends -----------------------------------
+
+_cards_live: dict[int, str] = {}  # steps whose output tail was sent last, by id(step)
+_poller: asyncio.Task | None = None
+_card_keys: dict = {}  # id(step) -> the card key the app knows. A plain id(step) would be
+# reused by freed steps (CPython hands addresses back), so each call gets the next number.
+_card_seq = iter(range(1, 1 << 62))
+
+
+def _card_key(step) -> str:
+    """The stable key for a step's card: `<tool>#<n>`, n counted once per call ever."""
+    found = _card_keys.get(id(step))
+    if found is None:
+        found = f"{getattr(step, 'tool', 'tool')}#{next(_card_seq)}"
+        _card_keys[id(step)] = found
+    return found
+
+
+@after("extensions.tools.start")
+def card_start(call) -> None:
+    """A call of a tool began: the app draws it as a card from now on."""
+    step = call.result
+    _cards_live.pop(id(step), None)
+    bridge.tool_start(_card_key(step), step.tool, step.text)
+
+
+@after("extensions.tools.finish")
+def card_end(call) -> None:
+    """A call ended: its whole output and how it went go to the card, which then settles."""
+    step = call.args[0] if call.args else None
+    ok = call.args[1] if len(call.args) > 1 else None
+    if step is None:
+        return
+    key = _card_keys.pop(id(step), None)
+    _cards_live.pop(id(step), None)
+    if key:  # no key: no card was ever drawn for it, so there is nothing to settle
+        bridge.tool_end(key, ok, step.took, step.output)
+
+
+async def _poll_live() -> None:
+    """While a terminal command runs, its growing output goes to the card every third of a second."""
+    from extensions import progress, terminal
+
+    while progress.steps:
+        for step in list(progress.steps):
+            if step.tool != "terminal":
+                continue
+            key = _card_keys.get(id(step))
+            if key is None:  # its card_start has not run yet
+                continue
+            try:
+                tails = [shell.text[-1500:] + getattr(shell, "pending", "")
+                         for shell in terminal.shells.values() if getattr(shell, "busy", False)]
+            except Exception:
+                tails = []
+            tail = "\n".join(tails)[-2000:]
+            if tail and _cards_live.get(id(step)) != tail:
+                _cards_live[id(step)] = tail
+                bridge.tool_live(key, tail)
+        await asyncio.sleep(0.3)
+
+
+@after("extensions.progress.begin")
+def poll_start(call) -> None:
+    global _poller
+    if _poller is None or _poller.done():
+        _poller = asyncio.ensure_future(_poll_live())
+
+
+@after("extensions.progress.end")
+def poll_stop(call) -> None:
+    global _poller
+    if _poller is not None and not _poller.done():
+        _poller.cancel()
+    _poller = None
+    _cards_live.clear()
+    _card_keys.clear()
+
+
+# --- What the model is thinking: shown as its own collapsible block --------------------------------
+
+_thinking_shown = False  # a "Thinking" state is on screen: ended by the assistant's message
+_reasoning_tokens = 0  # reasoning tokens of the response that is being made, as the provider counted
+
+
+@after("extensions.agent.state")
+def thinking_began(call) -> None:
+    global _thinking_shown
+    text = str(call.args[0]) if call.args else ""
+    if text == "Thinking" and not _thinking_shown:
+        _thinking_shown = True
+        bridge.thinking_start()
+
+
+@after("extensions.agent.keep")
+def thinking_ended(call) -> None:
+    global _thinking_shown
+    message = call.args[0] if call.args else None
+    for found in (message if isinstance(message, list) else [message]):
+        if isinstance(found, dict) and found.get("role") == "assistant" and _thinking_shown:
+            _thinking_shown = False
+            reasoning = (found.get("_extras") or {}).get("llm.reasoning", "")
+            bridge.thinking_end(reasoning)
+
+
+@after("extensions.progress.begin")
+def count_reset(call) -> None:
+    global _reasoning_tokens
+    _reasoning_tokens = 0
+
+
+@after("extensions.agent.count")
+def count_reasoning(call) -> None:
+    global _reasoning_tokens
+    usage = call.args[0] if call.args else {}
+    details = usage.get("completion_tokens_details") or {} if isinstance(usage, dict) else {}
+    _reasoning_tokens += details.get("reasoning_tokens") or 0
+
+
+@after("extensions.progress.line")
+def status_extras(call) -> None:
+    """The status line carries the thinking level, and the reasoning tokens when the provider counted any."""
+    line = call.result
+    if not isinstance(line, str):
+        return
+    extras = []
+    if _reasoning_tokens:
+        from core import ui
+
+        extras.append(f"⚡{ui.number(_reasoning_tokens)}")
+    level = thinking()
+    if level != "default":
+        extras.append(level)
+    if extras:
+        call.result = line + "  " + ui.paint(" · ".join(extras), "muted")

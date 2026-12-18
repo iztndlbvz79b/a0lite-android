@@ -50,6 +50,17 @@ public final class CrashReporter {
         CrashReporter.markerFile = file;
     }
 
+    /** A new chat began: the old chat's output is not context for a crash of the new one. */
+    public static synchronized void clearLog() {
+        logLines.clear();
+        if (logFile != null) {
+            try (java.io.FileWriter fw = new java.io.FileWriter(logFile, false)) {
+                fw.write("");
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
     /** Keep the tail of what the agent showed, as context for a crash; mirrored to disk when set. */
     public static synchronized void log(String text) {
         if (text == null || text.isEmpty()) {

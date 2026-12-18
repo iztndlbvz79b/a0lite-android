@@ -69,8 +69,13 @@ public class Sheet {
             line.setMinimumHeight(dp(context, 48)); // the tap target
             line.setPadding(dp(context, 12), 0, dp(context, 12), 0);
             GradientDrawable ripple = new GradientDrawable();
-            ripple.setColor(Theme.SURFACE_WELL);
-            ripple.setCornerRadius(dp(context, 8));
+            if (isCurrent) {
+                ripple.setColor(Theme.ACCENT_SOFT);  // the selected level, quietly purple
+            } else {
+                ripple.setColor(android.graphics.Color.TRANSPARENT);
+                ripple.setStroke(dp(context, 1), Theme.BORDER);
+            }
+            ripple.setCornerRadius(dp(context, 12));
             line.setBackground(ripple);
 
             LinearLayout text = new LinearLayout(context);

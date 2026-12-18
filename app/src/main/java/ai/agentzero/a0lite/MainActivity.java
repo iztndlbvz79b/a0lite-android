@@ -4181,7 +4181,7 @@ public class MainActivity extends Activity {
             chip.setGravity(Gravity.CENTER_VERTICAL);
             chip.setPadding(dip(8), dip(4), dip(8), dip(4));
             GradientDrawable shape = new GradientDrawable();
-            shape.setColor(0xFF11151C);
+            shape.setColor(Theme.SURFACE);
             shape.setCornerRadius(dip(12));
             chip.setBackground(shape);
             if (att.image && att.thumb != null) {

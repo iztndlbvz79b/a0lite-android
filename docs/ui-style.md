@@ -71,3 +71,16 @@ line and chips); `tab-link #89B4FA` stays reserved for in-text links only.
 - Every block (echo, reply, status, note) starts on its own line.
 - Secrets (`sk-…`, Bearer tokens, `*_API_KEY` values) are redacted from every
   block, reasoning text and crash reports before render or send.
+
+## Premium purple design system (v0.17.12)
+Tokens (Theme.java, single source; dark default):
+- BG #11111B (pure-black option #000000) | SURFACE #1B1B2A | SURFACE_WELL #131320
+- USER_BLOCK #252538 (elevated: user bubble, inline-code chips) | BORDER #353347
+- TEXT #F5F3FF | DIM #A5A1B8 | ACCENT #B69CFF (text/icons/marks, 8.2:1 on BG)
+- ACCENT_SOFT #2E8B5CF6 (translucent deep-purple fill: selected sheet rows) - deep
+  purple #8B5CF6 itself is 4.4:1 on BG, so it is never used for text or icons
+- ERROR #F28B82 | LINK #B69CFF | THINK #C4B5FD | WARN #F9E2AF
+- SEND_BG #2B2350 (icon ACCENT, 6.3:1) | STOP_BG #3A1515
+- Light: unchanged surfaces; accent/link #6D28D9 (9.0:1), send well #E4DBFF
+All markdown colors now come from Theme (Md.java's private palette removed).
+Contrast pinned by tools/host_tests.py Section E (14 pairs, dark+light).

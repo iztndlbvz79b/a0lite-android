@@ -43,13 +43,7 @@ final class Md {
             + "|~~(.+?)~~"                  // 4: strikethrough
             + "|`([^`\\n]+)`");             // 5: inline code
 
-    private static final int TEXT = 0xFFE6E9EF;
-    private static final int MUTED = 0xFF6C7086;
-    private static final int QUOTE_TEXT = 0xFFBAC2DE;
-    private static final int ACCENT = 0xFF89B4FA;
-    private static final int CODE_TEXT = 0xFFCDD6F4;
-    private static final int CODE_BG = 0xFF11111B;
-    private static final int INLINE_CODE_BG = 0xFF313244;
+    // colors come from Theme at paint time: one palette for the whole app
 
     private boolean inFence;
     private final StringBuilder fence = new StringBuilder();
@@ -97,12 +91,12 @@ final class Md {
         int start = out.length();
         out.append(code.endsWith("\n") ? code : code + "\n");
         out.setSpan(new TypefaceSpan("monospace"), start, out.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        out.setSpan(new BackgroundColorSpan(CODE_BG), start, out.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        out.setSpan(new ForegroundColorSpan(CODE_TEXT), start, out.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        out.setSpan(new BackgroundColorSpan(Theme.SURFACE), start, out.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        out.setSpan(new ForegroundColorSpan(Theme.TEXT), start, out.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         int copyAt = out.length();
         out.append("⧉ copy");
         out.setSpan(copySpan(code), copyAt, out.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        out.setSpan(new ForegroundColorSpan(ACCENT), copyAt, out.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        out.setSpan(new ForegroundColorSpan(Theme.ACCENT), copyAt, out.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         out.append('\n');
     }
 
@@ -137,16 +131,16 @@ final class Md {
         if (RULE.matcher(line).matches()) {
             int start = out.length();
             out.append("─".repeat(40));
-            out.setSpan(new ForegroundColorSpan(MUTED), start, out.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            out.setSpan(new ForegroundColorSpan(Theme.DIM), start, out.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
             return out;
         }
         Matcher quote = QUOTE.matcher(line);
         if (quote.matches()) {
             int start = out.length();
             out.append("▏ ");
-            out.setSpan(new ForegroundColorSpan(MUTED), start, out.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            out.setSpan(new ForegroundColorSpan(Theme.DIM), start, out.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
             out.append(inline(quote.group(1)));
-            out.setSpan(new ForegroundColorSpan(QUOTE_TEXT), start + 2, out.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            out.setSpan(new ForegroundColorSpan(Theme.DIM), start + 2, out.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
             return out;
         }
         Matcher item = ITEM.matcher(line);
@@ -154,7 +148,7 @@ final class Md {
             out.append(item.group(1).replace("\t", "    "));
             int start = out.length();
             out.append("• ");
-            out.setSpan(new ForegroundColorSpan(ACCENT), start, out.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            out.setSpan(new ForegroundColorSpan(Theme.ACCENT), start, out.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
             out.append(inline(item.group(2)));
             return out;
         }
@@ -163,7 +157,7 @@ final class Md {
             out.append(numbered.group(1).replace("\t", "    "));
             int start = out.length();
             out.append(numbered.group(2)).append(". ");
-            out.setSpan(new ForegroundColorSpan(ACCENT), start, out.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            out.setSpan(new ForegroundColorSpan(Theme.ACCENT), start, out.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
             out.append(inline(numbered.group(3)));
             return out;
         }
@@ -205,7 +199,7 @@ final class Md {
             out.append(content);
             if (code) {
                 out.setSpan(new TypefaceSpan("monospace"), start, out.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-                out.setSpan(new BackgroundColorSpan(INLINE_CODE_BG), start, out.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                out.setSpan(new BackgroundColorSpan(Theme.USER_BLOCK), start, out.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
             } else if (style != null) {
                 out.setSpan(style, start, out.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
             } else if (strike) {

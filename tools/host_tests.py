@@ -89,13 +89,13 @@ def main():
         hi, lo = max(la, lb), min(la, lb)
         return (hi + 0.05) / (lo + 0.05)
 
-    dark_pairs = {"text/bg": (0xE6E6E6, 0x15171E), "text/surface": (0xE6E6E6, 0x1D2029),
-                  "text/user": (0xE6E6E6, 0x262A36), "dim/bg": (0x9AA0AE, 0x15171E),
-                  "accent/bg": (0x8FE3A0, 0x15171E), "error/bg": (0xF28B82, 0x15171E),
-                  "link/bg": (0x8AB4F8, 0x15171E)}
+    dark_pairs = {"text/bg": (0xF5F3FF, 0x11111B), "text/surface": (0xF5F3FF, 0x1B1B2A),
+                  "text/user": (0xF5F3FF, 0x252538), "dim/bg": (0xA5A1B8, 0x11111B),
+                  "accent/bg": (0xB69CFF, 0x11111B), "error/bg": (0xF28B82, 0x11111B),
+                  "link/bg": (0xB69CFF, 0x11111B), "dim/surface": (0xA5A1B8, 0x1B1B2A)}
     light_pairs = {"text/bg": (0x1A1A1A, 0xFAFAF8), "text/user": (0x1A1A1A, 0xE5E3DF),
-                   "dim/bg": (0x5F6672, 0xFAFAF8), "accent/bg": (0x1E7A38, 0xFAFAF8),
-                   "error/bg": (0xB3261E, 0xFAFAF8), "link/bg": (0x1A5FB8, 0xFAFAF8)}
+                   "dim/bg": (0x5F6672, 0xFAFAF8), "accent/bg": (0x6D28D9, 0xFAFAF8),
+                   "error/bg": (0xB3261E, 0xFAFAF8), "link/bg": (0x6D28D9, 0xFAFAF8)}
     for name, (fg, bg) in {**{f"dark {k}": v for k, v in dark_pairs.items()},
                            **{f"light {k}": v for k, v in light_pairs.items()}}.items():
         check(f"contrast {name} >= 4.5", _ratio(fg, bg) >= 4.5)

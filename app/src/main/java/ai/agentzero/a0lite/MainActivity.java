@@ -3,7 +3,10 @@ package ai.agentzero.a0lite;
 import android.app.Activity;
 import android.graphics.Color;
 import android.os.Bundle;
+import android.text.SpannableString;
+import android.text.Spanned;
 import android.text.method.ScrollingMovementMethod;
+import android.text.style.ForegroundColorSpan;
 import android.util.Log;
 import android.view.KeyEvent;
 import android.view.View;
@@ -18,6 +21,9 @@ import com.chaquo.python.Python;
 import com.chaquo.python.android.AndroidPlatform;
 
 public class MainActivity extends Activity {
+
+    private static final int TEXT_COLOR = 0xFFE6E9EF;  // normal output
+    private static final int ERROR_COLOR = 0xFFF38BA8; // errors only
 
     private TextView output;
     private EditText input;
@@ -108,15 +114,11 @@ public class MainActivity extends Activity {
         if (text.isEmpty()) {
             return;
         }
-        output.append(text);
-        int color = error ? 0xFFF38BA8 : 0xFFE6E9EF;
-        if (error) {
-            int start = output.length() - text.length();
-            if (start < 0) {
-                start = 0;
-            }
-            output.setTextColor(color);
-        }
+        // Color per message, not per view: one red error must not repaint the whole log.
+        SpannableString span = new SpannableString(text);
+        span.setSpan(new ForegroundColorSpan(error ? ERROR_COLOR : TEXT_COLOR),
+                0, text.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        output.append(span);
         scroll.post(() -> scroll.fullScroll(View.FOCUS_DOWN));
     }
 }

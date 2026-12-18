@@ -7,6 +7,7 @@ a0lite in one process, and nothing outside it attaches to a session.
 """
 
 from contextlib import nullcontext
+import asyncio
 import os
 import stat
 import tempfile
@@ -15,6 +16,8 @@ from pathlib import Path
 from a0lite_android import bridge
 from core import paths
 from core.extensions import wrap
+
+_OPEN = object()  # a dialog nobody completed yet
 
 
 @wrap("core.ui.write", order=-100)
@@ -31,6 +34,107 @@ def android_write(call, proceed) -> None:
 async def android_read(call, proceed) -> str:
     """Wait for the next line typed into the app."""
     return await bridge.read_async()
+
+
+@wrap("extensions.input.asking", order=-100)
+def android_asking(call, proceed) -> bool:
+    """The app can always be asked: its dialogs become plain text in the views."""
+    return True
+
+
+@wrap("extensions.input.draw", order=-100)
+def android_draw(call, proceed) -> None:
+    """The app renders boxes itself as text; drawing needs a terminal that does not exist here."""
+    from extensions.input import on_terminal
+
+    if on_terminal():
+        proceed()
+
+
+@wrap("extensions.input.run", order=-100)
+async def android_run(call, proceed) -> str | None:
+    """A dialog as plain text: the label, any choices numbered, then a line from the app.
+
+    The menu is rendered on every turn, so a dialog whose choices are still loading (such as
+    /model) shows its note first and its list as soon as it arrives. A line given to a dialog
+    with an `on_key` goes to it first, as the terminal would: what it takes keeps the dialog
+    open, what it leaves is matched against the choices, or, where the dialog says so, used as
+    typed. An empty line leaves.
+    """
+    from extensions.input import on_terminal
+
+    (box,) = call.args
+    if on_terminal():  # a real terminal keeps its own drawing
+        return await proceed()
+    box.finished = asyncio.get_running_loop().create_future()  # another task may complete the dialog
+
+    def taken():
+        """The result when the dialog was completed by someone else, such as a sign-in; else the sentinel."""
+        if box.finished.done():
+            return box.finished.result()
+        return _OPEN
+
+    if box.keys_only:  # a dialog that takes any key: its label alone, any line as Enter
+        bridge.write((box.label or "Press any key") + "\n")
+        while True:
+            await bridge.read_async()
+            if (result := taken()) is not _OPEN:
+                return result
+            if box.on_key:
+                box.on_key(box, "enter")
+            if box.done:
+                return box.result
+
+    if box.choices is None:  # a plain question
+        prompt = box.label or "Input:"
+        if box.text:
+            prompt += f" [currently: {box.text}]"
+        if box.secret:
+            prompt += "\n(what you type is shown on screen, this is a debug build)"
+        bridge.write(prompt + "\n")
+        answer = await bridge.read_async()
+        if (result := taken()) is not _OPEN:
+            return result
+        if box.text and not answer.strip():
+            return box.text  # empty keeps what was there
+        return answer.strip() or None  # empty on a fresh input is a cancel
+
+    typed_ok = box._extras.get("model.typed")  # the model dialog also takes an id not listed
+    while True:
+        rows = [box.label] if box.label else []
+        rows += [f"  {i}) {text}" + (f" - {desc}" if desc else "")
+                 for i, (text, desc) in enumerate(box.choices, 1)]
+        if not box.choices and box.note:
+            rows.append(box.note)
+        rows.append("Type a number, a value, or an id (empty to cancel):" if typed_ok
+                    else "Type a number or a value (empty to cancel):" if box.text
+                    else "Type a number (empty to cancel):")
+        bridge.write("\n".join(rows) + "\n")
+        answer = (await bridge.read_async()).strip()
+        if (result := taken()) is not _OPEN:
+            return result
+        if not answer:
+            return None
+        if box.on_key and box.on_key(box, answer):
+            continue  # the dialog took it, such as left/right, and stays open
+        index = None
+        if answer.isdecimal():
+            if 1 <= int(answer) <= len(box.choices):
+                index = int(answer) - 1
+        else:
+            for i, (text, _) in enumerate(box.choices):
+                if answer.lower() == text.lower():
+                    index = i
+                    break
+            if index is None and typed_ok:
+                return answer  # not listed, use as typed
+        if index is None:
+            bridge.write("Pick one of the numbers or values above.\n", error=True)
+            continue
+        box.pick = index
+        if box.on_key and box.on_key(box, "enter"):
+            continue  # the dialog took the pick, such as a plugin toggled, and stays open
+        return box.choices[index][0]
 
 
 @wrap("core.config.locked", order=-100)

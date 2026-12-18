@@ -79,7 +79,9 @@ def providers() -> dict[str, Provider]:
 def current() -> tuple[Provider, str]:
     """The provider and the model id named by `provider` and `model` in the config."""
     settings, known = config.load(), providers()
-    if settings.get("provider") not in known or not settings.get("model"):
+    if settings.get("provider") not in known:
+        raise RuntimeError("No provider is set. Run /provider to choose one.")
+    if not settings.get("model"):
         raise RuntimeError("No model is set. Run /model to choose one.")
     return known[settings["provider"]], settings["model"]
 

@@ -111,7 +111,7 @@ async def model(args: str) -> None:
     if not (current := llm.providers().get(config.load().get("provider", ""))):
         if not args and asking():
             return await provider("")  # which goes on to the model
-        raise RuntimeError("No provider is set. Choose one with: provider <name>")
+        raise RuntimeError("No provider is set. Run /provider to choose one.")
     if not (id := args or await choose_model(current)):
         return None
     config.save({"model": id})

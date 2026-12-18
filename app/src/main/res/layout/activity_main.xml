@@ -1,232 +1,355 @@
 <?xml version="1.0" encoding="utf-8"?>
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
-    android:layout_height="match_parent"
-    android:orientation="vertical">
+    android:layout_height="match_parent">
+
+    <!-- The chat: base layer. Colors are painted by MainActivity.paintChrome() from the
+         theme tokens; this file carries shape only. -->
     <LinearLayout
-        android:id="@+id/top_bar"
         android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:orientation="horizontal">
-        <TextView
-            android:id="@+id/tab_chat"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:gravity="center"
-            android:paddingLeft="4dp"
-            android:paddingTop="14dp"
-            android:paddingRight="4dp"
-            android:paddingBottom="14dp"
-            android:singleLine="true"
-            android:text="Chat"
-            android:textSize="13sp"
-            android:fontFamily="monospace"
-            android:textStyle="bold" 
-            android:minHeight="48dp"/>
-        <TextView
-            android:id="@+id/tab_skills"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:gravity="center"
-            android:paddingLeft="4dp"
-            android:paddingTop="14dp"
-            android:paddingRight="4dp"
-            android:paddingBottom="14dp"
-            android:singleLine="true"
-            android:text="Skills"
-            android:textSize="13sp"
-            android:fontFamily="monospace"
-            android:textStyle="bold" 
-            android:minHeight="48dp"/>
-        <TextView
-            android:id="@+id/tab_instructions"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:gravity="center"
-            android:paddingLeft="2dp"
-            android:paddingTop="14dp"
-            android:paddingRight="2dp"
-            android:paddingBottom="14dp"
-            android:singleLine="true"
-            android:text="Instruct."
-            android:textSize="13sp"
-            android:fontFamily="monospace"
-            android:textStyle="bold" 
-            android:minHeight="48dp"/>
-        <TextView
-            android:id="@+id/font_toggle"
-            android:layout_width="wrap_content"
-            android:layout_height="match_parent"
-            android:gravity="center"
-            android:paddingLeft="10dp"
-            android:paddingRight="10dp"
-            android:text="Aa"
-            android:textSize="15sp"
-            android:fontFamily="monospace"
-            android:textStyle="bold" 
-            android:minHeight="48dp"/>
-        <TextView
-            android:id="@+id/new_chat"
-            android:layout_width="wrap_content"
-            android:layout_height="match_parent"
-            android:gravity="center"
-            android:paddingLeft="12dp"
-            android:paddingRight="12dp"
-            android:text="+"
-            android:textSize="20sp"
-            android:fontFamily="monospace"
-            android:textStyle="bold" 
-            android:minHeight="48dp"/>
-    </LinearLayout>
-    <View
-        android:id="@+id/divider_top"
-        android:layout_width="match_parent"
-        android:layout_height="1dp" />
-    <LinearLayout
-        android:id="@+id/page_chat"
-        android:layout_width="match_parent"
-        android:layout_height="0dp"
-        android:layout_weight="1"
+        android:layout_height="match_parent"
         android:orientation="vertical">
+
+        <LinearLayout
+            android:id="@+id/top_bar"
+            android:layout_width="match_parent"
+            android:layout_height="48dp"
+            android:orientation="horizontal"
+            android:gravity="center_vertical">
+
+            <ImageView
+                android:id="@+id/menu_button"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:padding="12dp"
+                android:src="@drawable/ic_menu"
+                android:contentDescription="Open the menu"
+                android:importantForAccessibility="yes" />
+
+            <TextView
+                android:id="@+id/title"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:gravity="center"
+                android:singleLine="true"
+                android:ellipsize="end"
+                android:text="A0 Lite"
+                android:textSize="16sp" />
+
+            <ImageView
+                android:id="@+id/new_chat"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:padding="12dp"
+                android:src="@drawable/ic_plus"
+                android:contentDescription="New chat"
+                android:importantForAccessibility="yes" />
+
+            <ImageView
+                android:id="@+id/overflow"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:padding="12dp"
+                android:src="@drawable/ic_more"
+                android:contentDescription="More options"
+                android:importantForAccessibility="yes" />
+        </LinearLayout>
+
+        <View
+            android:id="@+id/divider_top"
+            android:layout_width="match_parent"
+            android:layout_height="1dp" />
+
         <FrameLayout
             android:layout_width="match_parent"
             android:layout_height="0dp"
             android:layout_weight="1">
-        <ScrollView
-            android:id="@+id/scroll"
-            android:layout_width="match_parent"
-            android:layout_height="match_parent"
-            android:fillViewport="true"
-            android:scrollbars="vertical">
-            <!-- The chat as blocks: one view per segment, cards are real sub-views that
-                 fold by visibility, so a toggle can never duplicate text. -->
+
+            <ScrollView
+                android:id="@+id/scroll"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:fillViewport="true"
+                android:scrollbars="vertical">
+
+                <!-- The chat as blocks: one view per segment, cards are real sub-views that
+                     fold by visibility, so a toggle can never duplicate text. -->
+                <LinearLayout
+                    android:id="@+id/chat_list"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical"
+                    android:paddingLeft="16dp"
+                    android:paddingTop="10dp"
+                    android:paddingRight="16dp"
+                    android:paddingBottom="6dp" />
+            </ScrollView>
+
+            <!-- The empty screen: centered app mark and a short welcome (item 39). -->
             <LinearLayout
-                android:id="@+id/chat_list"
+                android:id="@+id/empty_state"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:orientation="vertical"
+                android:gravity="center"
+                android:visibility="gone">
+
+                <ImageView
+                    android:layout_width="64dp"
+                    android:layout_height="64dp"
+                    android:src="@drawable/ic_foreground"
+                    android:contentDescription="A0 Lite"
+                    android:importantForAccessibility="no" />
+
+                <TextView
+                    android:id="@+id/empty_welcome"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:gravity="center"
+                    android:text="A0 Lite is ready."
+                    android:textSize="16sp" />
+
+                <TextView
+                    android:id="@+id/empty_provider"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:textSize="12sp" />
+            </LinearLayout>
+        </FrameLayout>
+
+        <!-- Jump to the latest: a 40dp circle centered above the input pill (item 38). -->
+        <FrameLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content">
+
+            <ImageView
+                android:id="@+id/jump_latest"
+                android:layout_width="40dp"
+                android:layout_height="40dp"
+                android:layout_gravity="center_horizontal"
+                android:layout_marginBottom="4dp"
+                android:padding="10dp"
+                android:src="@drawable/ic_arrow_down"
+                android:contentDescription="Scroll to the latest message"
+                android:visibility="gone"
+                android:importantForAccessibility="yes" />
+        </FrameLayout>
+
+        <!-- Thinking level and Build/Plan chips above the pill (item 37). -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:paddingLeft="12dp"
+            android:paddingRight="12dp"
+            android:paddingTop="2dp"
+            android:gravity="center_vertical">
+
+            <TextView
+                android:id="@+id/chip_thinking"
+                android:layout_width="wrap_content"
+                android:layout_height="32dp"
+                android:gravity="center_vertical"
+                android:paddingLeft="10dp"
+                android:paddingRight="10dp"
+                android:text="Default"
+                android:textSize="12sp" />
+
+            <TextView
+                android:id="@+id/chip_mode"
+                android:layout_width="wrap_content"
+                android:layout_height="32dp"
+                android:layout_marginLeft="8dp"
+                android:gravity="center_vertical"
+                android:paddingLeft="10dp"
+                android:paddingRight="10dp"
+                android:text="Build"
+                android:textSize="12sp" />
+
+            <TextView
+                android:id="@+id/work_indicator"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:gravity="end"
+                android:singleLine="true"
+                android:ellipsize="start"
+                android:textSize="12sp" />
+        </LinearLayout>
+
+        <!-- The input pill: floating rounded pill above the keyboard (item 36). -->
+        <LinearLayout
+            android:id="@+id/input_pill"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginLeft="12dp"
+            android:layout_marginRight="12dp"
+            android:layout_marginTop="4dp"
+            android:layout_marginBottom="8dp"
+            android:orientation="vertical"
+            android:paddingLeft="6dp"
+            android:paddingTop="6dp"
+            android:paddingRight="6dp"
+            android:paddingBottom="6dp">
+
+            <HorizontalScrollView
+                android:id="@+id/attach_scroll"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:scrollbars="none"
+                android:paddingLeft="6dp"
+                android:visibility="gone">
+
+                <LinearLayout
+                    android:id="@+id/attach_chips"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:orientation="horizontal" />
+            </HorizontalScrollView>
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal"
+                android:gravity="bottom">
+
+                <FrameLayout
+                    android:layout_width="40dp"
+                    android:layout_height="40dp">
+
+                    <ImageView
+                        android:id="@+id/attach"
+                        android:layout_width="40dp"
+                        android:layout_height="40dp"
+                        android:padding="10dp"
+                        android:src="@drawable/ic_plus"
+                        android:contentDescription="Attach a photo, camera shot or file"
+                        android:importantForAccessibility="yes" />
+                </FrameLayout>
+
+                <EditText
+                    android:id="@+id/input"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:layout_marginLeft="4dp"
+                    android:hint="Message"
+                    android:inputType="textCapSentences|textMultiLine"
+                    android:maxLines="5"
+                    android:paddingTop="10dp"
+                    android:paddingBottom="10dp"
+                    android:background="@null"
+                    android:textSize="16sp" />
+
+                <FrameLayout
+                    android:layout_width="40dp"
+                    android:layout_height="40dp">
+
+                    <ImageView
+                        android:id="@+id/send"
+                        android:layout_width="40dp"
+                        android:layout_height="40dp"
+                        android:padding="10dp"
+                        android:src="@drawable/ic_send"
+                        android:contentDescription="Send"
+                        android:importantForAccessibility="yes" />
+                </FrameLayout>
+            </LinearLayout>
+        </LinearLayout>
+    </LinearLayout>
+
+    <!-- The drawer: scrim first, then the panel that slides from the left (item 32). -->
+    <View
+        android:id="@+id/drawer_scrim"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:visibility="gone" />
+
+    <LinearLayout
+        android:id="@+id/drawer"
+        android:layout_width="280dp"
+        android:layout_height="match_parent"
+        android:orientation="vertical"
+        android:translationX="-280dp"
+        android:elevation="8dp">
+
+        <Button
+            android:id="@+id/drawer_new_chat"
+            android:layout_width="match_parent"
+            android:layout_height="48dp"
+            android:layout_marginLeft="12dp"
+            android:layout_marginTop="8dp"
+            android:layout_marginRight="12dp"
+            android:text="New chat"
+            android:textSize="14sp" />
+
+        <EditText
+            android:id="@+id/drawer_search"
+            android:layout_width="match_parent"
+            android:layout_height="44dp"
+            android:layout_marginLeft="12dp"
+            android:layout_marginTop="4dp"
+            android:layout_marginRight="12dp"
+            android:hint="Search chats"
+            android:inputType="text"
+            android:singleLine="true"
+            android:textSize="14sp" />
+
+        <ScrollView
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:scrollbars="vertical">
+
+            <LinearLayout
+                android:id="@+id/history_list"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:orientation="vertical"
-                android:paddingLeft="10dp"
-                android:paddingTop="10dp"
-                android:paddingRight="10dp"
-                android:paddingBottom="6dp" />
+                android:paddingTop="4dp" />
         </ScrollView>
-    </FrameLayout>
-    <!-- Jump to the latest: in the flow above the chips row, so it never covers the chat. -->
-    <TextView
-        android:id="@+id/jump_latest"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:layout_gravity="end"
-        android:layout_marginLeft="10dp"
-        android:layout_marginRight="10dp"
-        android:layout_marginBottom="2dp"
-        android:paddingLeft="10dp"
-        android:paddingTop="6dp"
-        android:paddingRight="10dp"
-        android:paddingBottom="6dp"
-        android:text="Latest"
-        android:textSize="11sp"
-        android:fontFamily="monospace"
-        android:visibility="gone" />
-    <View
-        android:id="@+id/divider_bottom"
-        android:layout_width="match_parent"
-        android:layout_height="1dp" />
-    <LinearLayout
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:orientation="horizontal"
-        android:paddingLeft="8dp"
-        android:paddingTop="6dp"
-        android:paddingRight="8dp"
-        android:paddingBottom="0dp">
-        <TextView
-            android:id="@+id/chip_thinking"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:paddingLeft="10dp"
-            android:paddingTop="7dp"
-            android:paddingRight="10dp"
-            android:paddingBottom="7dp"
-            android:text="Default"
-            android:textSize="12sp"
-            android:fontFamily="monospace" />
-        <TextView
-            android:id="@+id/chip_mode"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginLeft="8dp"
-            android:paddingLeft="10dp"
-            android:paddingTop="7dp"
-            android:paddingRight="10dp"
-            android:paddingBottom="7dp"
-            android:text="Build"
-            android:textSize="12sp"
-            android:fontFamily="monospace" />
-        <TextView
-            android:id="@+id/work_indicator"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:gravity="end"
-            android:singleLine="true"
-            android:ellipsize="start"
-            android:text=""
-            android:textSize="12sp"
-            android:fontFamily="monospace" />
-    </LinearLayout>
-    <HorizontalScrollView
-        android:id="@+id/attach_scroll"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:scrollbars="none"
-        android:paddingStart="8dp"
-        android:paddingEnd="8dp"
-        android:visibility="gone">
+
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="1dp" />
+
         <LinearLayout
-            android:id="@+id/attach_chips"
-            android:layout_width="wrap_content"
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:orientation="horizontal" />
-    </HorizontalScrollView>
-    <LinearLayout
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:orientation="horizontal"
-        android:padding="8dp">
-        <EditText
-            android:id="@+id/input"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:hint="Type a message or /command"
-            android:padding="12dp"
-            android:inputType="text"
-            android:maxLines="4"
-            android:fontFamily="monospace" />
-        <ImageView
-            android:id="@+id/attach"
-            android:layout_width="40dp"
-            android:layout_height="40dp"
-            android:layout_gravity="center_vertical"
-            android:layout_marginStart="8dp"
-            android:padding="8dp"
-            android:src="@drawable/ic_attach"
-            android:contentDescription="Attach a photo, camera shot or file"
-            android:importantForAccessibility="yes" />
-        <Button
-            android:id="@+id/send"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginStart="8dp"
-            android:minWidth="48dp"
-            android:minHeight="48dp"
-            android:text="Send" />
+            android:orientation="vertical"
+            android:paddingBottom="8dp">
+
+            <TextView
+                android:id="@+id/nav_skills"
+                style="@style/DrawerRow"
+                android:text="Skills" />
+
+            <TextView
+                android:id="@+id/nav_instructions"
+                style="@style/DrawerRow"
+                android:text="Instructions" />
+
+            <TextView
+                android:id="@+id/nav_connectors"
+                style="@style/DrawerRow"
+                android:text="Connectors" />
+
+            <TextView
+                android:id="@+id/nav_settings"
+                style="@style/DrawerRow"
+                android:text="Settings" />
+
+            <TextView
+                android:id="@+id/nav_about"
+                style="@style/DrawerRow"
+                android:text="About" />
+        </LinearLayout>
     </LinearLayout>
-    </LinearLayout>
+
+    <!-- Full-screen pages over the chat, each with a back arrow (item 32). -->
     <LinearLayout
         android:id="@+id/page_skills"
         android:layout_width="match_parent"
@@ -234,24 +357,45 @@
         android:orientation="vertical"
         android:padding="8dp"
         android:visibility="gone">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="48dp"
+            android:orientation="horizontal"
+            android:gravity="center_vertical">
+
+            <ImageView
+                android:id="@+id/back_skills"
+                style="@style/BackArrow"
+                android:contentDescription="Back to the chat" />
+
+            <TextView
+                style="@style/PageTitle"
+                android:text="Skills" />
+        </LinearLayout>
+
         <ScrollView
             android:layout_width="match_parent"
             android:layout_height="0dp"
             android:layout_weight="1"
             android:fillViewport="true"
             android:scrollbars="vertical">
+
             <LinearLayout
                 android:id="@+id/skill_list"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:orientation="vertical" />
         </ScrollView>
+
         <Button
             android:id="@+id/skill_add"
             android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:text="Add skill" />
+            android:layout_height="48dp"
+            android:text="Add skill"
+            android:textSize="14sp" />
     </LinearLayout>
+
     <LinearLayout
         android:id="@+id/page_instructions"
         android:layout_width="match_parent"
@@ -259,48 +403,185 @@
         android:orientation="vertical"
         android:padding="8dp"
         android:visibility="gone">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="48dp"
+            android:orientation="horizontal"
+            android:gravity="center_vertical">
+
+            <ImageView
+                android:id="@+id/back_instructions"
+                style="@style/BackArrow"
+                android:contentDescription="Back to the chat" />
+
+            <TextView
+                style="@style/PageTitle"
+                android:text="Instructions" />
+        </LinearLayout>
+
         <TextView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:paddingBottom="6dp"
             android:text="Your instructions for the agent. They apply from the next message you send."
-            android:textSize="12sp"
-            android:fontFamily="monospace" />
+            android:textSize="12sp" />
+
         <EditText
             android:id="@+id/instructions"
             android:layout_width="match_parent"
             android:layout_height="0dp"
             android:layout_weight="1"
             android:gravity="top"
-            android:hint="Write how the agent should behave..."
-            android:padding="10dp"
-            android:inputType="textMultiLine|textNoSuggestions"
-            android:minLines="6"
-            android:fontFamily="monospace" />
+            android:inputType="textMultiLine"
+            android:textSize="14sp" />
+
         <TextView
             android:id="@+id/instructions_count"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:paddingTop="4dp"
-            android:text="0 characters"
-            android:textSize="12sp"
-            android:fontFamily="monospace" />
+            android:textSize="11sp" />
+
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:orientation="horizontal">
+
             <Button
                 android:id="@+id/instructions_save"
                 android:layout_width="0dp"
-                android:layout_height="wrap_content"
+                android:layout_height="48dp"
                 android:layout_weight="1"
-                android:text="Save" />
+                android:text="Save"
+                android:textSize="14sp" />
+
             <Button
                 android:id="@+id/instructions_reset"
                 android:layout_width="0dp"
-                android:layout_height="wrap_content"
+                android:layout_height="48dp"
                 android:layout_weight="1"
-                android:text="Reset to default" />
+                android:text="Reset"
+                android:textSize="14sp" />
         </LinearLayout>
     </LinearLayout>
-</LinearLayout>
+
+    <LinearLayout
+        android:id="@+id/page_settings"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:orientation="vertical"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="48dp"
+            android:orientation="horizontal"
+            android:gravity="center_vertical">
+
+            <ImageView
+                android:id="@+id/back_settings"
+                style="@style/BackArrow"
+                android:contentDescription="Back to the chat" />
+
+            <TextView
+                style="@style/PageTitle"
+                android:text="Settings" />
+        </LinearLayout>
+
+        <ScrollView
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1">
+
+            <LinearLayout
+                android:id="@+id/settings_list"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:padding="12dp" />
+        </ScrollView>
+    </LinearLayout>
+
+    <LinearLayout
+        android:id="@+id/page_about"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:orientation="vertical"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="48dp"
+            android:orientation="horizontal"
+            android:gravity="center_vertical">
+
+            <ImageView
+                android:id="@+id/back_about"
+                style="@style/BackArrow"
+                android:contentDescription="Back to the chat" />
+
+            <TextView
+                style="@style/PageTitle"
+                android:text="About" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/about_text"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:padding="16dp"
+            android:textSize="14sp" />
+    </LinearLayout>
+
+    <!-- The Connectors screen: its rows arrive with section C. -->
+    <LinearLayout
+        android:id="@+id/page_connectors"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:orientation="vertical"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="48dp"
+            android:orientation="horizontal"
+            android:gravity="center_vertical">
+
+            <ImageView
+                android:id="@+id/back_connectors"
+                style="@style/BackArrow"
+                android:contentDescription="Back to the chat" />
+
+            <TextView
+                style="@style/PageTitle"
+                android:text="Connectors" />
+
+            <View
+                android:layout_width="0dp"
+                android:layout_height="1dp"
+                android:layout_weight="1" />
+
+            <ImageView
+                android:id="@+id/connector_add"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:padding="12dp"
+                android:src="@drawable/ic_plug"
+                android:contentDescription="Add a connector"
+                android:importantForAccessibility="yes" />
+        </LinearLayout>
+
+        <ScrollView
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1">
+
+            <LinearLayout
+                android:id="@+id/connector_list"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:padding="12dp" />
+        </ScrollView>
+    </LinearLayout>
+</FrameLayout>

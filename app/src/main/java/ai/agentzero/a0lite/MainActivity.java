@@ -62,11 +62,14 @@ public class MainActivity extends Activity {
     // The palette is the theme tokens of Theme.java (section E): dark default, light and
     // pure black switchable in Settings. These shorthands exist for the many call sites.
     private static int BG0() { return Theme.BG; }
+    private static int SURFACE() { return Theme.SURFACE; }
+    private static int SURFACE_WELL() { return Theme.SURFACE_WELL; }
     private static int CARD_BG() { return Theme.SURFACE; }
     private static int CARD_OUT_BG() { return Theme.SURFACE_WELL; }
     private static int STROKE() { return Theme.BORDER; }
     private static int TEXT_COLOR() { return Theme.TEXT; }
     private static int MUTED_COLOR() { return Theme.DIM; }
+    private static int USER_BLOCK() { return Theme.USER_BLOCK; }
     private static int ERROR_COLOR() { return Theme.ERROR; }
     private static int ECHO_COLOR() { return Theme.LINK; }
     private static int OK_COLOR() { return Theme.ACCENT; }
@@ -103,9 +106,20 @@ public class MainActivity extends Activity {
     private final java.util.HashMap<String, ToolCard> cards = new java.util.HashMap<>();
     private EditText input;
     private ScrollView scroll;
-    private TextView jumpLatest;
+    private ImageView jumpLatest;
     private TextView workIndicator;
-    private Button sendButton; // Send, or STOP (red) while an answer or command runs
+    private ImageView sendButton; // Send, or STOP (red) while an answer or command runs
+    private TextView titleBar;
+    private LinearLayout drawer;
+    private View drawerScrim;
+    private LinearLayout historyList;
+    private EditText drawerSearch;
+    private View emptyState;
+    private TextView emptyProvider;
+    private LinearLayout settingsList;
+    private TextView aboutText;
+    private LinearLayout connectorList;
+    private View[] overlayPages = new View[5]; // skills, instructions, connectors, settings, about
     private static volatile boolean turnBusy; // static: survives rotation; Python re-asserts it anyway
     private TextView chipThinking;
     private TextView chipMode;
@@ -120,8 +134,6 @@ public class MainActivity extends Activity {
     private static boolean bootStarted;
     private static MainActivity current; // the activity whose views the Python bridge paints into
 
-    private View[] pages = new View[3];
-    private TextView[] tabs = new TextView[3];
     private LinearLayout skillList;
     private EditText instructions;
     private TextView instructionsCount;
@@ -130,13 +142,15 @@ public class MainActivity extends Activity {
 
     private static final int[] FONT_SIZES = {14, 16, 18}; // sp, small to large; 16sp body default
     private static final String PREFS = "ui";
+    private static final String PREF_TOOL_TIMEOUT = "tool_timeout"; // connector calls, seconds
     private static final String PREF_FONT = "font_size";
     private static final String PREF_THINKING = "thinking";
     private static final String PREF_MODE = "mode";
     private static final String[] THINKING_LEVELS = {"default", "low", "medium", "high", "max"};
     private int fontIndex = 1;
 
-    private boolean atBottom = true; // the user reads the latest: new output may scroll
+    private boolean atBottom = true;
+    private String lastUserText; // for the retry action under the last reply // the user reads the latest: new output may scroll
     private static int thinkSeq = 0; // static: a rotation replays old "think#N" ids, so counting must not restart
     private boolean planOffered; // one switch-to-Build button per turn
 
@@ -177,7 +191,6 @@ public class MainActivity extends Activity {
         input = findViewById(R.id.input);
         scroll = findViewById(R.id.scroll);
         jumpLatest = findViewById(R.id.jump_latest);
-        leadingIcon(jumpLatest, R.drawable.ic_arrow_down, MUTED_COLOR(), 11);
         workIndicator = findViewById(R.id.work_indicator);
         chipThinking = findViewById(R.id.chip_thinking);
         chipMode = findViewById(R.id.chip_mode);
@@ -207,24 +220,58 @@ public class MainActivity extends Activity {
         });
         replaySegments();
 
-        tabs[0] = findViewById(R.id.tab_chat);
-        tabs[1] = findViewById(R.id.tab_skills);
-        tabs[2] = findViewById(R.id.tab_instructions);
-        pages[0] = findViewById(R.id.page_chat);
-        pages[1] = findViewById(R.id.page_skills);
-        pages[2] = findViewById(R.id.page_instructions);
+        // The tab bar is gone (item 32): the drawer and full-screen pages replace it.
         skillList = findViewById(R.id.skill_list);
         instructions = findViewById(R.id.instructions);
         instructionsCount = findViewById(R.id.instructions_count);
-        for (int i = 0; i < 3; i++) {
-            final int which = i;
-            tabs[i].setOnClickListener(v -> setTab(which));
+        titleBar = findViewById(R.id.title);
+        drawer = findViewById(R.id.drawer);
+        drawerScrim = findViewById(R.id.drawer_scrim);
+        historyList = findViewById(R.id.history_list);
+        drawerSearch = findViewById(R.id.drawer_search);
+        emptyState = findViewById(R.id.empty_state);
+        emptyProvider = findViewById(R.id.empty_provider);
+        settingsList = findViewById(R.id.settings_list);
+        aboutText = findViewById(R.id.about_text);
+        connectorList = findViewById(R.id.connector_list);
+        overlayPages[0] = findViewById(R.id.page_skills);
+        overlayPages[1] = findViewById(R.id.page_instructions);
+        overlayPages[2] = findViewById(R.id.page_connectors);
+        overlayPages[3] = findViewById(R.id.page_settings);
+        overlayPages[4] = findViewById(R.id.page_about);
+        findViewById(R.id.menu_button).setOnClickListener(v -> openDrawer(true));
+        drawerScrim.setOnClickListener(v -> openDrawer(false));
+        findViewById(R.id.drawer_new_chat).setOnClickListener(v -> {
+            openDrawer(false);
+            requestNewChat();
+        });
+        findViewById(R.id.nav_skills).setOnClickListener(v -> showPage(0));
+        findViewById(R.id.nav_instructions).setOnClickListener(v -> showPage(1));
+        findViewById(R.id.nav_connectors).setOnClickListener(v -> showPage(2));
+        findViewById(R.id.nav_settings).setOnClickListener(v -> showPage(3));
+        findViewById(R.id.nav_about).setOnClickListener(v -> showPage(4));
+        int[] backs = {R.id.back_skills, R.id.back_instructions, R.id.back_connectors,
+                R.id.back_settings, R.id.back_about};
+        for (int id : backs) {
+            final int which = id == R.id.back_skills ? 0 : id == R.id.back_instructions ? 1
+                    : id == R.id.back_connectors ? 2 : id == R.id.back_settings ? 3 : 4;
+            findViewById(id).setOnClickListener(v -> showPage(-1));
         }
-        setTab(0);
-        findViewById(R.id.font_toggle).setOnClickListener(v -> cycleFontSize());
+        findViewById(R.id.overflow).setOnClickListener(v -> overflowMenu());
         findViewById(R.id.new_chat).setOnClickListener(v -> requestNewChat());
         chipThinking.setOnClickListener(v -> thinkingDialog());
         chipMode.setOnClickListener(v -> modeDialog());
+        drawerSearch.addTextChangedListener(new TextWatcher() {
+            public void beforeTextChanged(CharSequence s2, int a, int b, int c) {
+            }
+
+            public void onTextChanged(CharSequence s2, int a, int b, int c) {
+                refreshHistory();
+            }
+
+            public void afterTextChanged(Editable s2) {
+            }
+        });
 
         instructions.addTextChangedListener(new TextWatcher() {
             public void beforeTextChanged(CharSequence s, int a, int b, int c) {
@@ -245,14 +292,6 @@ public class MainActivity extends Activity {
         findViewById(R.id.skill_add).setOnClickListener(v -> addSkillDialog());
 
         sendButton.setOnClickListener(v -> submit());
-        input.setOnEditorActionListener((v, actionId, event) -> {
-            if (event != null && event.getAction() == KeyEvent.ACTION_DOWN
-                    && event.getKeyCode() == KeyEvent.KEYCODE_ENTER) {
-                submit();
-                return true;
-            }
-            return false;
-        });
 
         if (!Python.isStarted()) {
             Python.start(new AndroidPlatform(getApplicationContext()));
@@ -277,10 +316,13 @@ public class MainActivity extends Activity {
      * (Dark / Light / System / Pure black) is a recreate away. Shapes stay in the XML.
      */
     private void paintChrome() {
+        findViewById(android.R.id.content).setBackgroundColor(BG0());
         int[][] colored = {
-                {R.id.top_bar, BG0()}, {R.id.divider_top, STROKE()}, {R.id.divider_bottom, STROKE()},
-                {R.id.page_chat, BG0()}, {R.id.page_skills, BG0()}, {R.id.page_instructions, BG0()},
-                {R.id.attach_scroll, BG0()},
+                {R.id.top_bar, BG0()}, {R.id.divider_top, STROKE()},
+                {R.id.page_skills, BG0()}, {R.id.page_instructions, BG0()},
+                {R.id.page_settings, BG0()}, {R.id.page_about, BG0()},
+                {R.id.page_connectors, BG0()}, {R.id.attach_scroll, BG0()},
+                {R.id.drawer, SURFACE()}, {R.id.drawer_scrim, 0x66000000},
         };
         for (int[] pair : colored) {
             View v = findViewById(pair[0]);
@@ -288,45 +330,99 @@ public class MainActivity extends Activity {
                 v.setBackgroundColor(pair[1]);
             }
         }
-        for (int id : new int[]{R.id.tab_skills, R.id.tab_instructions}) {
-            TextView tab = findViewById(id);
-            if (tab != null) {
-                tab.setTextColor(MUTED_COLOR());
-                tab.setBackgroundColor(CARD_BG());
-            }
+        View divider = findViewById(R.id.divider_top);
+        if (divider != null) {
+            divider.setBackgroundColor(STROKE());
         }
-        tabs[0].setTextColor(OK_COLOR());
-        tabs[0].setBackgroundColor(CARD_BG());
-        ((TextView) findViewById(R.id.font_toggle)).setTextColor(MUTED_COLOR());
-        ((TextView) findViewById(R.id.new_chat)).setTextColor(OK_COLOR());
+        ImageView menu = findViewById(R.id.menu_button);
+        if (menu != null) {
+            menu.setColorFilter(TEXT_COLOR());
+        }
+        ImageView more = findViewById(R.id.overflow);
+        if (more != null) {
+            more.setColorFilter(TEXT_COLOR());
+        }
+        ImageView newChat = findViewById(R.id.new_chat);
+        if (newChat != null) {
+            newChat.setColorFilter(OK_COLOR());
+        }
+        if (titleBar != null) {
+            titleBar.setTextColor(TEXT_COLOR());
+        }
         GradientDrawable pill = new GradientDrawable();
-        pill.setColor(CARD_BG());
-        pill.setCornerRadius(dip(18));
+        pill.setColor(BG0());
+        pill.setCornerRadius(dip(40));
+        pill.setStroke(dip(1), STROKE());
         jumpLatest.setBackground(pill);
-        jumpLatest.setTextColor(TAB_COLOR());
+        jumpLatest.setColorFilter(TEXT_COLOR());
         GradientDrawable chip = new GradientDrawable();
-        chip.setColor(CARD_BG());
+        chip.setColor(SURFACE());
         chip.setCornerRadius(dip(16));
         chipThinking.setBackground(chip);
         chipMode.setBackground(chip);
         chipThinking.setTextColor(WARN_COLOR());
         chipMode.setTextColor(OK_COLOR());
         workIndicator.setTextColor(MUTED_COLOR());
+        // The input pill: 28dp radius, 1dp outline (item 36).
+        GradientDrawable field = new GradientDrawable();
+        field.setColor(SURFACE());
+        field.setCornerRadius(dip(28));
+        field.setStroke(dip(1), STROKE());
+        LinearLayout inputPill = findViewById(R.id.input_pill);
+        if (inputPill != null) {
+            inputPill.setBackground(field);
+        }
         input.setTextColor(TEXT_COLOR());
         input.setHintTextColor(MUTED_COLOR());
-        GradientDrawable field = new GradientDrawable();
-        field.setColor(CARD_BG());
-        field.setCornerRadius(dip(12));
-        input.setBackground(field);
         ImageView attach = findViewById(R.id.attach);
-        attach.setColorFilter(MUTED_COLOR());
+        attach.setColorFilter(TEXT_COLOR());
         GradientDrawable attachBg = new GradientDrawable();
-        attachBg.setColor(CARD_BG());
-        attachBg.setCornerRadius(dip(20));
+        attachBg.setShape(GradientDrawable.OVAL);
+        attachBg.setColor(SURFACE_WELL());
         attach.setBackground(attachBg);
         applySendMode();
+        // Pages, drawer rows, empty state.
+        TextView[] navRows = {findViewById(R.id.nav_skills), findViewById(R.id.nav_instructions),
+                findViewById(R.id.nav_connectors), findViewById(R.id.nav_settings),
+                findViewById(R.id.nav_about)};
+        for (TextView row : navRows) {
+            if (row != null) {
+                row.setTextColor(TEXT_COLOR());
+            }
+        }
         skillAddPaint();
-        paintInstructionsPage();
+        TextView welcome = findViewById(R.id.empty_welcome);
+        if (welcome != null) {
+            welcome.setTextColor(TEXT_COLOR());
+        }
+        if (emptyProvider != null) {
+            emptyProvider.setTextColor(MUTED_COLOR());
+        }
+        if (aboutText != null) {
+            aboutText.setTextColor(TEXT_COLOR());
+        }
+        // every back arrow, from the shared style ids
+        for (int id : new int[]{R.id.back_skills, R.id.back_instructions, R.id.back_connectors,
+                R.id.back_settings, R.id.back_about}) {
+            ImageView arrow = findViewById(id);
+            if (arrow != null) {
+                arrow.setColorFilter(TEXT_COLOR());
+            }
+        }
+        for (int id : new int[]{R.id.drawer_search, R.id.input, R.id.instructions}) {
+            EditText box = findViewById(id);
+            if (box != null) {
+                box.setTextColor(TEXT_COLOR());
+                box.setHintTextColor(MUTED_COLOR());
+            }
+        }
+        if (drawerSearch != null) {
+            GradientDrawable searchBg = new GradientDrawable();
+            searchBg.setColor(SURFACE_WELL());
+            searchBg.setCornerRadius(dip(22));
+            drawerSearch.setBackground(searchBg);
+            drawerSearch.setPadding(dip(12), 0, dip(12), 0);
+        }
         applyFontSize(); // chat blocks repaint with the new tokens
     }
 
@@ -352,6 +448,90 @@ public class MainActivity extends Activity {
 
     private void paintInstructionsPage() {
         skillAddPaint();
+    }
+
+    /** The Settings screen rows (item 32): font, theme, thinking default, timeouts, history. */
+    private void buildSettings() {
+        settingsList.removeAllViews();
+        SharedPreferences prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        String theme = prefs.getString(Theme.PREF_THEME, "dark");
+        settingsAdd("Theme", ("dark".equals(theme) ? "Dark" : "light".equals(theme) ? "Light" : "System")
+                + (Theme.isDark(this) && prefs.getBoolean(Theme.PREF_PURE_BLACK, false)
+                        ? " + pure black" : ""), v -> cycleFontSize());
+        settingsAdd("Font size", "Small, medium (16sp), large", v -> cycleFontSize());
+        settingsAdd("Default thinking level", labelOf(prefs.getString(PREF_THINKING, "default")),
+                v -> thinkingDialog());
+        settingsAdd("Connector tool timeout", prefs.getInt(PREF_TOOL_TIMEOUT, 60) + " seconds",
+                v -> editToolTimeout());
+        settingsAdd("History", "Saved on this device; options arrive with chat history", null);
+        TextView privacy = new TextView(this);
+        privacy.setText("Chats stay on the phone except as normal model context when a chat "
+                + "is continued. History is excluded from Android backup.");
+        privacy.setTextColor(MUTED_COLOR());
+        privacy.setTextSize(12);
+        privacy.setPadding(0, dip(12), 0, 0);
+        settingsList.addView(privacy);
+    }
+
+    private void settingsAdd(String label, String value, View.OnClickListener open) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.VERTICAL);
+        row.setMinimumHeight(dip(48));
+        row.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        row.setPadding(0, dip(6), 0, dip(6));
+        TextView title = new TextView(this);
+        title.setText(label);
+        title.setTextColor(TEXT_COLOR());
+        title.setTextSize(15);
+        row.addView(title);
+        TextView dim = new TextView(this);
+        dim.setText(value);
+        dim.setTextColor(MUTED_COLOR());
+        dim.setTextSize(12);
+        row.addView(dim);
+        if (open != null) {
+            row.setBackground(touchHighlight());
+            row.setOnClickListener(open);
+        }
+        settingsList.addView(row);
+    }
+
+    private void editToolTimeout() {
+        SharedPreferences prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        int current = prefs.getInt(PREF_TOOL_TIMEOUT, 60);
+        android.widget.LinearLayout box = new android.widget.LinearLayout(this);
+        box.setOrientation(android.widget.LinearLayout.VERTICAL);
+        android.widget.EditText field = new android.widget.EditText(this);
+        field.setText(String.valueOf(current));
+        field.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+        field.setTextColor(TEXT_COLOR());
+        int pad = dip(12);
+        field.setPadding(pad, pad, pad, pad);
+        box.addView(field);
+        Dialogs.newBuilder(this)
+                .setTitle("Connector tool timeout (seconds)")
+                .setView(box)
+                .setPositiveButton("Save", (d, w) -> {
+                    try {
+                        int seconds = Math.max(5, Math.min(300, Integer.parseInt(
+                                field.getText().toString().trim())));
+                        prefs.edit().putInt(PREF_TOOL_TIMEOUT, seconds).apply();
+                        buildSettings();
+                    } catch (NumberFormatException ignored) {
+                        // nothing saved: the field was not a number
+                    }
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private void buildAbout() {
+        String text = "A0 Lite " + BuildConfig.VERSION_NAME + " (versionCode " + BuildConfig.VERSION_CODE
+                + ")\n\nA small, local agent: your keys and your chats stay on the phone.\n\n"
+                + "Icons: Material Symbols (Apache License 2.0). The a0lite core keeps its own license.";
+        aboutText.setText(text);
+        aboutText.setTextColor(TEXT_COLOR());
+        aboutText.setTextSize(14);
     }
 
     private void applyFontSize() {
@@ -630,6 +810,7 @@ public class MainActivity extends Activity {
             }
         });
         showWelcome();
+        lastUserText = null;
     }
 
     private static boolean welcomeShown; // one welcome per chat: a re-ready never repeats it
@@ -639,7 +820,22 @@ public class MainActivity extends Activity {
             return;
         }
         welcomeShown = true;
-        append(WELCOME, K_TEXT, null, null, null);
+        updateEmptyState();
+        updateTitle();
+        runBg(() -> { // the small dim provider/model line under the welcome (item 39)
+            String line;
+            try {
+                line = boot.callAttr("model_line").toString();
+            } catch (Exception e) {
+                line = "";
+            }
+            final String shown = line;
+            runUi(() -> {
+                if (emptyProvider != null && !shown.isEmpty()) {
+                    emptyProvider.setText(shown);
+                }
+            });
+        });
     }
 
     private void stopThinking() {
@@ -667,21 +863,133 @@ public class MainActivity extends Activity {
 
     // --- Tabs ------------------------------------------------------------------------------------
 
-    private void setTab(int which) {
-        for (int i = 0; i < 3; i++) {
-            boolean on = i == which;
-            pages[i].setVisibility(on ? View.VISIBLE : View.GONE);
-            tabs[i].setTextColor(on ? OK_COLOR() : MUTED_COLOR());
-            tabs[i].setBackgroundColor(on ? CARD_BG() : Color.TRANSPARENT);
-            tabs[i].setTypeface(null, on ? Typeface.BOLD : Typeface.NORMAL);
+    /** Opens one full-screen page over the chat, or closes them all for -1 (item 32). */
+    private void showPage(int which) {
+        for (int i = 0; i < overlayPages.length; i++) {
+            overlayPages[i].setVisibility(i == which ? View.VISIBLE : View.GONE);
         }
-        if (which == 1) {
+        openDrawer(false);
+        if (which == 0) {
             refreshSkills();
-        } else if (which == 2) {
+        } else if (which == 1) {
             if (!instructionsDirty) {
                 loadInstructions();
             }
+        } else if (which == 3) {
+            buildSettings();
+        } else if (which == 4) {
+            buildAbout();
         }
+    }
+
+    /** The drawer slides in 180ms; the scrim catches taps outside (item 43 timing). */
+    private void openDrawer(boolean open) {
+        if (drawer == null) {
+            return;
+        }
+        long duration = reducedMotion() ? 0 : 180;
+        drawer.animate().translationX(open ? 0 : -drawer.getWidth()).setDuration(duration).start();
+        drawerScrim.setVisibility(open ? View.VISIBLE : View.GONE);
+        if (open) {
+            drawerScrim.setAlpha(0f);
+            drawerScrim.animate().alpha(1f).setDuration(duration).start();
+            refreshHistory();
+        }
+    }
+
+    /** Whether the system "remove animations" setting asks for no transitions (item 43). */
+    private boolean reducedMotion() {
+        return android.provider.Settings.Global.getFloat(getContentResolver(),
+                android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f;
+    }
+
+    /** The overflow menu of the top bar (item 31). */
+    private void overflowMenu() {
+        PopupMenu menu = new PopupMenu(this, findViewById(R.id.overflow));
+        menu.getMenu().add("New chat");
+        menu.getMenu().add("Settings");
+        menu.getMenu().add("About");
+        menu.setOnMenuItemClickListener(item -> {
+            String what = item.getTitle().toString();
+            if ("New chat".equals(what)) {
+                requestNewChat();
+            } else if ("Settings".equals(what)) {
+                showPage(3);
+            } else {
+                showPage(4);
+            }
+            return true;
+        });
+        menu.show();
+    }
+
+    /** The drawer's chat list: groups by day, one dim line per row (wired to history in F). */
+    private void refreshHistory() {
+        if (historyList == null) {
+            return;
+        }
+        historyList.removeAllViews();
+        String query = drawerSearch.getText().toString().trim();
+        java.util.List<String[]> rows = historyRows(query); // [id, title, subtitle, section]
+        String lastSection = null;
+        for (String[] row : rows) {
+            if (!row[3].equals(lastSection)) {
+                TextView head = new TextView(this);
+                head.setText(row[3]);
+                head.setTextColor(MUTED_COLOR());
+                head.setTextSize(11);
+                head.setPadding(dip(16), dip(10), dip(16), dip(2));
+                head.setAllCaps(true);
+                historyList.addView(head);
+                lastSection = row[3];
+            }
+            LinearLayout line = new LinearLayout(this);
+            line.setOrientation(LinearLayout.VERTICAL);
+            line.setMinimumHeight(dip(48));
+            line.setGravity(android.view.Gravity.CENTER_VERTICAL);
+            line.setPadding(dip(16), dip(4), dip(16), dip(4));
+            line.setBackground(touchHighlight());
+            TextView title = new TextView(this);
+            title.setText(row[1]);
+            title.setTextColor(TEXT_COLOR());
+            title.setTextSize(14);
+            title.setSingleLine(true);
+            title.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            line.addView(title);
+            TextView sub = new TextView(this);
+            sub.setText(row[2]);
+            sub.setTextColor(MUTED_COLOR());
+            sub.setTextSize(11);
+            sub.setSingleLine(true);
+            line.addView(sub);
+            line.setOnClickListener(v -> openConversation(row[0]));
+            historyList.addView(line);
+        }
+        if (rows.isEmpty()) {
+            TextView none = new TextView(this);
+            none.setText(query.isEmpty() ? "Chats you start appear here"
+                    : "No chat matches the search");
+            none.setTextColor(MUTED_COLOR());
+            none.setTextSize(13);
+            none.setPadding(dip(16), dip(16), dip(16), dip(16));
+            historyList.addView(none);
+        }
+    }
+
+    /** History rows for the drawer; the store lands with section F, until then empty. */
+    private java.util.List<String[]> historyRows(String query) {
+        return new java.util.ArrayList<>();
+    }
+
+    /** Opens a saved conversation; the store lands with section F. */
+    private void openConversation(String id) {
+        openDrawer(false);
+    }
+
+    private android.graphics.drawable.Drawable touchHighlight() {
+        android.util.TypedValue value = new android.util.TypedValue();
+        getTheme().resolveAttribute(android.R.attr.selectableItemBackground, value, true);
+        return getResources().getDrawable(value.resourceId, getTheme());
     }
 
     // --- Skills ----------------------------------------------------------------------------------
@@ -1073,17 +1381,19 @@ public class MainActivity extends Activity {
         if (sendButton == null) {
             return;
         }
+        GradientDrawable circle = new GradientDrawable();
+        circle.setShape(GradientDrawable.OVAL);
         if (turnBusy) {
-            sendButton.setText("STOP");
+            sendButton.setImageResource(R.drawable.ic_stop);
             sendButton.setContentDescription("Stop the running task");
-            sendButton.setBackgroundTintList(android.content.res.ColorStateList.valueOf(0xFF3A1515));
-            sendButton.setTextColor(ERROR_COLOR());
+            circle.setColor(Theme.STOP_BG);
         } else {
-            sendButton.setText("Send");
+            sendButton.setImageResource(R.drawable.ic_send);
             sendButton.setContentDescription("Send the message");
-            sendButton.setBackgroundTintList(android.content.res.ColorStateList.valueOf(0xFF12331F));
-            sendButton.setTextColor(OK_COLOR());
+            circle.setColor(Theme.SEND_BG);
         }
+        sendButton.setBackground(circle);
+        sendButton.setColorFilter(turnBusy ? ERROR_COLOR() : OK_COLOR());
     }
 
     /** STOP pressed: end the turn, its connection and its commands within about a second.
@@ -1188,7 +1498,7 @@ public class MainActivity extends Activity {
             return;
         }
         try {
-            boot.callAttr("submit", text);
+            lastUserText = text; boot.callAttr("submit", text);
         } catch (Exception e) {
             // A Python-side refusal must never take the app down; report asynchronously:
             // the process is alive here, so a blocking send would only freeze the UI.
@@ -1294,6 +1604,7 @@ public class MainActivity extends Activity {
                 if (me != null) {
                     me.append(text, K_STATUS, null, null, null);
                     me.showFileChanges(before, after);
+                    me.appendActionBar(); // copy/retry/more under the last reply (item 35)
                     // Only a real plan (a numbered list in this turn's reply) offers the button;
                     // a plain answer in Plan mode ends without one.
                     if (text != null && text.startsWith("Done") && me.planMode() && !me.planOffered
@@ -1502,6 +1813,8 @@ public class MainActivity extends Activity {
             }
         }
         paint(segment);
+        updateEmptyState();
+        updateTitle();
     }
 
     /** The kept chat, replayed into the fresh view after a rotation or a tab switch. */
@@ -1538,9 +1851,10 @@ public class MainActivity extends Activity {
             case K_TOOL -> paintCard(segment, segment[4], segment[3], segment[2]);
             case K_THINK -> paintCard(segment, segment[4], "ok", text); // the reasoning rides as the output
             case K_ACTION -> addBlock(planButtonView(), segment, false);
-            case K_STATUS, K_NOTE, K_MODE -> addBlock(textView(text, MUTED_COLOR(), false, true), segment, false);
+            case K_STATUS -> addBlock(statusLine(text), segment, false);
+            case K_NOTE, K_MODE -> addBlock(textView(text, MUTED_COLOR(), false, true), segment, false);
             case K_ERROR -> addBlock(textView(text, ERROR_COLOR(), true, false), segment, false);
-            case K_ECHO -> addBlock(textView(text, ECHO_COLOR(), true, false), segment, true);
+            case K_ECHO -> addBlock(echoBubble(text), segment, true);
             case K_MASKED -> addBlock(textView(text, MUTED_COLOR(), true, false), segment, true);
             default -> addBlock(textView(text, TEXT_COLOR(), true, false), segment, false);
         }
@@ -1579,6 +1893,165 @@ public class MainActivity extends Activity {
             view.setMovementMethod(LinkMovementMethod.getInstance());
         }
         return view;
+    }
+
+    /** The centered welcome replaces itself with the chat (item 39). */
+    private void updateEmptyState() {
+        if (emptyState == null) {
+            return;
+        }
+        boolean empty = chatList == null || chatList.getChildCount() == 0;
+        emptyState.setVisibility(empty ? View.VISIBLE : View.GONE);
+    }
+
+    /** The top-bar title: the conversation's first words, "A0 Lite" until then (item 31). */
+    private void updateTitle() {
+        if (titleBar == null) {
+            return;
+        }
+        String title = "A0 Lite";
+        for (String[] segment : SEGMENTS) {
+            if (K_ECHO.equals(segment[1]) || K_MASKED.equals(segment[1])) {
+                String text = segment[0].replaceFirst("^›\s*", "").trim();
+                if (!text.isEmpty()) {
+                    title = text.length() > 40 ? text.substring(0, 40) + "…" : text;
+                }
+                break;
+            }
+        }
+        titleBar.setText(title);
+    }
+
+    /** The status line under a reply: one dim 11sp line, tap expands it (item 35). */
+    private View statusLine(String text) {
+        TextView line = new TextView(this);
+        line.setText(text);
+        line.setTextColor(MUTED_COLOR());
+        line.setTextSize(11);
+        line.setMaxLines(1);
+        line.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        line.setLineSpacing(0f, 1.4f);
+        line.setPadding(0, dip(2), 0, 0);
+        line.setContentDescription("Status: " + text);
+        line.setOnClickListener(v -> {
+            boolean open = line.getMaxLines() == 1;
+            line.setMaxLines(open ? 12 : 1);
+            line.setEllipsize(open ? null : android.text.TextUtils.TruncateAt.END);
+        });
+        return line;
+    }
+
+    /** The copy/retry/more row under the last agent reply (item 35). */
+    private void appendActionBar() {
+        String reply = lastReplyText();
+        if (reply == null || reply.isEmpty()) {
+            return;
+        }
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setPadding(0, dip(2), 0, 0);
+        row.addView(iconAction(R.drawable.ic_copy, "Copy the reply", OK_COLOR(),
+                v -> copyText("reply", reply)));
+        row.addView(iconAction(R.drawable.ic_retry, "Regenerate the reply", OK_COLOR(),
+                v -> retryLast()));
+        row.addView(iconAction(R.drawable.ic_more, "More actions", MUTED_COLOR(), v -> {
+            PopupMenu menu = new PopupMenu(this, v);
+            menu.getMenu().add("Copy reply");
+            menu.getMenu().add("Retry");
+            menu.getMenu().add("Share");
+            menu.setOnMenuItemClickListener(item -> {
+                String what = item.getTitle().toString();
+                if ("Copy reply".equals(what)) {
+                    copyText("reply", reply);
+                } else if ("Retry".equals(what)) {
+                    retryLast();
+                } else {
+                    android.content.Intent send = new android.content.Intent(android.content.Intent.ACTION_SEND);
+                    send.setType("text/plain");
+                    send.putExtra(android.content.Intent.EXTRA_TEXT, reply);
+                    startActivity(android.content.Intent.createChooser(send, "Share the reply"));
+                }
+                return true;
+            });
+            menu.show();
+        }));
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        params.setMargins(0, dip(4), 0, 0);
+        row.setLayoutParams(params);
+        chatList.addView(row);
+        scroll.post(() -> {
+            if (atBottom) {
+                scroll.fullScroll(View.FOCUS_DOWN);
+            }
+        });
+    }
+
+    /** One 24dp icon action with a 48dp touch target and a content description. */
+    private View iconAction(int drawable, String description, int tint, View.OnClickListener tap) {
+        ImageView icon = new ImageView(this);
+        icon.setImageResource(drawable);
+        icon.setColorFilter(tint);
+        icon.setContentDescription(description);
+        icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+        icon.setPadding(dip(12), dip(12), dip(12), dip(12));
+        icon.setBackground(touchHighlight());
+        icon.setOnClickListener(tap);
+        return icon;
+    }
+
+    /** The text of the last agent reply, for copy/retry/share. */
+    private String lastReplyText() {
+        for (String[] segment : SEGMENTS) {
+            String kind = segment[1];
+            if (kind.equals(K_MD) || kind.equals(K_TEXT)) {
+                return segment[0];
+            }
+        }
+        return null;
+    }
+
+    /** Sends the last user message again (item 35, regenerate). */
+    private void retryLast() {
+        if (turnBusy || lastUserText == null || lastUserText.isEmpty()) {
+            return;
+        }
+        append("› " + lastUserText.trim(), K_ECHO, null, null, null);
+        runBg(() -> {
+            try {
+                boot.callAttr("submit", lastUserText);
+            } catch (Exception e) {
+                String reason = pythonMessage(e);
+                runUi(() -> chatNote("The message could not be sent again: " + reason));
+            }
+        });
+    }
+
+    /** The user's own message: a small right-aligned rounded block (item 33). */
+    private View echoBubble(String text) {
+        TextView message = textView(text, TEXT_COLOR(), true, false);
+        message.setBackground(null);
+        GradientDrawable bubble = new GradientDrawable();
+        bubble.setColor(USER_BLOCK());
+        bubble.setCornerRadius(dip(16));
+        message.setBackground(bubble);
+        int pad = dip(10);
+        message.setPadding(pad, pad, pad, pad);
+        LinearLayout wrapper = new LinearLayout(this);
+        wrapper.setOrientation(LinearLayout.HORIZONTAL);
+        wrapper.setGravity(android.view.Gravity.END);
+        LinearLayout.LayoutParams bubbleParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        wrapper.addView(message, bubbleParams);
+        wrapper.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, orr, ob) -> {
+            // max 85% of the row: the bubble never spans the full width
+            View child = wrapper.getChildAt(0);
+            int max = Math.round((r - l) * 0.85f);
+            if (child.getWidth() > max) {
+                child.getLayoutParams().width = max;
+            }
+        });
+        return wrapper;
     }
 
     /** A block joins the list: every block is its own line, a gap opens before a new turn. */
@@ -1978,6 +2451,20 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    public void onBackPressed() {
+        for (View page : overlayPages) {
+            if (page != null && page.getVisibility() == View.VISIBLE) {
+                showPage(-1);
+                return;
+            }
+        }
+        if (drawerScrim != null && drawerScrim.getVisibility() == View.VISIBLE) {
+            openDrawer(false);
+            return;
+        }
+        super.onBackPressed();
+    }
+
     protected void onSaveInstanceState(Bundle out) {
         super.onSaveInstanceState(out);
         out.putString("pendingSkillName", pendingSkillName);

@@ -36,7 +36,8 @@ public final class Theme {
     public static int LINK = 0xFF8AB4F8;        // links, copy affordances
     public static int THINK = 0xFFC4B5FD;       // the model's reasoning
     public static int WARN = 0xFFF9E2AF;        // thinking level, plan, timeouts
-    public static int ECHO_ON = 0xFF31405C;     // echo selection/color basis
+    public static int SEND_BG = 0xFF12331F;     // the circular send button (dark green well)
+    public static int STOP_BG = 0xFF3A1515;     // the same button as STOP (dark red well)
 
     // Light.
     public static int L_BG = 0xFFFAFAF8;
@@ -51,6 +52,8 @@ public final class Theme {
     public static int L_LINK = 0xFF1A5FB8;
     public static int L_THINK = 0xFF6D5BB8;
     public static int L_WARN = 0xFF8A6D1A;
+    public static int L_SEND_BG = 0xFFD7EADD;
+    public static int L_STOP_BG = 0xFFF6DBD8;
 
     public static final String PREFS = "ui";
     public static final String PREF_THEME = "theme";        // dark | light | system
@@ -91,6 +94,8 @@ public final class Theme {
             LINK = 0xFF8AB4F8;
             THINK = 0xFFC4B5FD;
             WARN = 0xFFF9E2AF;
+            SEND_BG = 0xFF12331F;
+            STOP_BG = 0xFF3A1515;
         } else {
             BG = L_BG;
             SURFACE = L_SURFACE;
@@ -104,6 +109,8 @@ public final class Theme {
             LINK = L_LINK;
             THINK = L_THINK;
             WARN = L_WARN;
+            SEND_BG = L_SEND_BG;
+            STOP_BG = L_STOP_BG;
         }
     }
 

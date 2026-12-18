@@ -1422,3 +1422,15 @@ def missing_tool_learn(call) -> None:
             if name and name in DEVICE_TOOLS:
                 _missing_tools.add(name)
                 _debug_log(f"missing tool learned: {name}")
+
+
+def model_line() -> str:
+    """The provider and model in use, for the app's empty screen: "provider / model"."""
+    try:
+        from extensions import llm
+
+        provider, model = llm.current()
+        name = provider.title or provider.name
+        return f"{name} / {model}" if model else name
+    except Exception:
+        return "No provider set: open Settings to add one"

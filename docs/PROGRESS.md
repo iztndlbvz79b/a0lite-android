@@ -64,6 +64,27 @@ section I. Never commit directly to main.
     text 16.7:1; dim 5.5:1; accent 5.2:1; error 6.3:1; link 6.0:1. All over the 4.5:1 body
     and 3:1 icon targets. 1dp borders are decorative (1.2-1.4:1) and said so.
 
+- **D Layout**:
+  - Top bar 48dp (item 31): menu icon, centered one-line title ("A0 Lite" until the first
+    user message, then its first 40 chars), New chat icon, 3-dot overflow (New chat,
+    Settings, About). Old tab bar removed.
+  - Drawer (item 32): New chat button, search field, history list region (rows arrive with
+    F), then Skills / Instructions / Connectors / Settings / About; slides in 180ms with a
+    scrim; back closes pages then drawer. Full-screen pages with back arrows replace the
+    tabs; Settings screen has theme, font, default thinking level, connector timeout,
+    history note; About has version + icon license.
+  - Messages (item 33): agent replies plain left text 16dp padding, 1.4 spacing; user
+    messages a right-aligned rounded block (user-block token, 16dp radius, max 85% width).
+  - Markdown was already there (v0.11); code blocks and chips keep their look under tokens.
+  - Action row (item 35): copy / retry / more under the last agent reply (24dp icons, 48dp
+    targets, Share in "more"); status line is one dim 11sp line, tap expands.
+  - Input pill (item 36): 28dp-radius outlined pill, 12dp margins, circular + button
+    (Photo/Camera/File menu), "Message" placeholder, grows to 5 lines, circular send button
+    that becomes the red STOP; attachment chips sit inside the pill above the field.
+  - Chips (item 37) above the pill open the section-A sheets. Scroll-to-bottom is a 40dp
+    circle centered above the pill (item 38). Empty screen (item 39): centered icon,
+    welcome line, dim provider/model line (new boot.model_line forwarder).
+
 ## Half-done
 
 (none — every section below this line is either done or not started)

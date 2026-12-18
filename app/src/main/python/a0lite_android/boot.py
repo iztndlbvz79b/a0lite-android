@@ -206,6 +206,13 @@ def workspace_files() -> str:
     return str(listing())
 
 
+def model_line() -> str:
+    """The provider and model in use, for the app's welcome screen."""
+    from extensions.android import model_line as line
+
+    return str(line())
+
+
 def workspace_path() -> str:
     """The session workspace: where the agent works and the app copies attachments."""
     from extensions.android import workspace_path as path
@@ -217,7 +224,7 @@ def workspace_path() -> str:
 
 JAVA_SURFACE = ("submit", "start", "reattach", "chat_busy", "new_chat", "set_thinking",
                 "set_mode", "thinking", "thinking_supported", "stop", "stage_images",
-                "model_accepts_images", "workspace_files", "workspace_path")
+                "model_accepts_images", "workspace_files", "workspace_path", "model_line")
 
 
 def _self_check() -> None:

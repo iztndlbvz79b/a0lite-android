@@ -157,3 +157,73 @@ def start(files_dir: str, sink) -> None:
                 bridge.write("Session ended.\n")
             except Exception:
                 pass
+
+
+# --- The v0.15 surface: stop, attachments and the workspace listing ---------------------------------
+
+def stop() -> str:
+    """The STOP button: end the running answer, its connection and its commands, now."""
+    from extensions.android import stop as stop_now
+
+    return str(stop_now())
+
+
+def stage_images(urls) -> str:
+    """The images of the message the app is about to send (JSON list of data URLs)."""
+    from extensions.android import stage_images as stage
+
+    return str(stage(urls))
+
+
+def model_accepts_images() -> str:
+    """Whether the current model takes image input: yes / no / unknown: reason."""
+    from extensions.android import model_accepts_images as check
+
+    return str(check())
+
+
+def workspace_files() -> str:
+    """A JSON list of the workspace's own files, for the app's before/after turn diff."""
+    from extensions.android import workspace_files as listing
+
+    return str(listing())
+
+
+def workspace_path() -> str:
+    """The session workspace: where the agent works and the app copies attachments."""
+    from extensions.android import workspace_path as path
+
+    return str(path())
+
+
+# --- The self-check: every function MainActivity may call on this module exists ---------------------
+
+JAVA_SURFACE = ("submit", "start", "reattach", "chat_busy", "new_chat", "set_thinking",
+                "set_mode", "thinking", "stop", "stage_images", "model_accepts_images",
+                "workspace_files", "workspace_path")
+
+
+def _self_check() -> None:
+    """Fail loudly, once at boot, when a function the app's buttons call is missing.
+
+    A missing name otherwise surfaces as an AttributeError from a pressed button at the
+    worst moment (STOP not stopping); here it is in the debug log before the first message.
+    """
+    missing = [name for name in JAVA_SURFACE if not callable(globals().get(name))]
+    if not missing:
+        return
+    message = "boot module is missing functions the app calls: " + ", ".join(missing)
+    try:
+        import android.util.Log as alog
+
+        alog.e("a0lite-boot", message)
+    except Exception:
+        pass
+    print("[a0lite-android] " + message, file=sys.stderr)
+    try:
+        bridge.note(message)
+    except Exception:
+        pass
+
+
+_self_check()

@@ -526,6 +526,7 @@ public class MainActivity extends Activity {
         ticker.removeCallbacks(tick);
         if (workIndicator != null) {
             workIndicator.setText("");
+            workIndicator.setCompoundDrawables(null, null, null, null); // the icon must not linger without its label
         }
     }
 
@@ -651,7 +652,7 @@ public class MainActivity extends Activity {
     private GradientDrawable cardBackdrop() {
         GradientDrawable drawable = new GradientDrawable();
         drawable.setColor(CARD_BG);
-        drawable.setCornerRadius(dip(8));
+        drawable.setCornerRadius(dip(6)); // the compact card's radius
         drawable.setStroke(dip(1), STROKE);
         return drawable;
     }
@@ -979,8 +980,11 @@ public class MainActivity extends Activity {
             try {
                 boot.callAttr("stop"); // Python emits the dim "Stopped ..." note itself
             } catch (Exception e) {
+                // A failed stop is never a red wall: one short line here, the traceback in
+                // the crash log, where it rides with the next report.
                 String reason = pythonMessage(e);
-                runOnUi(() -> append("Stop failed: " + reason, K_ERROR, null, null, null));
+                CrashReporter.log("stop failed:\n" + Log.getStackTraceString(e));
+                runOnUi(() -> append("Couldn't stop: " + reason, K_ERROR, null, null, null));
             }
         });
     }
@@ -1460,7 +1464,7 @@ public class MainActivity extends Activity {
     private void addBlock(View view, String[] segment, boolean turnGap) {
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        params.setMargins(0, dip(turnGap ? 10 : 3), 0, 0);
+        params.setMargins(0, dip(turnGap ? 10 : 4), 0, 0); // 4dp between blocks, 10dp between turns
         view.setLayoutParams(params);
         chatList.addView(view);
         if (segment != null) {
@@ -1476,8 +1480,9 @@ public class MainActivity extends Activity {
     private class ToolCard extends LinearLayout {
         final CardState st; // everything shown is decided here, host-tested in CardStateTest
         final ImageView arrow; // a tinted vector: chevron right/down, or the spinner while running
+        final ImageView cmdCopy, outCopy; // 40dp-tap icon buttons in the header row, open cards only
         final TextView title, outcome, outputView, moreView, exitView;
-        final LinearLayout body, buttons;
+        final LinearLayout body;
         String[] segment; // the segment this card paints, so its end state is replayed
 
         ToolCard(String id, String tool, String command, String output, String state) {
@@ -1485,13 +1490,13 @@ public class MainActivity extends Activity {
             st = new CardState(id, tool, command, output, state);
             setOrientation(LinearLayout.VERTICAL);
             setBackground(cardBackdrop());
-            setPadding(dip(10), dip(4), dip(10), dip(6));
+            setPadding(dip(8), dip(3), dip(8), dip(4)); // the compact card: 8dp in, 3-4dp up and down
 
             LinearLayout head = new LinearLayout(MainActivity.this);
             head.setOrientation(LinearLayout.HORIZONTAL);
             head.setGravity(Gravity.CENTER_VERTICAL);
-            head.setMinimumHeight(dip(48)); // the tap target the design asks for
-            head.setPadding(0, dip(6), 0, dip(6));
+            head.setMinimumHeight(dip(38)); // the whole header row is still the fold tap target
+            head.setPadding(0, dip(3), 0, dip(3));
             arrow = tintedIcon(R.drawable.ic_chevron_right, MUTED_COLOR, 14);
             title = monoText(13, TEXT_COLOR);
             title.setSingleLine(true);
@@ -1503,6 +1508,14 @@ public class MainActivity extends Activity {
             head.addView(arrow);
             head.addView(title, titleParams);
             head.addView(outcome);
+            // Copy as two small icon buttons in the header row, there only while the card is open.
+            cmdCopy = headerIcon(R.drawable.ic_copy, "Copy command");
+            cmdCopy.setOnClickListener(v ->
+                    copyText("Command", (st.terminal() ? "$ " : "") + nullSafe(st.command)));
+            outCopy = headerIcon(R.drawable.ic_copy, "Copy output");
+            outCopy.setOnClickListener(v -> copyText("Output", nullSafe(st.output)));
+            head.addView(cmdCopy);
+            head.addView(outCopy);
             head.setOnClickListener(v -> {
                 st.toggle();
                 applyAll();
@@ -1515,7 +1528,7 @@ public class MainActivity extends Activity {
 
             body = new LinearLayout(MainActivity.this);
             body.setOrientation(LinearLayout.VERTICAL);
-            body.setPadding(0, dip(6), 0, 0);
+            body.setPadding(0, dip(4), 0, 0);
             View divider = new View(MainActivity.this);
             divider.setBackgroundColor(STROKE);
             body.addView(divider, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dip(1)));
@@ -1536,19 +1549,6 @@ public class MainActivity extends Activity {
             exitView = monoText(12, MUTED_COLOR);
             exitView.setPadding(0, dip(6), 0, 0);
             body.addView(exitView, new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-            buttons = new LinearLayout(MainActivity.this);
-            buttons.setOrientation(LinearLayout.HORIZONTAL);
-            TextView cmdCopy = smallButton("Copy command");
-            leadingIcon(cmdCopy, R.drawable.ic_copy, MUTED_COLOR, 11);
-            cmdCopy.setOnClickListener(v ->
-                    copyText("Command", (st.terminal() ? "$ " : "") + nullSafe(st.command)));
-            TextView outCopy = smallButton("Copy output");
-            leadingIcon(outCopy, R.drawable.ic_copy, MUTED_COLOR, 11);
-            outCopy.setOnClickListener(v -> copyText("Output", nullSafe(st.output)));
-            buttons.addView(cmdCopy);
-            buttons.addView(outCopy);
-            body.addView(buttons, new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
             addView(body);
             applyAll();
@@ -1584,7 +1584,8 @@ public class MainActivity extends Activity {
             exitView.setVisibility(exit == null ? View.GONE : View.VISIBLE);
             exitView.setTextColor("ok".equals(st.state) ? MUTED_COLOR : ERROR_COLOR);
             boolean withButtons = !st.thinking() && open && !st.running();
-            buttons.setVisibility(withButtons ? View.VISIBLE : View.GONE); // copy buttons only when open
+            cmdCopy.setVisibility(withButtons ? View.VISIBLE : View.GONE); // copy icons only when open
+            outCopy.setVisibility(withButtons ? View.VISIBLE : View.GONE);
         }
 
         void applyFontSize() {
@@ -1623,6 +1624,21 @@ public class MainActivity extends Activity {
         return view;
     }
 
+    /** A 40dp-tap icon button with a 24dp glyph: copy, open, share, save. Its own target,
+     * so a tap on it never folds the card; the rest of the header row still folds. */
+    private ImageView headerIcon(int drawable, String description) {
+        ImageView view = new ImageView(this);
+        view.setImageResource(drawable);
+        view.setImageTintList(android.content.res.ColorStateList.valueOf(MUTED_COLOR));
+        view.setImportantForAccessibility(ImageView.IMPORTANT_FOR_ACCESSIBILITY_YES);
+        view.setContentDescription(description);
+        view.setPadding(dip(8), dip(8), dip(8), dip(8)); // 24dp icon inside a 40dp box
+        view.setVisibility(View.GONE); // applyAll shows it when the card is open
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(dip(40), dip(40));
+        view.setLayoutParams(params);
+        return view;
+    }
+
     /** A TextView with a small tinted icon before its text (chips, indicators, buttons). */
     private void leadingIcon(TextView view, int drawable, int tint, int dp) {
         android.graphics.drawable.Drawable icon = androidx.core.content.ContextCompat
@@ -1636,17 +1652,6 @@ public class MainActivity extends Activity {
         view.setCompoundDrawablePadding(dip(5));
     }
 
-    private TextView smallButton(String label) {
-        TextView view = monoText(11, MUTED_COLOR);
-        view.setText(label);
-        view.setBackground(wellBackdrop());
-        view.setPadding(dip(10), dip(6), dip(10), dip(6));
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        params.setMargins(0, dip(6), dip(8), 0);
-        view.setLayoutParams(params);
-        return view;
-    }
 
     private static String nullSafe(String text) {
         return text == null ? "" : text;
@@ -2436,7 +2441,7 @@ public class MainActivity extends Activity {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
         card.setBackground(cardBackdrop());
-        card.setPadding(dip(10), dip(8), dip(10), dip(8));
+        card.setPadding(dip(8), dip(3), dip(8), dip(4)); // compact, like the tool cards
         try {
             org.json.JSONObject json = new org.json.JSONObject(payload);
             String path = json.optString("p", "");
@@ -2455,6 +2460,7 @@ public class MainActivity extends Activity {
             LinearLayout head = new LinearLayout(this);
             head.setOrientation(LinearLayout.HORIZONTAL);
             head.setGravity(Gravity.CENTER_VERTICAL);
+            head.setMinimumHeight(dip(38));
             TextView tag = monoText(10, OK_COLOR);
             tag.setText(name.matches("(?i).*\\.(png|jpe?g|gif|webp)") ? "IMG" : "FILE");
             TextView title = monoText(12, TEXT_COLOR);
@@ -2463,7 +2469,7 @@ public class MainActivity extends Activity {
             title.setText(name + (deleted ? "" : "  " + human(size)));
             LinearLayout.LayoutParams titleParams = new LinearLayout.LayoutParams(
                     0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-            titleParams.setMargins(dip(8), 0, 0, 0);
+            titleParams.setMargins(dip(8), 0, dip(4), 0);
             head.addView(tag);
             head.addView(title, titleParams);
             card.addView(head);
@@ -2504,11 +2510,10 @@ public class MainActivity extends Activity {
                 warn.setText("May contain a key: preview hidden");
                 card.addView(warn, margins(0, dip(4), 0, 0));
             }
-            LinearLayout buttons = new LinearLayout(this);
-            buttons.setOrientation(LinearLayout.HORIZONTAL);
+            // Open, Share, Save as three small icon buttons in the header row.
             String mime = mimeOf(name);
             android.net.Uri uri = FileProvider.getUriForFile(this, getPackageName() + ".files", file);
-            TextView open = smallButton("Open");
+            ImageView open = headerIcon(R.drawable.ic_arrow_out, "Open " + name);
             open.setOnClickListener(v -> {
                 try {
                     Intent intent = new Intent(Intent.ACTION_VIEW);
@@ -2519,7 +2524,7 @@ public class MainActivity extends Activity {
                     chatNote("Nothing on this phone opens " + mime + " files.");
                 }
             });
-            TextView share = smallButton("Share");
+            ImageView share = headerIcon(R.drawable.ic_send, "Share " + name);
             share.setOnClickListener(v -> {
                 try {
                     Intent intent = new Intent(Intent.ACTION_SEND);
@@ -2531,12 +2536,14 @@ public class MainActivity extends Activity {
                     chatNote("Sharing failed: " + e.getMessage());
                 }
             });
-            TextView save = smallButton("Save");
+            ImageView save = headerIcon(R.drawable.ic_arrow_down, "Save " + name + " to Downloads");
             save.setOnClickListener(v -> saveToDownloads(file, mime));
-            buttons.addView(open);
-            buttons.addView(share);
-            buttons.addView(save);
-            card.addView(buttons, margins(0, dip(4), 0, 0));
+            head.addView(open);
+            head.addView(share);
+            head.addView(save);
+            open.setVisibility(View.VISIBLE); // headerIcon starts GONE (tool cards applyAll);
+            share.setVisibility(View.VISIBLE); // file cards are static views: show them here
+            save.setVisibility(View.VISIBLE);
         } catch (Exception ignored) { // a card that cannot render must never break the chat
         }
         return card;

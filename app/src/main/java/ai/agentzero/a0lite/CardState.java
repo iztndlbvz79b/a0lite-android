@@ -61,7 +61,7 @@ public class CardState {
 
     /** The body's children are built once and only change visibility, never count. */
     public int bodyChildCount() {
-        return thinking() ? 2 : 5; // thinking: text + show-more slot; tool: divider, output, more, exit, buttons
+        return thinking() ? 2 : 4; // thinking: text + show-more slot; tool: divider, output, more, exit
     }
 
     // --- What the header shows ----------------------------------------------------------------------

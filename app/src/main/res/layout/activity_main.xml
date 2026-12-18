@@ -249,18 +249,18 @@
             android:maxLines="4"
             android:fontFamily="monospace" />
 
-        <Button
+        <ImageView
             android:id="@+id/attach"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
+            android:layout_width="40dp"
+            android:layout_height="40dp"
+            android:layout_gravity="center_vertical"
             android:layout_marginStart="8dp"
-            android:minWidth="48dp"
-            android:minHeight="48dp"
-            android:text="Attach"
-            android:textSize="12sp"
-            android:fontFamily="monospace"
-            android:backgroundTint="#11151C"
-            android:textColor="#8A94A6" />
+            android:padding="8dp"
+            android:src="@drawable/ic_attach"
+            android:tint="#8A94A6"
+            android:background="#11151C"
+            android:contentDescription="Attach a photo, camera shot or file"
+            android:importantForAccessibility="yes" />
 
         <Button
             android:id="@+id/send"

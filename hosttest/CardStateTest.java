@@ -36,7 +36,7 @@ public class CardStateTest {
             }
         }
         check("toggle x10 keeps childCount", card.childCount() == 2);
-        check("toggle x10 keeps bodyChildCount", card.bodyChildCount() == 5);
+        check("toggle x10 keeps bodyChildCount", card.bodyChildCount() == 4);
         check("no chat appends on toggle", chatAppends == 0);
         check("closed again after even toggles", !card.expanded);
 
@@ -107,7 +107,7 @@ public class CardStateTest {
             stopped.toggle();
         }
         check("stopped toggle x10 keeps childCount", stopped.childCount() == stoppedChildren
-                && stopped.bodyChildCount() == 5);
+                && stopped.bodyChildCount() == 4);
         CardState stoppedTimed = new CardState("t#10", "terminal", "sleep 60", "x", "stopped");
         stoppedTimed.took = 3.4;
         check("stopped exit line has seconds", stoppedTimed.exitLine().equals("[stopped · 3.4s]"));

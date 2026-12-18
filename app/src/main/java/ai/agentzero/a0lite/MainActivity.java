@@ -1321,11 +1321,11 @@ public class MainActivity extends Activity {
         android.widget.ListView list = new android.widget.ListView(this);
         list.setDivider(null);
         list.setChoiceMode(android.widget.AbsListView.CHOICE_MODE_SINGLE);
-        // weight 1: the list takes the bounded space left under the filter and SCROLLS -
-        // wrap-content inside a dialog grows past the screen and clips the lower rows
+        // a FIXED height: the dialog panel measures wrap-content, so weight-0-and-expand
+        // collapses the list to zero rows - a fixed height always scrolls and always shows
         list.setLayoutParams(new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
-        list.setStackFromBottom(false);
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                (int) (getResources().getDisplayMetrics().heightPixels * 0.5f)));
         java.util.List<String[]> shown = new java.util.ArrayList<>(rows);
         java.util.List<String> labels = new java.util.ArrayList<>();
         for (String[] r : shown) {
@@ -1452,10 +1452,17 @@ public class MainActivity extends Activity {
                 } catch (Exception ignored) {
                 }
                 if (rows.isEmpty()) {
+                    // the reason goes IN THE DIALOG, not only the chat: an empty picker
+                    // that just closes looks like the feature is gone
                     String why = !callError.isEmpty() ? callError : (!pythonError.isEmpty() ? pythonError : "");
-                    append(why.isEmpty()
-                            ? "No providers are known. Is the app's Python session running?"
-                            : "Could not list providers: " + why, K_ERROR, null, null, null);
+                    new android.app.AlertDialog.Builder(this)
+                            .setTitle("Provider & model")
+                            .setMessage(why.isEmpty()
+                                    ? "No providers are known. Is the app's Python session running?\n"
+                                      + "(Open this again once the app has fully started.)"
+                                    : "Could not list providers:\n" + why)
+                            .setPositiveButton("OK", null)
+                            .show();
                     return;
                 }
                 filterListDialog("Provider", rows, current, this::providerFields, null);

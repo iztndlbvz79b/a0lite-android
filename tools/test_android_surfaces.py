@@ -1085,11 +1085,148 @@ def part_gateway_bridge():
     cleanup("bridge-one", "bridge-two", "bridge-live")
 
 
+def part20():
+    """llm.events vs a stream cut from outside (the 'NoneType object has no attribute
+    peek' device error): the app closes the model connections from another thread to
+    stop a turn or end one past its deadline (android.py), and http.client reads a
+    chunked stream through self.fp, which close() sets to None - the reader thread died
+    with AttributeError('NoneType' object has no attribute 'peek') and the turn failed
+    with it. The fix: a reader death of that shape on a response that was closed under
+    it ends the stream as an interruption (CancelledError); a genuine fault on a
+    response that still stands propagates unchanged."""
+    import extensions.llm as llm
+
+    class CutResponse:
+        """A streamed response that dies the way a half-closed http.client one does."""
+        def __init__(self, lines, error, closed_at_death):
+            self.lines, self.error = lines, error
+            self.closed_at_death = closed_at_death  # whether the other thread's close() landed first
+            self.closed = False
+        def __iter__(self):
+            yield from self.lines
+            self.closed = self.closed_at_death
+            raise self.error
+        def close(self):
+            self.closed = True
+        def __enter__(self):
+            return self
+        def __exit__(self, *exc):
+            self.closed = True  # what the with-statement of an older events() does on the way out
+
+    class Provider:
+        name, url, headers, key = "fakecut", "http://cut.example/v1", {}, ""
+
+    lines = [b'data: {"type": "one"}\n', b'data: {"type": "two"}\n']
+    real_fetch = llm.fetch
+
+    def consume():
+        got, ended = [], None
+        async def run():
+            nonlocal ended
+            try:
+                async for event in llm.events(Provider(), "/messages", {}):
+                    got.append(event)
+            except BaseException as e:
+                ended = e
+        asyncio.run(run())
+        return got, ended
+
+    try:
+        for artifact in (AttributeError("'NoneType' object has no attribute 'peek'"),
+                         AttributeError("'NoneType' object has no attribute 'readline'"),
+                         AttributeError("'NoneType' object has no attribute 'read1'"),
+                         ValueError("I/O operation on closed file")):
+            llm.fetch = lambda p, path, body=None, timeout=600, _a=artifact: CutResponse(lines, _a, True)
+            got, ended = consume()
+            check("20 %s on a closed response ends the stream as an interruption" % artifact,
+                  isinstance(ended, asyncio.CancelledError) and [e.get("type") for e in got] == ["one", "two"],
+                  (type(ended).__name__, got))
+
+        # The other half of the predicate: the same artifacts raised on a response that
+        # still stands (closed stayed False) are genuine faults and propagate unchanged.
+        for artifact in (RuntimeError("provider broke"),
+                         AttributeError("'NoneType' object has no attribute 'peek'"),
+                         ValueError("I/O operation on closed file")):
+            llm.fetch = lambda p, path, body=None, timeout=600, _a=artifact: CutResponse(lines, _a, False)
+            got, ended = consume()
+            check("20 %s on a response that still stands propagates unchanged" % type(artifact).__name__,
+                  type(ended) is type(artifact) and str(ended) == str(artifact)
+                  and [e.get("type") for e in got] == ["one", "two"], (type(ended).__name__, ended))
+
+        # End to end on a real socket: a chunked stream cut by the app's
+        # _close_model_connections() mid-read, the way Stop and the model deadline cut
+        # one, ends the stream as an interruption. A real POST body is sent (an empty
+        # one would make urllib send a GET, which the server refuses: nothing would be
+        # streamed and no connection would ever be cut). The real fetch is put back
+        # first: the fakes above must not stand in for it here, or the cut would close
+        # nothing and the round would read the last fake response instead of a socket.
+        import http.server
+        import extensions.android as android
+        llm.fetch = real_fetch
+
+        class Chunked(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+            def do_POST(self):
+                try:
+                    self.send_response(200)
+                    self.send_header("Transfer-Encoding", "chunked")
+                    self.end_headers()
+                    for i in range(60):
+                        piece = ('data: {"type": "e%d"}\n\n' % i).encode()
+                        self.wfile.write(("%x\r\n" % len(piece)).encode() + piece + b"\r\n")
+                        self.wfile.flush()
+                        time.sleep(0.01)
+                    self.wfile.write(b"0\r\n\r\n")
+                except OSError:
+                    pass  # the reader is gone: the stream was cut, as the test wants
+            def log_message(self, *a):
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Chunked)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        class RealProvider:
+            # `api` too: with the whole extension set loaded (the parts before this one
+            # load the plugins), the provider plugins' before-hooks of fetch/auth read
+            # it and must see a plain chat-completions provider they step away from.
+            name, url, headers, key, api = "realcut", "http://127.0.0.1:%d" % server.server_address[1], {}, "", "chat"
+        body = {"model": "test", "messages": [{"role": "user", "content": "hi"}], "stream": True}
+        try:
+            for round_ in range(3):
+                got, ended, cut = [], None, 0
+                async def run_live():
+                    nonlocal ended, cut
+                    try:
+                        first = True
+                        async for event in llm.events(RealProvider(), "/messages", body):
+                            got.append(event)
+                            if first:
+                                first = False
+                                cut = android._close_model_connections()  # what Stop and the deadline do
+                    except BaseException as e:
+                        ended = e
+                asyncio.run(run_live())
+                # The cut lands either between reads (the reader dies inside http.client
+                # and the reclassification ends the stream as an interruption) or inside
+                # a blocked read, which close() aborts as a clean end of the stream on
+                # some platforms. Both outcomes are legitimate and end the stream short;
+                # what may never happen is a round with no connection cut, no event
+                # delivered, or the full 60-event stream read to its end.
+                check("20 live cut round %d is cut short, never runs to its end" % round_,
+                      cut >= 1 and 1 <= len(got) < 60
+                      and (isinstance(ended, asyncio.CancelledError) or ended is None),
+                      (cut, type(ended).__name__, str(ended)[:120], len(got)))
+        finally:
+            server.shutdown()
+            server.server_close()
+    finally:
+        llm.fetch = real_fetch  # a fake round that raises must not leak its fetch into later parts
+
+
 PARTS = [(1, part1), (2, part2), (3, part3), (4, part4), (5, part5),
          (6, part6), (7, part7), (8, part8), (9, part9), (10, part10), (11, part11),
          (12, part12), (13, part13), (14, part14),
          (15, part15), (16, part16), (17, part17), (18, part_gateway_core),
-         (19, part_gateway_bridge)]
+         (19, part_gateway_bridge), (20, part20)]
 
 
 def main():

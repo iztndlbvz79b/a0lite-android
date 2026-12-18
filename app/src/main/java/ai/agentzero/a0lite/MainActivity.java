@@ -511,6 +511,8 @@ public class MainActivity extends Activity {
         if (librarySearch != null) {
             librarySearch.setTextColor(TEXT_COLOR());
             librarySearch.setHintTextColor(MUTED_COLOR());
+            librarySearch.setBackground(inputWell()); // the page search matches the dialog wells
+            librarySearch.setPadding(dip(12), dip(10), dip(12), dip(10));
         }
     }
 
@@ -631,6 +633,12 @@ public class MainActivity extends Activity {
     }
 
     private void settingsAdd(String label, String value, View.OnClickListener open) {
+        if (settingsList.getChildCount() > 0) { // a 1dp stroke divider between rows
+            View divider = new View(this);
+            divider.setBackgroundColor(STROKE());
+            settingsList.addView(divider, new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, dip(1)));
+        }
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.VERTICAL);
         row.setMinimumHeight(dip(48));
@@ -1382,6 +1390,19 @@ public class MainActivity extends Activity {
 
     // --- Provider & model as a Settings flow (issue: the chat picker blocked the chat) ------------
 
+    /** A picker row: title 14sp, an optional description dimmed on the second line,
+     * the current selection marked with a bullet. */
+    private static CharSequence pickerLabel(String[] r, String currentTag) {
+        String title = r[0] + (r[0].equals(currentTag) ? "  •" : "");
+        if (r[1].isEmpty()) {
+            return title;
+        }
+        android.text.SpannableString span = new android.text.SpannableString(title + "\n" + r[1]);
+        span.setSpan(new android.text.style.ForegroundColorSpan(MUTED_COLOR()),
+                title.length() + 1, span.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        return span;
+    }
+
     /** A filterable list dialog: rows of (label, subtitle, tag), the current one marked, a pick.
      *  onTyped (when given) adds a "Use typed value" button that hands over the filter text. */
     private void filterListDialog(String title, java.util.List<String[]> rows, String currentTag,
@@ -1389,10 +1410,19 @@ public class MainActivity extends Activity {
                                   java.util.function.Consumer<String> onTyped) {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dip(12), dip(4), dip(12), 0);
         android.widget.EditText search = new android.widget.EditText(this);
         search.setHint("Filter" + (onTyped != null ? " or type a value" : ""));
         search.setSingleLine(true);
-        box.addView(search);
+        search.setTextColor(TEXT_COLOR());
+        search.setHintTextColor(MUTED_COLOR());
+        search.setTextSize(14);
+        search.setBackground(inputWell());
+        search.setPadding(dip(12), dip(10), dip(12), dip(10));
+        LinearLayout.LayoutParams searchSpan = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        searchSpan.bottomMargin = dip(8);
+        box.addView(search, searchSpan);
         android.widget.ListView list = new android.widget.ListView(this);
         list.setDivider(null);
         list.setChoiceMode(android.widget.AbsListView.CHOICE_MODE_SINGLE);
@@ -1402,11 +1432,11 @@ public class MainActivity extends Activity {
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 (int) (getResources().getDisplayMetrics().heightPixels * 0.5f)));
         java.util.List<String[]> shown = new java.util.ArrayList<>(rows);
-        java.util.List<String> labels = new java.util.ArrayList<>();
+        java.util.List<CharSequence> labels = new java.util.ArrayList<>();
         for (String[] r : shown) {
-            labels.add(r[0] + (r[0].equals(currentTag) ? "  •" : "") + (r[1].isEmpty() ? "" : "\n" + r[1]));
+            labels.add(pickerLabel(r, currentTag));
         }
-        android.widget.ArrayAdapter<String> adapter = new android.widget.ArrayAdapter<>(this,
+        android.widget.ArrayAdapter<CharSequence> adapter = new android.widget.ArrayAdapter<>(this,
                 android.R.layout.simple_list_item_single_choice, labels) {
             @Override
             public android.view.View getView(int position, android.view.View convertView, android.view.ViewGroup parent) {
@@ -1449,7 +1479,7 @@ public class MainActivity extends Activity {
                     if (q.isEmpty() || r[0].toLowerCase().contains(q) || r[1].toLowerCase().contains(q)
                             || r[2].toLowerCase().contains(q)) {
                         shown.add(r);
-                        labels.add(r[0] + (r[0].equals(currentTag) ? "  •" : "") + (r[1].isEmpty() ? "" : "\n" + r[1]));
+                        labels.add(pickerLabel(r, currentTag));
                     }
                 }
                 // keep the selection on the same row through the filter, or drop it when filtered away
@@ -1578,31 +1608,13 @@ public class MainActivity extends Activity {
         int pad = dip(16);
         box.setPadding(pad, pad, pad, 0);
 
-        TextView nameLabel = new TextView(this);
-        nameLabel.setText("Display name");
-        nameLabel.setTextColor(MUTED_COLOR());
-        nameLabel.setTextSize(12);
-        box.addView(nameLabel);
-        EditText nameField = new EditText(this);
-        nameField.setHint("My gateway");
-        nameField.setSingleLine(true);
-        box.addView(nameField);
+        fieldLabel(box, "Display name");
+        EditText nameField = field(box, "My gateway", "");
 
-        TextView urlLabel = new TextView(this);
-        urlLabel.setText("Base URL");
-        urlLabel.setTextColor(MUTED_COLOR());
-        urlLabel.setTextSize(12);
-        box.addView(urlLabel);
-        EditText urlField = new EditText(this);
-        urlField.setHint("https://example.com/v1");
-        urlField.setSingleLine(true);
-        box.addView(urlField);
+        fieldLabel(box, "Base URL");
+        EditText urlField = field(box, "https://example.com/v1", "");
 
-        TextView protoLabel = new TextView(this);
-        protoLabel.setText("Protocol");
-        protoLabel.setTextColor(MUTED_COLOR());
-        protoLabel.setTextSize(12);
-        box.addView(protoLabel);
+        fieldLabel(box, "Protocol");
         // an EXPLICIT two-choice picker, not free text: the values are fixed on both sides
         android.widget.RadioGroup proto = new android.widget.RadioGroup(this);
         android.widget.RadioButton chatChoice = new android.widget.RadioButton(this);
@@ -1618,17 +1630,10 @@ public class MainActivity extends Activity {
         chatChoice.setChecked(true);
         box.addView(proto);
 
-        TextView keyLabel = new TextView(this);
-        keyLabel.setText("API key (optional)");
-        keyLabel.setTextColor(MUTED_COLOR());
-        keyLabel.setTextSize(12);
-        box.addView(keyLabel);
-        EditText keyField = new EditText(this);
-        keyField.setHint("enter a new value");
+        fieldLabel(box, "API key (optional)");
+        EditText keyField = field(box, "enter a new value", "");
         keyField.setInputType(android.text.InputType.TYPE_CLASS_TEXT
                 | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        keyField.setSingleLine(true);
-        box.addView(keyField);
 
         TextView note = new TextView(this);
         note.setText("The API key is stored privately on the phone and is never shown again.");
@@ -1722,12 +1727,8 @@ public class MainActivity extends Activity {
                     org.json.JSONArray fields = data.optJSONArray("fields");
                     for (int i = 0; fields != null && i < fields.length(); i++) {
                         JSONObject f = fields.getJSONObject(i);
-                        TextView label = new TextView(this);
                         String mark = f.optBoolean("set") ? " (set)" : "";
-                        label.setText(f.optString("label") + mark);
-                        label.setTextColor(MUTED_COLOR());
-                        label.setTextSize(12);
-                        box.addView(label);
+                        fieldLabel(box, f.optString("label") + mark);
                         if ("api".equals(f.optString("field"))) { // gateway protocol (v0.19.0)
                             android.widget.RadioGroup proto = new android.widget.RadioGroup(this);
                             android.widget.RadioButton chatChoice = new android.widget.RadioButton(this);
@@ -1749,16 +1750,13 @@ public class MainActivity extends Activity {
                             box.addView(proto);
                             continue; // no EditText for this one; apiChoice rides the Save below
                         }
-                        android.widget.EditText edit = new android.widget.EditText(this);
-                        edit.setHint(f.optBoolean("secret") ? "enter a new value" : "");
-                        if (!f.optBoolean("secret")) {
-                            edit.setText(f.optString("value"));
-                        } else {
+                        android.widget.EditText edit = field(box,
+                                f.optBoolean("secret") ? "enter a new value" : "",
+                                f.optBoolean("secret") ? "" : f.optString("value"));
+                        if (f.optBoolean("secret")) {
                             edit.setInputType(android.text.InputType.TYPE_CLASS_TEXT
                                     | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
                         }
-                        edit.setSingleLine(true);
-                        box.addView(edit);
                         edits.add(edit);
                         names.add(f.optString("field"));
                     }
@@ -1917,10 +1915,19 @@ public class MainActivity extends Activity {
         cost.setPadding(0, dip(4), 0, dip(8));
         toolsList.addView(cost);
         for (int i = 0; i < list.length(); i++) {
+            if (i > 0) { // a 1dp stroke divider between the tool rows
+                View divider = new View(this);
+                divider.setBackgroundColor(STROKE());
+                toolsList.addView(divider, new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT, dip(1)));
+            }
             try {
                 toolsList.addView(toolRow(list.getJSONObject(i)));
             } catch (Exception ignored) {
             }
+        }
+        if (list.length() == 0) {
+            toolsList.addView(hintRow("No tools to show yet. They appear once the app has started."));
         }
         TextView note = new TextView(this);
         note.setText("code_execution is not a sandbox: model-written code runs with the app's own "
@@ -2008,12 +2015,20 @@ public class MainActivity extends Activity {
                 android.widget.EditText url = new android.widget.EditText(this);
                 url.setHint("SearXNG URL (https, JSON format)");
                 url.setSingleLine(true);
+                url.setTextColor(TEXT_COLOR());
+                url.setHintTextColor(MUTED_COLOR());
+                url.setBackground(inputWell());
+                url.setPadding(dip(12), dip(10), dip(12), dip(10));
                 box.addView(url);
                 android.widget.EditText key = new android.widget.EditText(this);
                 key.setHint("Brave API key (leave empty to keep)");
                 key.setSingleLine(true);
                 key.setInputType(android.text.InputType.TYPE_CLASS_TEXT
                         | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+                key.setTextColor(TEXT_COLOR());
+                key.setHintTextColor(MUTED_COLOR());
+                key.setBackground(inputWell());
+                key.setPadding(dip(12), dip(10), dip(12), dip(10));
                 box.addView(key);
                 android.widget.RadioGroup backend = new android.widget.RadioGroup(this);
                 int noneId = android.view.View.generateViewId();
@@ -2134,6 +2149,9 @@ public class MainActivity extends Activity {
                 edit.setText(body);
                 edit.setMinLines(6);
                 edit.setGravity(android.view.Gravity.TOP);
+                edit.setTextColor(TEXT_COLOR());
+                edit.setBackground(inputWell()); // the memory editor matches the dialog wells
+                edit.setPadding(dip(12), dip(10), dip(12), dip(10));
                 new android.app.AlertDialog.Builder(this)
                         .setTitle(rel)
                         .setView(edit)
@@ -2200,6 +2218,12 @@ public class MainActivity extends Activity {
         cost.setPadding(0, dip(4), 0, dip(8));
         connectorList.addView(cost);
         for (int i = 0; i < list.length(); i++) {
+            if (i > 0) { // a 1dp stroke divider between the saved servers
+                View divider = new View(this);
+                divider.setBackgroundColor(STROKE());
+                connectorList.addView(divider, new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT, dip(1)));
+            }
             try {
                 connectorList.addView(connectorRow(list.getJSONObject(i)));
             } catch (Exception ignored) {
@@ -2361,7 +2385,7 @@ public class MainActivity extends Activity {
                         () -> personalAccessTokenDialog(catalogEntry, c, null));
             }
         }
-        Button test = skillButton("Test connection", v -> testConnector(name, c.optString("url"),
+        Button test = skillButtonDim("Test connection", v -> testConnector(name, c.optString("url"),
                 c.optString("auth", "none"), c.optString("header_name", ""), id, (Button) v));
         test.setContentDescription("Test the connection to " + name);
         box.addView(test);
@@ -2392,9 +2416,11 @@ public class MainActivity extends Activity {
             none.setTextColor(MUTED_COLOR());
             box.addView(none);
         }
+        android.widget.ScrollView scroll = new android.widget.ScrollView(this); // long forms scroll
+        scroll.addView(box);
         Dialogs.newBuilder(this)
                 .setTitle(name)
-                .setView(box)
+                .setView(scroll)
                 .setPositiveButton("Done", null)
                 .setNeutralButton("Edit", (d, w) -> connectorForm(id, name, c))
                 .setNegativeButton("Delete", (d, w) -> Dialogs.confirm(this, "Delete connector",
@@ -2414,7 +2440,7 @@ public class MainActivity extends Activity {
         android.widget.ScrollView scroll = new android.widget.ScrollView(this);
         android.widget.LinearLayout box = new android.widget.LinearLayout(this);
         box.setOrientation(android.widget.LinearLayout.VERTICAL);
-        int pad = dip(8);
+        int pad = dip(16); // the screen-margin rhythm the other forms use
         box.setPadding(pad, 0, pad, 0);
         android.widget.EditText nameField = field(box, "Name", name);
         android.widget.EditText urlField = field(box, "URL (https://...)",
@@ -2509,6 +2535,26 @@ public class MainActivity extends Activity {
                 : "oauth".equals(kind) ? "Auth: OAuth" : "Auth: none";
     }
 
+    /** The input well every dialog field sits in: the output-well token (docs/ui-style.md)
+     * with a 1dp border, so form dialogs match the cards instead of floating bare. */
+    private android.graphics.drawable.Drawable inputWell() {
+        android.graphics.drawable.GradientDrawable well = new android.graphics.drawable.GradientDrawable();
+        well.setColor(SURFACE_WELL());
+        well.setCornerRadius(dip(6));
+        well.setStroke(dip(1), STROKE());
+        return well;
+    }
+
+    /** A muted 12sp label above a dialog input, with the 10/3dp rhythm of the forms. */
+    private void fieldLabel(android.widget.LinearLayout box, String text) {
+        TextView label = new TextView(this);
+        label.setText(text);
+        label.setTextColor(MUTED_COLOR());
+        label.setTextSize(12);
+        label.setPadding(0, dip(10), 0, dip(3));
+        box.addView(label);
+    }
+
     private android.widget.EditText field(android.widget.LinearLayout box, String hint, String text) {
         android.widget.EditText field = new android.widget.EditText(this);
         field.setHint(hint);
@@ -2516,6 +2562,13 @@ public class MainActivity extends Activity {
         field.setTextColor(TEXT_COLOR());
         field.setHintTextColor(MUTED_COLOR());
         field.setTextSize(14);
+        field.setBackground(inputWell());
+        field.setPadding(dip(12), dip(10), dip(12), dip(10));
+        field.setSingleLine(true);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        params.setMargins(0, 0, 0, dip(4));
+        field.setLayoutParams(params);
         box.addView(field);
         return field;
     }
@@ -3089,11 +3142,11 @@ public class MainActivity extends Activity {
         card.addView(actions);
         LinearLayout actions2 = new LinearLayout(this);
         actions2.setOrientation(LinearLayout.HORIZONTAL);
-        actions2.addView(skillButton("Test connection",
+        actions2.addView(skillButtonDim("Test connection",
                 v -> testConnector(name, url, auth, headerName,
                         installed == null ? null : cid, (Button) v)));
         if (installed != null) {
-            actions2.addView(skillButton("Remove", v -> Dialogs.confirm(this, "Remove connector",
+            actions2.addView(skillButtonDim("Remove", v -> Dialogs.confirm(this, "Remove connector",
                     "Remove " + name + " and its stored token from this phone?", "Remove",
                     () -> removeInstalled(cid, name))));
         }
@@ -3949,6 +4002,12 @@ public class MainActivity extends Activity {
         button.setOnClickListener(onClick);
         return button;
     }
+    /** A secondary action: the same button with dimmed text, so the primary row leads. */
+    private Button skillButtonDim(String label, View.OnClickListener onClick) {
+        Button button = skillButton(label, onClick);
+        button.setTextColor(MUTED_COLOR());
+        return button;
+    }
 
     private void skillCall(String label, String action, Object[] args) {
         runBg(() -> {
@@ -4012,7 +4071,7 @@ public class MainActivity extends Activity {
     private void addSkillDialog() {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(48, 24, 48, 0);
+        box.setPadding(dip(16), dip(12), dip(16), 0); // was raw pixels: invisible margins on hi-dpi
         TextView error = new TextView(this);
         error.setTextColor(ERROR_COLOR());
         error.setTextSize(12);
@@ -4021,6 +4080,9 @@ public class MainActivity extends Activity {
         name.setHint("Folder name (letters, digits, dots, dashes)");
         name.setTextColor(TEXT_COLOR());
         name.setHintTextColor(MUTED_COLOR());
+        name.setBackground(inputWell());
+        name.setPadding(dip(12), dip(10), dip(12), dip(10));
+        name.setSingleLine(true);
         EditText content = new EditText(this);
         content.setHint("SKILL.md: starts with '---', has 'name:' and 'description:'");
         content.setTextColor(TEXT_COLOR());
@@ -4028,6 +4090,8 @@ public class MainActivity extends Activity {
         content.setMinLines(4);
         content.setGravity(Gravity.TOP);
         content.setTypeface(Typeface.MONOSPACE);
+        content.setBackground(inputWell());
+        content.setPadding(dip(12), dip(10), dip(12), dip(10));
         Button pick = new Button(this, null, 0);
         pick.setText("Pick a SKILL.md file...");
         pick.setTextColor(TAB_COLOR());

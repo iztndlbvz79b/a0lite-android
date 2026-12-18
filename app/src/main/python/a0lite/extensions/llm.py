@@ -136,19 +136,40 @@ async def events(provider: Provider, path: str, body: dict):
     loop, queue = asyncio.get_running_loop(), asyncio.Queue()
 
     def receive() -> None:
+        response, last = None, None
         try:
-            with fetch(provider, path, body) as response:
-                for line in response:
-                    if line.startswith(b"data:") and line[5:].strip() != b"[DONE]":
-                        loop.call_soon_threadsafe(queue.put_nowait, json.loads(line[5:]))
-            last = None
+            response = fetch(provider, path, body)
+            for line in response:
+                if line.startswith(b"data:") and line[5:].strip() != b"[DONE]":
+                    loop.call_soon_threadsafe(queue.put_nowait, json.loads(line[5:]))
         except Exception as e:
             last = e
+            # A response closed under this reader from another thread dies inside
+            # http.client, which reads a chunked stream through `self.fp`, and close()
+            # sets that to None while the reader stands between its checks: the cut
+            # surfaces here as 'NoneType' object has no attribute 'peek' (or 'readline',
+            # 'read1'), or as an I/O operation on a closed file. The app closes the model
+            # connections this way to stop a turn or end one past its deadline
+            # (android.py), so the stream was cut from outside: the turn is being
+            # interrupted, and the fault is not the provider's. Only the
+            # exception-shaped cut is reclassified here: a cut that lands inside a
+            # blocked read can surface as a clean end of the stream instead (it ends
+            # short without raising), which stop() and the model deadline cover on
+            # their own.
+            if isinstance(e, (AttributeError, ValueError)) and response is not None \
+                    and getattr(response, "closed", False):  # a plugin may return another response-like object
+                last = asyncio.CancelledError()
+        finally:
+            if response is not None:
+                try:
+                    response.close()
+                except Exception:  # a connection that refuses to close costs nothing to ignore
+                    pass
         loop.call_soon_threadsafe(queue.put_nowait, last)
 
     threading.Thread(target=receive, daemon=True).start()
     while (event := await queue.get()) is not None:
-        if isinstance(event, Exception):
+        if isinstance(event, BaseException):  # a CancelledError too: the stream was cut from outside
             raise event
         yield event
 

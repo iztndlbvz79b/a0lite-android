@@ -260,7 +260,7 @@ public class MainActivity extends Activity {
             boot.callAttr("reattach", bridge);
         } else {
             bootStarted = true;
-            new Thread(() -> boot.callAttr("start", getFilesDir().getAbsolutePath(), bridge), "a0lite").start();
+            new Thread(() -> boot.callAttr("start", getFilesDir().getAbsolutePath(), bridge, BuildConfig.VERSION_NAME), "a0lite").start();
         }
     }
 

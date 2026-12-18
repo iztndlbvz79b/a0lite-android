@@ -95,7 +95,7 @@ def set_mode(mode: str) -> None:
     set_mode(str(mode))
 
 
-def start(files_dir: str, sink) -> None:
+def start(files_dir: str, sink, version: str = "") -> None:
     """Set the environment up, load extensions, run the interactive session."""
     global _fault_log
     threading.excepthook = _thread_exc
@@ -108,6 +108,13 @@ def start(files_dir: str, sink) -> None:
         pass
     threading.Thread(target=_probe, name="https-probe", daemon=True).start()
     os.environ["HOME"] = files_dir
+    os.environ["A0LITE_VERSION"] = str(version)  # the device-tools probe refreshes on version change
+    try:  # which shell tools the phone has, once per install or update, cached for the prompt
+        import extensions.android as _android
+
+        _android.probe_device_tools()
+    except Exception:
+        pass  # a failed probe only means the prompt section says "sh builtins only"
     os.environ["A0LITE_HOME"] = os.path.join(files_dir, ".a0lite")
     os.environ["COLUMNS"] = "80"
     os.environ["LINES"] = "40"

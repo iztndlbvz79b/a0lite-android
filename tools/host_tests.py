@@ -46,6 +46,38 @@ def main():
     check("boot surface complete", missing == [])
     check("boot.thinking_supported exists", callable(getattr(boot, "thinking_supported", None)))
 
+    # --- Section B: the device-tool probe and the prompt section it feeds -------------------
+    android._probe_cache = {"version": "t", "available": ["sh", "ls", "cat", "grep", "sed"],
+                            "missing": ["python3", "lsof"], "pty": False}
+    android._missing_tools.clear()
+    call = type("C", (), {"result": {}})()
+    android.device_tools_section(call)
+    section = call.result["device_tools"]
+    check("section names the device", "Tools on this device" in section)
+    check("section lists available", "sh, ls, cat, grep, sed" in section)
+    check("section lists missing", "python3, lsof" in section)
+    check("section hints python3 alternative", "use sh/awk/sed" in section)
+    check("section hints pipes without PTY", "No PTY: commands run through pipes" in section)
+    check("section says no PDF extractor", "plain-text files only" in section)
+    check("section stays small", len(section) // 4 < 150)
+    check("probe cache reused, not reprobed", android._probe_cache["version"] == "t")
+
+    # Missing-tool guard: a known miss answers at once, never runs again.
+    android._missing_tools.update({"python3"})
+    terminal = type("T", (), {"name": "terminal"})()
+    call = type("C", (), {"args": (terminal, {"command": "python3 -V"}), "result": None})()
+    android.missing_tool_guard(call)
+    check("known miss is blocked", call.result is not None and "command not found: python3" in call.result.text)
+    call = type("C", (), {"args": (terminal, {"command": "ls -la"}), "result": None})()
+    android.missing_tool_guard(call)
+    check("available command not blocked", call.result is None)
+    # Learning: a not-found result adds the name.
+    call = type("C", (), {"result": type("R", (), {"text": "sh: wget: not found"})()})()
+    android.missing_tool_learn(call)
+    check("not-found result learned", "wget" in android._missing_tools)
+    android._probe_cache = None
+    android._missing_tools.clear()
+
     print("host_tests " + ("PASS" if failures == 0 else f"FAIL ({failures})"))
     return 0 if failures == 0 else 1
 

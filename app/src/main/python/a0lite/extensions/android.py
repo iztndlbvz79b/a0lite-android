@@ -9,6 +9,7 @@ a0lite in one process, and nothing outside it attaches to a session.
 from contextlib import nullcontext, suppress
 import asyncio
 import codecs
+import json
 import os
 import re
 import shutil
@@ -1272,28 +1273,36 @@ def model_accepts_images() -> str:
 def workspace_files() -> str:
     """A JSON list of the files the workspace holds of its own: path relative to the
     workspace, size, mtime. The app diffs this across a turn to show what the agent created
-    or changed. Config, hidden files, caches and the app's own folders are never listed."""
+    or changed. Config, hidden files, caches and the app's own folders are never listed.
+    Walked with os.scandir (no `find` on the phone, and scandir needs no extra stat)."""
     import json as _json
 
     root = Path.cwd()
     skip_dirs = {".a0lite", "attachments", "node_modules", "__pycache__", ".git", ".gradle", "build"}
     skip_names = {"config.json", "crash.properties", "a0lite.log"}
     out = []
-    try:
-        for base, dirs, files in os.walk(root):
-            dirs[:] = [d for d in dirs if d not in skip_dirs and not d.startswith(".")]
-            for name in files:
-                if name in skip_names or name.startswith(".") or name.endswith((".log", ".tmp", "~")):
-                    continue
-                full = Path(base) / name
-                try:
-                    stat_result = full.stat()
-                    out.append({"path": str(full.relative_to(root)), "size": stat_result.st_size,
-                                "mtime": stat_result.st_mtime})
-                except OSError:
-                    continue
-    except Exception:
-        pass
+
+    def walk(directory: Path) -> None:
+        try:
+            with os.scandir(directory) as entries:
+                for entry in entries:
+                    name = entry.name
+                    if entry.is_dir(follow_symlinks=False):
+                        if name not in skip_dirs and not name.startswith("."):
+                            walk(Path(entry.path))
+                        continue
+                    if name in skip_names or name.startswith(".") or name.endswith((".log", ".tmp", "~")):
+                        continue
+                    try:
+                        stat_result = entry.stat(follow_symlinks=False)
+                        out.append({"path": str(Path(entry.path).relative_to(root)), "size": stat_result.st_size,
+                                    "mtime": stat_result.st_mtime})
+                    except OSError:
+                        continue
+        except OSError:
+            return  # unreadable folder: skip it, never crash the listing
+
+    walk(root)
     return _json.dumps(out)
 
 
@@ -1301,3 +1310,115 @@ def workspace_path() -> str:
     """The session's workspace: where the agent's file tools start, and where the app copies
     the files and photos it attaches (under attachments/)."""
     return str(Path.cwd())
+
+
+# --- Tools on this device: probe once per install, tell the model, never retry a miss ---------------
+# The phone is a toybox shell, not a desktop: python3, lsof and friends do not exist, and
+# ps/timeout/pm/am may be missing or restricted. Probe before use, cache per install, keep
+# the model on an available alternative from the first try, and never rerun a known miss.
+
+
+DEVICE_TOOLS = ["sh", "ls", "cat", "grep", "find", "head", "tail", "sed", "awk", "curl", "wget",
+                "tar", "unzip", "ps", "kill", "sleep", "timeout", "which", "env", "mkdir", "cp",
+                "mv", "rm", "date", "pm", "am", "python3"]
+
+_probe_cache: dict | None = None   # {"version", "available", "missing", "pty"} as cached on disk
+_missing_tools: set[str] = set()   # what the phone answered "not found" for, this session
+
+_NOT_FOUND = re.compile(r"(?:\b(?:sh|bash|toybox)\b[: ]\s*)?(\S+?): (?:not found|command not found)")
+
+
+def set_app_version(version: str) -> None:
+    """The app's versionName, for the probe cache's once-per-install-or-update refresh."""
+    os.environ["A0LITE_VERSION"] = str(version)
+
+
+def probe_device_tools() -> dict:
+    """Which of the common shell tools exist here, probed from this process.
+
+    Runs at app start, once per install or update: the result is cached as JSON in the
+    app's files dir and reused while the version is unchanged. Everything is in
+    try/except: "can't read /proc" and "probe failed" are valid outcomes, never crashes.
+    """
+    global _probe_cache
+    files_dir = os.environ.get("HOME") or str(Path.cwd().parent)
+    cache_file = Path(files_dir) / "device_tools.json"
+    version = os.environ.get("A0LITE_VERSION", "")
+    try:
+        if cache_file.is_file():
+            data = json.loads(cache_file.read_text() or "{}")
+            if data.get("version") == version and isinstance(data.get("available"), list):
+                _probe_cache = data
+                _missing_tools.update(data.get("missing", []))
+                return data
+    except Exception:
+        pass  # unreadable cache: probe again
+    available, missing = [], []
+    for name in DEVICE_TOOLS:
+        found = bool(shutil.which(name))
+        if not found:
+            # An applet may exist off PATH (toybox links): settle it with a direct spawn.
+            try:
+                subprocess.run([name], capture_output=True, timeout=3)
+                found = True  # any exit code means the binary ran
+            except FileNotFoundError:
+                found = False
+            except Exception:
+                found = False  # blocked, nonexistent or hung: count it missing
+        (available if found else missing).append(name)
+    data = {"version": version, "available": available, "missing": missing,
+            "pty": bool(_PTY[0]) if _PTY is not None else None,
+            "probed": time.strftime("%Y-%m-%dT%H:%M:%S")}
+    _probe_cache = data
+    _missing_tools.update(missing)
+    try:
+        cache_file.write_text(json.dumps(data))
+    except Exception:
+        pass
+    _debug_log(f"device tool probe: {len(available)} available, missing: {', '.join(missing) or 'none'}")
+    return data
+
+
+@after("extensions.agent.sections")
+def device_tools_section(call) -> None:
+    """'Tools on this device' in the system prompt, from the cached probe (under ~150 tokens)."""
+    probe = _probe_cache or probe_device_tools()
+    available, missing = probe.get("available") or [], probe.get("missing") or []
+    lines = ["Tools on this device (Android toybox; probed once at start):"]
+    lines.append("Available: " + (", ".join(available) if available else "sh builtins only"))
+    if missing:
+        lines.append("Missing, do not call: " + ", ".join(missing))
+        if "python3" in missing:
+            lines.append("No python3: use sh/awk/sed or the built-in file tools.")
+    if probe.get("pty") is False:
+        lines.append("No PTY: commands run through pipes.")
+    lines.append("No PDF/office extractor: offer plain-text files only.")
+    call.result["device_tools"] = "\n".join(lines)
+
+
+@before("extensions.tools.invoke")
+def missing_tool_guard(call) -> None:
+    """Never rerun a command this device answered 'not found' to: answer at once instead."""
+    from .tools import Result
+
+    tool, arguments = call.args
+    if getattr(tool, "name", str(tool)) != "terminal":
+        return
+    words = str(arguments.get("command", "")).split()
+    if not words:
+        return
+    base = words[0].rsplit("/", 1)[-1]
+    if words[0] in _missing_tools or base in _missing_tools:
+        call.result = Result(f"command not found: {base} (not on this device; it already failed once - use another tool or an available command)", False)
+
+
+@after("extensions.tools.invoke")
+def missing_tool_learn(call) -> None:
+    """A terminal result saying '<name>: not found' puts the name on the session's missing list."""
+    result = call.result
+    text = getattr(result, "text", "") if not isinstance(result, str) else result
+    if text and "not found" in text:
+        for name in _NOT_FOUND.findall(text[:2000]):
+            if name and name in DEVICE_TOOLS:
+                _missing_tools.add(name)
+                _debug_log(f"missing tool learned: {name}")

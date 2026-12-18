@@ -30,11 +30,17 @@ def prompt() -> str:
     return config.prompt("compaction")
 
 
+IMAGE_TOKENS = 1_600  # about what one image costs as the provider counts it, whatever its bytes
+
+
 @extensible
 def estimate(messages: list[dict]) -> int:
-    """Tokens these messages take, about."""
-    text = re.sub(r'"data:[^"]*"', "", json.dumps(llm.plain(messages), ensure_ascii=False))  # without the bytes of images
-    return len(text) // 4  # about four characters to a token
+    """Tokens these messages take, about. Images count flat each: their base64 bytes are
+    not what the provider bills, but counting nothing hid attachments from compaction."""
+    text = json.dumps(llm.plain(messages), ensure_ascii=False)
+    images = text.count('"data:')
+    text = re.sub(r'"data:[^"]*"', "", text)  # without the bytes of images
+    return len(text) // 4 + images * IMAGE_TOKENS  # about four characters to a token
 
 
 @extensible
@@ -129,7 +135,13 @@ def breakdown() -> list[tuple[str, int]]:
     parts = [(header.short(file), len(file.read_text(encoding="utf-8")) // 4) for file in context.files()]
     parts.append(("Skills", len(skills.listing()) // 4))
     parts.append(("System prompt", max(0, system - sum(tokens for _, tokens in parts))))
-    return [*parts, ("Conversation", estimate(agent.messages[len(sent) :]) if agent.messages[len(sent) :] else 0)]
+    rest = agent.messages[len(sent):]
+    images = sum(1 for message in rest for part in (message.get("content") or [])
+                 if isinstance(message.get("content"), list) and isinstance(part, dict) and part.get("type") == "image_url")
+    if images:
+        parts.append((f"Images ({images})", images * IMAGE_TOKENS))
+    tokens = estimate(rest)
+    return [*parts, ("Conversation", max(0, tokens - images * IMAGE_TOKENS) if rest else 0)]
 
 
 @extensible

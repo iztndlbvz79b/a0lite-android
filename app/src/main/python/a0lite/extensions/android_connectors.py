@@ -19,6 +19,7 @@ from core.extensions import after, before
 from extensions.android import _debug_log, get_mode, schedule_on_loop
 
 PERMISSION_TIMEOUT = 120.0  # seconds the app may take to answer an Allow prompt
+_DESC_CAP = 400  # characters of a connector tool's description that reach the request
 
 _store = None
 _allowed_chat: set[str] = set()  # qualified names the user allowed for the rest of this chat
@@ -95,9 +96,12 @@ def connector_schemas(call) -> None:
         return
     schemas = call.result if isinstance(call.result, list) else []
     for tool in exposed:
+        description = tool["description"] or tool["qualifiedName"]
+        if len(description) > _DESC_CAP:  # a server's essay of a description is billed every request
+            description = description[:_DESC_CAP] + "…"
         schemas.append({"type": "function", "function": {
             "name": tool["qualifiedName"],
-            "description": tool["description"] or tool["qualifiedName"],
+            "description": description,
             "parameters": tool["schema"] or {"type": "object", "properties": {}},
         }})
     call.result = schemas

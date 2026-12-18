@@ -18,6 +18,16 @@ def files(cwd: Path | None = None) -> list[Path]:
 
 _cache: dict[str, tuple[int, int, str]] = {}  # path -> (mtime_ns, size, rendered tag)
 
+CAP = 32_000  # characters of one instructions file that reach the prompt: the start, with a note
+
+
+def _capped(name: str, text: str) -> str:
+    """A huge instructions file is mostly stale notes: the start carries the rules, and the
+    model can read the rest with its file tools when it truly needs it."""
+    if len(text) <= CAP:
+        return text
+    return text[:CAP] + f"\n[truncated: {name} is {len(text):,} characters; showing the first {CAP:,} — read the file with the file tools if you need more]"
+
 
 @extensible
 def text() -> str:
@@ -35,7 +45,7 @@ def text() -> str:
             continue
         found = _cache.get(str(file))
         if found is None or found[:2] != key:
-            rendered = '<file path="' + str(file) + '">' + chr(10) + file.read_text(encoding="utf-8").strip() + chr(10) + "</file>"
+            rendered = '<file path="' + str(file) + '">' + chr(10) + _capped(file.name, file.read_text(encoding="utf-8").strip()) + chr(10) + "</file>"
             found = (key[0], key[1], rendered)
             _cache[str(file)] = found
         tags.append(found[2])

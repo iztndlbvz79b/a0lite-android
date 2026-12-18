@@ -627,9 +627,12 @@ _note_shown = False  # the no-pty note goes out once, before the first terminal 
 
 # --- What the model is told about this device, ahead of the conversation ------------------------
 
-_TOOL_KEEP = 8  # tool results of the current request kept in full: the newest ones
+_TOOL_KEEP = 8  # tool results of the current request kept near-full: the newest ones
+_TOOL_FULL_CAP = 8_000  # even a newest tool result longer than this gets its head and its tail
 _TOOL_CAP = 2_000  # characters of an older tool result that stay: its head and its tail
 _TOOL_DROP = 25  # tool results older than this become one line: what they said is long gone
+_IMG_KEEP = 1  # user messages that carry images and stay in full on the wire: the newest one
+_IMG_NOTE = "[image from earlier in this chat was here]"
 
 
 @after("extensions.agent.sections")
@@ -659,22 +662,47 @@ def android_env(call) -> None:
 
 
 def _shorten_output(content: str, age: int) -> str:
-    """An old tool result as the model still needs it: the newest in full, older ones cut
-    to their head and tail, the long-gone ones to one line."""
-    if age < _TOOL_KEEP or len(content) <= _TOOL_CAP:
-        return content
-    if age >= _TOOL_DROP:
+    """An old tool result as the model still needs it: the newest near-full (long ones cut
+    to head and tail), older ones cut, the long-gone ones one line."""
+    if age >= _TOOL_DROP and len(content) > _TOOL_CAP:
         return "…[old tool output dropped to save context]"
-    head, tail = _TOOL_CAP * 3 // 4, _TOOL_CAP // 4
+    cap = _TOOL_FULL_CAP if age < _TOOL_KEEP else _TOOL_CAP
+    if len(content) <= cap:
+        return content
+    head, tail = cap * 3 // 4, cap // 4
     return (content[:head] + "\n…[old tool output cut to save context; it is kept in full in the chat history]…" + content[-tail:])
+
+
+def _has_image(message: dict) -> bool:
+    content = message.get("content")
+    return isinstance(content, list) and any(
+        isinstance(part, dict) and part.get("type") == "image_url" for part in content)
+
+
+def _shorten_images(messages: list) -> bool:
+    """All but the newest image-bearing user message lose their image parts on the wire:
+    the pixels stay in the chat history, but an attachment must not be re-billed every turn."""
+    newest = next((index for index in range(len(messages) - 1, -1, -1)
+                   if messages[index].get("role") == "user" and _has_image(messages[index])), None)
+    changed = False
+    for index, message in enumerate(messages):
+        if index == newest or message.get("role") != "user" or not _has_image(message):
+            continue
+        rebuilt = [{"type": "text", "text": _IMG_NOTE}
+                   if isinstance(part, dict) and part.get("type") == "image_url" else part
+                   for part in message["content"]]
+        messages[index] = {**message, "content": rebuilt}
+        changed = True
+    return changed
 
 
 @wrap("extensions.llm.complete", order=-100)
 async def android_complete(call, proceed):
-    """Send the request with old tool results made small.
+    """Send the request with old tool results and old images made small.
 
     The chat history keeps everything; only what goes over the wire is shortened, so
-    a turn that repeats old output no longer pays for it every round.
+    a turn that repeats old output or carries an old attachment no longer pays for
+    it every round.
     """
     args, kwargs = call.args, call.kwargs
     messages = list(args[0]) if args else list(kwargs.get("messages", []))
@@ -691,6 +719,8 @@ async def android_complete(call, proceed):
             messages[index] = {**message, "content": shorter}
             changed = True
     if _apply_images(messages):  # the images the app staged for this turn's message
+        changed = True
+    if _shorten_images(messages):  # only the newest image rides the wire; history keeps them all
         changed = True
     if changed:
         call.args = (messages, *args[1:])

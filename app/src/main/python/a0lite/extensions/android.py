@@ -749,12 +749,16 @@ def plan_guard(call) -> None:
 
     tool, arguments = call.args
     name = getattr(tool, "name", str(tool))
-    if name == "terminal":
+    if name in ("terminal", "bash"):
         command = str(arguments.get("command", ""))
         found = _PLAN_DENY.search(command)
         if found:
             shown = command if len(command) <= 80 else command[:80] + "…"
             call.result = Result(f"[Plan mode: blocked {shown} — the app is in Plan mode; switch to Build to run it.]", False)
+    elif name in ("file_search", "list_dir", "web_search", "web_fetch", "tool_search"):
+        pass  # read-only by construction: allowed in Plan mode
+    elif name in ("text_editor", "memory"):  # only their `view` command is read-only: the tool itself blocks the rest
+        pass
     else:  # the app's other tools write nothing, but Plan mode reads only
         call.result = Result(f"[Plan mode: blocked {name} — read-only mode.]", False)
 

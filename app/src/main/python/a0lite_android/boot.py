@@ -419,13 +419,114 @@ def connectors_refresh(cid) -> str:
 
 
 def connectors_answer(request_id, decision) -> str:
-    """The app's answer to a permission card: once / chat / deny."""
+    """The app's answer to a permission card: once / chat / deny. Tool cards (ids tperm…)
+    route to the standard tools' own pending map; connector cards to the connectors'."""
     try:
+        if str(request_id).startswith("tperm"):
+            from extensions import android_tools as at
+
+            return str(at.answer_permission(str(request_id), str(decision)))
         from extensions import android_connectors as ac
 
         return str(ac.answer_permission(str(request_id), str(decision)))
     except Exception as e:
         return '{"ok": false, "error": "%s"}' % str(e).replace('"', "'")
+
+
+# --- Settings > Tools and the Memory screen (stage K) -------------------------------------------------
+
+
+def tools_overview() -> str:
+    """One row per standard tool: on/off, status, policy, token estimate; plus the totals."""
+    try:
+        from extensions import android_tools as at
+
+        return str(at.tools_overview())
+    except Exception as e:
+        return '{"tools": [], "error": "%s"}' % str(e).replace('"', "'")
+
+
+def tools_set_enabled(name, on) -> str:
+    """Settings > Tools: a tool's switch."""
+    try:
+        from extensions import android_tools as at
+
+        at.set_enabled(str(name), str(on).lower() in ("1", "true", "on"))
+        return '{"ok": true}'
+    except Exception as e:
+        return '{"ok": false, "error": "%s"}' % str(e).replace('"', "'")
+
+
+def tools_search_config(backend, url) -> str:
+    """Settings > Tools: the web_search backend (brave / searxng / none) and its URL."""
+    try:
+        from extensions import android_tools as at
+        from core import config as core_config
+
+        said = core_config.load().get("tools", {})
+        said["web_search"] = {"backend": str(backend or ""), "url": str(url or "")}
+        core_config.save({"tools": said})
+        return '{"ok": true, "key_set": %s}' % ("true" if at.search_key() else "false")
+    except Exception as e:
+        return '{"ok": false, "error": "%s"}' % str(e).replace('"', "'")
+
+
+def tools_search_key(new) -> str:
+    """The web-search API key: Keystore only (empty `new` just reports whether one is set)."""
+    try:
+        from extensions import android_tools as at
+
+        if str(new or "").strip():
+            at.search_key(str(new).strip())
+        return '{"key_set": %s}' % ("true" if at.search_key() else "false")
+    except Exception as e:
+        return '{"ok": false, "error": "%s"}' % str(e).replace('"', "'")
+
+
+def memory_files() -> str:
+    """The Memory screen: files, sizes, the privacy note."""
+    try:
+        from extensions import android_tools as at
+
+        return str(at.memory_files())
+    except Exception as e:
+        return '{"files": [], "error": "%s"}' % str(e).replace('"', "'")
+
+
+def memory_read(rel) -> str:
+    try:
+        from extensions import android_tools as at
+
+        return str(at.memory_read(str(rel)))
+    except Exception as e:
+        return "Error: %s" % str(e).replace('"', "'")
+
+
+def memory_write(rel, text) -> str:
+    try:
+        from extensions import android_tools as at
+
+        return str(at.memory_write(str(rel), str(text)))
+    except Exception as e:
+        return "Error: %s" % str(e).replace('"', "'")
+
+
+def memory_delete(rel) -> str:
+    try:
+        from extensions import android_tools as at
+
+        return str(at.memory_delete(str(rel)))
+    except Exception as e:
+        return "Error: %s" % str(e).replace('"', "'")
+
+
+def memory_clear() -> str:
+    try:
+        from extensions import android_tools as at
+
+        return str(at.memory_clear())
+    except Exception as e:
+        return "Error: %s" % str(e).replace('"', "'")
 
 
 # --- The self-check: every function MainActivity may call on this module exists ---------------------
@@ -438,7 +539,10 @@ JAVA_SURFACE = ("submit", "start", "reattach", "chat_busy", "new_chat", "set_thi
                 "history_clear", "history_autosave", "history_interrupted", "history_options",
                 "set_tool_timeout", "connectors_list", "connectors_add", "connectors_update",
                 "connectors_delete", "connectors_set_enabled", "connectors_tool_enabled",
-                "connectors_test", "connectors_refresh", "connectors_answer")
+                "connectors_test", "connectors_refresh", "connectors_answer",
+                "tools_overview", "tools_set_enabled", "tools_search_config",
+                "tools_search_key", "memory_files", "memory_read", "memory_write",
+                "memory_delete", "memory_clear")
 
 
 def _self_check() -> None:

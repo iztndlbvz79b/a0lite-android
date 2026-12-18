@@ -119,7 +119,8 @@ public class MainActivity extends Activity {
     private LinearLayout settingsList;
     private TextView aboutText;
     private LinearLayout connectorList;
-    private View[] overlayPages = new View[5]; // skills, instructions, connectors, settings, about
+    private LinearLayout toolsList;
+    private View[] overlayPages = new View[6]; // skills, instructions, connectors, settings, about, tools
     private static volatile boolean turnBusy; // static: survives rotation; Python re-asserts it anyway
     private TextView chipThinking;
     private TextView chipMode;
@@ -239,6 +240,8 @@ public class MainActivity extends Activity {
         overlayPages[2] = findViewById(R.id.page_connectors);
         overlayPages[3] = findViewById(R.id.page_settings);
         overlayPages[4] = findViewById(R.id.page_about);
+        toolsList = findViewById(R.id.tools_list);
+        overlayPages[5] = findViewById(R.id.page_tools);
         findViewById(R.id.menu_button).setOnClickListener(v -> openDrawer(true));
         drawerScrim.setOnClickListener(v -> openDrawer(false));
         findViewById(R.id.drawer_new_chat).setOnClickListener(v -> {
@@ -252,7 +255,7 @@ public class MainActivity extends Activity {
         findViewById(R.id.connector_add).setOnClickListener(v -> connectorForm(null, "", null));
         findViewById(R.id.nav_about).setOnClickListener(v -> showPage(4));
         int[] backs = {R.id.back_skills, R.id.back_instructions, R.id.back_connectors,
-                R.id.back_settings, R.id.back_about};
+                R.id.back_settings, R.id.back_about, R.id.back_tools};
         for (int id : backs) {
             final int which = id == R.id.back_skills ? 0 : id == R.id.back_instructions ? 1
                     : id == R.id.back_connectors ? 2 : id == R.id.back_settings ? 3 : 4;
@@ -416,7 +419,7 @@ public class MainActivity extends Activity {
         }
         // every back arrow, from the shared style ids
         for (int id : new int[]{R.id.back_skills, R.id.back_instructions, R.id.back_connectors,
-                R.id.back_settings, R.id.back_about}) {
+                R.id.back_settings, R.id.back_about, R.id.back_tools}) {
             ImageView arrow = findViewById(id);
             if (arrow != null) {
                 arrow.setColorFilter(TEXT_COLOR());
@@ -476,6 +479,8 @@ public class MainActivity extends Activity {
                 v -> thinkingDialog());
         settingsAdd("Connector tool timeout", prefs.getInt(PREF_TOOL_TIMEOUT, 60) + " seconds",
                 v -> editToolTimeout());
+        settingsAdd("Tools", "Standard agent tools and web search", v -> showPage(5));
+        settingsAdd("Memory", "Notes the model keeps across chats", v -> memoryDialog());
         TextView privacy = new TextView(this);
         privacy.setText("Chats stay on the phone except as normal model context when a chat "
                 + "is continued. History is excluded from Android backup.");
@@ -973,6 +978,8 @@ public class MainActivity extends Activity {
             buildSettings();
         } else if (which == 4) {
             buildAbout();
+        } else if (which == 5) {
+            refreshTools();
         }
     }
 
@@ -1276,6 +1283,288 @@ public class MainActivity extends Activity {
                     }
                 } catch (Exception ignored) {
                 }
+            });
+        });
+    }
+
+    // --- Tools (stage K) ----------------------------------------------------------------------------
+
+    /** The Tools page: one row per standard tool, its switch, status, policy and token cost. */
+    private void refreshTools() {
+        if (toolsList == null) {
+            return;
+        }
+        runBg(() -> {
+            String json = "{\"tools\": []}";
+            try {
+                json = boot.callAttr("tools_overview").toString();
+            } catch (Exception ignored) {
+            }
+            final String payload = json;
+            runUi(() -> renderTools(payload));
+        });
+    }
+
+    private void renderTools(String json) {
+        toolsList.removeAllViews();
+        JSONArray list = new JSONArray();
+        long total = 0;
+        boolean keySet = false;
+        String deferred = "";
+        try {
+            JSONObject data = new JSONObject(json);
+            list = data.optJSONArray("tools") == null ? new JSONArray() : data.optJSONArray("tools");
+            total = data.optLong("total_tokens", 0);
+            keySet = data.optBoolean("search_key_set", false);
+            JSONArray gone = data.optJSONArray("deferred");
+            deferred = gone == null ? "" : gone.toString();
+        } catch (Exception ignored) {
+        }
+        TextView cost = new TextView(this);
+        cost.setText(String.format(java.util.Locale.US,
+                "Tool schemas cost about %.1fK tokens per message.", total / 1000.0)
+                + (deferred.isEmpty() || "[]".equals(deferred)
+                        ? "" : " Some tools load on demand via tool_search to save tokens."));
+        cost.setTextColor(MUTED_COLOR());
+        cost.setTextSize(12);
+        cost.setPadding(0, dip(4), 0, dip(8));
+        toolsList.addView(cost);
+        for (int i = 0; i < list.length(); i++) {
+            try {
+                toolsList.addView(toolRow(list.getJSONObject(i)));
+            } catch (Exception ignored) {
+            }
+        }
+        TextView note = new TextView(this);
+        note.setText("code_execution is not a sandbox: model-written code runs with the app's own "
+                + "permissions and is confirmed with the full code on every run. computer use and "
+                + "image generation are not available on Android. Every tool passes through secret "
+                + "redaction; in Plan mode only read-only tools run.");
+        note.setTextColor(MUTED_COLOR());
+        note.setTextSize(12);
+        note.setPadding(0, dip(12), 0, dip(4));
+        toolsList.addView(note);
+    }
+
+    private LinearLayout toolRow(JSONObject t) {
+        String name = t.optString("name");
+        boolean on = t.optBoolean("on", false);
+        String status = t.optString("status", "ready");
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.VERTICAL);
+        row.setPadding(0, dip(6), 0, dip(6));
+        row.setMinimumHeight(dip(48));
+        row.setBackground(touchHighlight());
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        TextView title = new TextView(this);
+        title.setText(name);
+        title.setTextColor("not available".equals(status) ? MUTED_COLOR() : TEXT_COLOR());
+        title.setTextSize(15);
+        title.setSingleLine(true);
+        title.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        title.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        head.addView(title);
+        if (!"not available".equals(status)) {
+            android.widget.Switch onSwitch = new android.widget.Switch(this);
+            onSwitch.setChecked(on);
+            onSwitch.setContentDescription("Enable " + name);
+            onSwitch.setOnCheckedChangeListener((v, checked) -> runBg(() -> {
+                try {
+                    boot.callAttr("tools_set_enabled", name, checked);
+                } catch (Exception ignored) {
+                }
+                runUi(this::refreshTools);
+            }));
+            head.addView(onSwitch);
+        }
+        row.addView(head);
+        String sub = t.optString("description") + " · " + status
+                + " · " + t.optString("policy");
+        int tokens = t.optInt("tokens", 0);
+        if (tokens > 0) {
+            sub = sub + String.format(java.util.Locale.US, " · about %d tokens", tokens);
+        }
+        TextView line = new TextView(this);
+        line.setText(sub);
+        line.setTextColor(MUTED_COLOR());
+        line.setTextSize(12);
+        line.setSingleLine(false);
+        row.addView(line);
+        if ("web_search".equals(name)) {
+            row.setOnClickListener(v -> searchSetup());
+        }
+        return row;
+    }
+
+    /** Web search setup: backend, its URL, and the API key (Keystore only, never shown). */
+    private void searchSetup() {
+        runBg(() -> {
+            String said = "{}";
+            try { // the current backend choice comes from the Python config
+                said = boot.callAttr("tools_overview").toString();
+            } catch (Exception ignored) {
+            }
+            final String payload = said;
+            runUi(() -> {
+                LinearLayout box = new LinearLayout(this);
+                box.setOrientation(LinearLayout.VERTICAL);
+                int pad = dip(16);
+                box.setPadding(pad, pad, pad, 0);
+                TextView label = new TextView(this);
+                label.setText("Backend: none, Brave Search (needs a key), or a self-hosted SearXNG URL. "
+                        + "The key is stored in the phone's Keystore and is never sent to the model.");
+                label.setTextColor(MUTED_COLOR());
+                label.setTextSize(12);
+                box.addView(label);
+                android.widget.EditText url = new android.widget.EditText(this);
+                url.setHint("SearXNG URL (https, JSON format)");
+                url.setSingleLine(true);
+                box.addView(url);
+                android.widget.EditText key = new android.widget.EditText(this);
+                key.setHint("Brave API key (leave empty to keep)");
+                key.setSingleLine(true);
+                key.setInputType(android.text.InputType.TYPE_CLASS_TEXT
+                        | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+                box.addView(key);
+                android.widget.RadioGroup backend = new android.widget.RadioGroup(this);
+                int noneId = android.view.View.generateViewId();
+                int braveId = android.view.View.generateViewId();
+                int searxId = android.view.View.generateViewId();
+                android.widget.RadioButton none = new android.widget.RadioButton(this);
+                none.setText("None");
+                none.setId(noneId);
+                android.widget.RadioButton brave = new android.widget.RadioButton(this);
+                brave.setText("Brave Search API");
+                brave.setId(braveId);
+                android.widget.RadioButton searx = new android.widget.RadioButton(this);
+                searx.setText("SearXNG");
+                searx.setId(searxId);
+                backend.addView(none);
+                backend.addView(brave);
+                backend.addView(searx);
+                box.addView(backend);
+                String current = "";
+                try { // what is configured now, to preselect the radio and show the URL
+                    JSONObject cfg = new JSONObject(payload);
+                    current = cfg.optString("search_backend", "");
+                    url.setText(cfg.optString("search_url", ""));
+                } catch (Exception ignored) {
+                }
+                if ("brave".equals(current)) {
+                    brave.setChecked(true);
+                } else if ("searxng".equals(current)) {
+                    searx.setChecked(true);
+                } else {
+                    none.setChecked(true);
+                }
+                new android.app.AlertDialog.Builder(this)
+                        .setTitle("Web search")
+                        .setView(box)
+                        .setPositiveButton("Save", (d, w) -> {
+                            final String chosen = brave.isChecked() ? "brave" : searx.isChecked() ? "searxng" : "";
+                            final String theUrl = url.getText().toString().trim();
+                            final String theKey = key.getText().toString().trim();
+                            runBg(() -> {
+                                try {
+                                    boot.callAttr("tools_search_config", chosen, theUrl);
+                                    if (!theKey.isEmpty()) {
+                                        boot.callAttr("tools_search_key", theKey);
+                                    }
+                                } catch (Exception ignored) {
+                                }
+                                runUi(this::refreshTools);
+                            });
+                        })
+                        .setNegativeButton("Cancel", null)
+                        .show();
+            });
+        });
+    }
+
+    /** The Memory screen (item 2.4): the files, their editor, delete, clear. */
+    private void memoryDialog() {
+        runBg(() -> {
+            String json = "{\"files\": []}";
+            try {
+                json = boot.callAttr("memory_files").toString();
+            } catch (Exception ignored) {
+            }
+            final String payload = json;
+            runUi(() -> {
+                java.util.List<String> names = new java.util.ArrayList<>();
+                try {
+                    JSONArray files = new JSONObject(payload).optJSONArray("files");
+                    for (int i = 0; files != null && i < files.length(); i++) {
+                        JSONObject f = files.getJSONObject(i);
+                        names.add(f.optString("path") + "  (" + f.optLong("size", 0) + " B)");
+                    }
+                } catch (Exception ignored) {
+                }
+                if (names.isEmpty()) {
+                    names.add("(no memory files)");
+                }
+                new android.app.AlertDialog.Builder(this)
+                        .setTitle("Memory")
+                        .setItems(names.toArray(new String[0]), (d, w) -> {
+                            String picked = names.get(w);
+                            if (picked.startsWith("(")) {
+                                return;
+                            }
+                            memoryEditor(picked.substring(0, picked.lastIndexOf("  ")));
+                        })
+                        .setNeutralButton("Clear memory", (d, w) -> new android.app.AlertDialog.Builder(this)
+                                .setMessage("Delete all memory files?")
+                                .setPositiveButton("Delete", (d2, w2) -> runBg(() -> {
+                                    try {
+                                        boot.callAttr("memory_clear");
+                                    } catch (Exception ignored) {
+                                    }
+                                }))
+                                .setNegativeButton("Cancel", null)
+                                .show())
+                        .setNegativeButton("Close", null)
+                        .show();
+            });
+        });
+    }
+
+    /** One memory file: view and edit its text, save, or delete it. */
+    private void memoryEditor(String rel) {
+        runBg(() -> {
+            String text = "";
+            try {
+                text = boot.callAttr("memory_read", rel).toString();
+            } catch (Exception ignored) {
+            }
+            final String body = text;
+            runUi(() -> {
+                android.widget.EditText edit = new android.widget.EditText(this);
+                edit.setText(body);
+                edit.setMinLines(6);
+                edit.setGravity(android.view.Gravity.TOP);
+                new android.app.AlertDialog.Builder(this)
+                        .setTitle(rel)
+                        .setView(edit)
+                        .setPositiveButton("Save", (d, w) -> runBg(() -> {
+                            try {
+                                boot.callAttr("memory_write", rel, edit.getText().toString());
+                            } catch (Exception ignored) {
+                            }
+                        }))
+                        .setNeutralButton("Delete", (d, w) -> new android.app.AlertDialog.Builder(this)
+                                .setMessage("Delete " + rel + "?")
+                                .setPositiveButton("Delete", (d2, w2) -> runBg(() -> {
+                                    try {
+                                        boot.callAttr("memory_delete", rel);
+                                    } catch (Exception ignored) {
+                                    }
+                                }))
+                                .setNegativeButton("Cancel", null)
+                                .show())
+                        .setNegativeButton("Cancel", null)
+                        .show();
             });
         });
     }

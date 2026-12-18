@@ -85,3 +85,41 @@ section I. Never commit directly to main.
     circle centered above the pill (item 38). Empty screen (item 39): centered icon,
     welcome line, dim provider/model line (new boot.model_line forwarder).
 
+
+## Stage K: standard agent tools (in progress)
+
+Done:
+- docs/tools.md: vendor doc versions (Anthropic bash_20250124, text_editor_20250728,
+  memory_20250818, tool search; OpenAI apply_patch/shell; OpenRouter web plugin research ->
+  recommendation: user-supplied Brave REST or SearXNG backend; code_execution cannot use a
+  separate process on Android -> worker thread, documented as not a sandbox).
+- extensions/android_tools.py (new): path-scope guard (workspace+attachments, symlink and ..
+  and ~ escapes refused, private HOME never exposed); bash wrapping the terminal extension's
+  Shell with exit-code sentinel, 60/300 s timeout kill, 30 KB head+tail cap, Stop via ^C;
+  text_editor (view/str_replace/create/insert, exact-once match, 200 KB cap); apply_patch
+  (Add/Update/Delete, @@ hunks, all-or-nothing rollback); memory (OFF default, /memories in
+  app-private storage, caps 100 KB/2 MB, redact-before-write, traversal guard); file_search
+  (regex + ranked keyword with cached index) and list_dir (hidden/build/cache skipped);
+  web_fetch (HTTPS-only, SSRF guard incl. redirects+DNS, 20 s, 300 KB, HTML-to-text, no
+  cookies, untrusted wrapper); web_search (Brave REST or SearXNG backend, key in
+  Secrets/Keystore via android_tools.search_key, unconfigured message); code_execution
+  (OFF default, worker thread, confirmation with full code every run, 60 s, Plan-blocked);
+  tool_search + schema gate (defer tools above ~3K estimated tokens, core tools stay);
+  concurrency wrap on tools.run (reads capped at 4, writes serialized); tools prompt section;
+  tools_overview/memory_files/... helpers.
+- extensions/android.py: plan_guard now allows read-only tools (file_search, list_dir,
+  web_search, web_fetch, tool_search, text_editor/memory view) and treats bash like terminal
+  (denylist) in Plan mode.
+- a0lite_android/boot.py: forwarders tools_overview, tools_set_enabled, tools_search_config,
+  tools_search_key, memory_files/read/write/delete/clear; connectors_answer routes tperm ids
+  to the tools' permission map; JAVA_SURFACE self-check extended.
+- MainActivity: page_tools overlay page (back_tools, tools_list), Settings rows "Tools" and
+  "Memory"; refreshTools/renderTools/toolRow (switch per tool, status, policy, token cost,
+  not-available rows), searchSetup dialog (backend radio, URL, Keystore key), memoryDialog +
+  memoryEditor (view/edit/delete per file, Clear memory with confirm).
+- Build exit=0; existing suites (android_surfaces, history) still pass.
+
+In progress: tools/test_android_tools.py host suite (sub-agent running).
+
+Next: test suite results, fix what fails, version bump 0.17.0/19, diff review, report,
+wait for OK before merge.

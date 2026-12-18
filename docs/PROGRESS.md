@@ -207,3 +207,12 @@ v0.17.3 (versionCode 22) — OK buttons on the pickers:
   and "Use typed value" (models only) sits as the neutral button. Saving a provider or model
   appends a confirmation line in the chat ("Provider saved: X", "Model set: Y").
 - Verified: build exit=0.
+
+## v0.17.8 (27) - the picker list was never attached
+- Root cause of "empty provider dialog" since v0.17.3: filterListDialog created and
+  configured the ListView but never called box.addView(list); the dialog showed only
+  the filter box. Found by direct grep after device reports refuted the earlier
+  analysis; confirmed by an independent reviewer (addview-reviewer).
+- Fix: one line, box.addView(list) after setAdapter (MainActivity.java:1346).
+- Earlier fixes remain valid but secondary: OK/no-selection feedback, filter resync,
+  boot-race gate, key clobber, error surfacing.

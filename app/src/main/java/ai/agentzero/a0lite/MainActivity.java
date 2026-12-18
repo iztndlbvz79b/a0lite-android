@@ -1343,6 +1343,7 @@ public class MainActivity extends Activity {
             }
         };
         list.setAdapter(adapter);
+        box.addView(list);  // the list was never attached to the dialog: it showed only the filter box
         int currentAt = -1;
         for (int i = 0; i < rows.size(); i++) {
             if (rows.get(i)[0].equals(currentTag)) {

@@ -1294,7 +1294,9 @@ public class MainActivity extends Activity {
             String said = "{}";
             try {
                 said = boot.callAttr("model_set", modelId).toString();
-            } catch (Exception ignored) {
+            } catch (Exception e) {
+                said = "{\"ok\": false, \"error\": \"" + (e.getClass().getSimpleName() + ": " + e.getMessage())
+                        .replace("\\", "\\\\").replace("\"", "'") + "\"}";
             }
             final boolean ok = said.contains("\"ok\": true");
             final String message = ok ? "Model set: " + modelId : "Could not set the model: " + said;
@@ -1342,12 +1344,19 @@ public class MainActivity extends Activity {
                 currentAt = i;
             }
         }
-        final int[] picked = {currentAt};
+        // the SELECTION follows the row's tag, not its index: filtering reshuffles the list,
+        // and an index picked before a filter change would silently apply another row
+        final String[] pickedTag = {currentAt >= 0 ? rows.get(currentAt)[2] : null};
         if (currentAt >= 0) {
             list.setItemChecked(currentAt, true);
         }
         // a row is SELECTED first; OK confirms it - nothing is applied by merely tapping
-        list.setOnItemClickListener((p, v, pos, id) -> picked[0] = pos);
+        list.setOnItemClickListener((p, v, pos, id) -> {
+            pickedTag[0] = pos < shown.size() ? shown.get(pos)[2] : null;
+            if (pickedTag[0] != null && pickedTag[0].isEmpty()) {
+                pickedTag[0] = null;  // placeholder rows carry no tag
+            }
+        });
         search.addTextChangedListener(new android.text.TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) { }
             @Override public void onTextChanged(CharSequence s, int a, int b, int c) { }
@@ -1361,6 +1370,21 @@ public class MainActivity extends Activity {
                         shown.add(r);
                         labels.add(r[0] + (r[0].equals(currentTag) ? "  •" : "") + (r[1].isEmpty() ? "" : "\n" + r[1]));
                     }
+                }
+                // keep the selection on the same row through the filter, or drop it when filtered away
+                int again = -1;
+                if (pickedTag[0] != null) {
+                    for (int i = 0; i < shown.size(); i++) {
+                        if (pickedTag[0].equals(shown.get(i)[2])) {
+                            again = i;
+                            break;
+                        }
+                    }
+                }
+                if (again >= 0) {
+                    list.setItemChecked(again, true);
+                } else {
+                    pickedTag[0] = null;
                 }
                 adapter.notifyDataSetChanged();
             }
@@ -1378,8 +1402,10 @@ public class MainActivity extends Activity {
             });
         }
         builder.setPositiveButton("OK", (d, w) -> {
-            if (picked[0] >= 0 && picked[0] < shown.size()) {
-                onPick.accept(shown.get(picked[0])[2]);
+            if (pickedTag[0] != null && !pickedTag[0].isEmpty()) {
+                onPick.accept(pickedTag[0]);
+            } else {
+                android.widget.Toast.makeText(this, "Tap a row first, then OK", android.widget.Toast.LENGTH_SHORT).show();
             }
         });
         builder.show();
@@ -1389,16 +1415,22 @@ public class MainActivity extends Activity {
     private void providerSettings() {
         runBg(() -> {
             String json = "{\"providers\": []}";
+            String failed = "";
             try {
                 json = boot.callAttr("providers_list").toString();
-            } catch (Exception ignored) {
+            } catch (Exception e) {
+                failed = e.getClass().getSimpleName() + ": " + e.getMessage();
             }
             final String payload = json;
+            final String callError = failed;
             runUi(() -> {
                 java.util.List<String[]> rows = new java.util.ArrayList<>();
                 String current = "";
+                String pythonError = "";
                 try {
-                    org.json.JSONArray list = new JSONObject(payload).optJSONArray("providers");
+                    JSONObject data = new JSONObject(payload);
+                    pythonError = data.optString("error", "");
+                    org.json.JSONArray list = data.optJSONArray("providers");
                     for (int i = 0; list != null && i < list.length(); i++) {
                         JSONObject p = list.getJSONObject(i);
                         if (p.optBoolean("current")) {
@@ -1409,7 +1441,10 @@ public class MainActivity extends Activity {
                 } catch (Exception ignored) {
                 }
                 if (rows.isEmpty()) {
-                    append("No providers are known. Is the app's Python session running?", K_ERROR, null, null, null);
+                    String why = !callError.isEmpty() ? callError : (!pythonError.isEmpty() ? pythonError : "");
+                    append(why.isEmpty()
+                            ? "No providers are known. Is the app's Python session running?"
+                            : "Could not list providers: " + why, K_ERROR, null, null, null);
                     return;
                 }
                 filterListDialog("Provider", rows, current, this::providerFields, null);
@@ -1421,11 +1456,14 @@ public class MainActivity extends Activity {
     private void providerFields(String name) {
         runBg(() -> {
             String json = "{\"fields\": []}";
+            String failed = "";
             try {
                 json = boot.callAttr("provider_fields", name).toString();
-            } catch (Exception ignored) {
+            } catch (Exception e) {
+                failed = e.getClass().getSimpleName() + ": " + e.getMessage();
             }
             final String payload = json;
+            final String callError = failed;
             runUi(() -> {
                 LinearLayout box = new LinearLayout(this);
                 box.setOrientation(LinearLayout.VERTICAL);
@@ -1433,8 +1471,11 @@ public class MainActivity extends Activity {
                 box.setPadding(pad, pad, pad, 0);
                 java.util.List<android.widget.EditText> edits = new java.util.ArrayList<>();
                 java.util.List<String> names = new java.util.ArrayList<>();
+                String pythonError = "";
                 try {
-                    org.json.JSONArray fields = new JSONObject(payload).optJSONArray("fields");
+                    JSONObject data = new JSONObject(payload);
+                    pythonError = data.optString("error", "");
+                    org.json.JSONArray fields = data.optJSONArray("fields");
                     for (int i = 0; fields != null && i < fields.length(); i++) {
                         JSONObject f = fields.getJSONObject(i);
                         TextView label = new TextView(this);
@@ -1457,6 +1498,11 @@ public class MainActivity extends Activity {
                         names.add(f.optString("field"));
                     }
                 } catch (Exception ignored) {
+                }
+                if (edits.isEmpty() && (!callError.isEmpty() || !pythonError.isEmpty())) {
+                    String why = !callError.isEmpty() ? callError : pythonError;
+                    append("Could not load the settings of " + name + ": " + why, K_ERROR, null, null, null);
+                    return;  // an empty fields dialog would only pretend to save
                 }
                 TextView note = new TextView(this);
                 note.setText("The API key is stored on the phone (config or environment) and is never shown again.");
@@ -1507,26 +1553,31 @@ public class MainActivity extends Activity {
         android.app.AlertDialog loading = new android.app.AlertDialog.Builder(this)
                 .setTitle(name)
                 .setMessage("Loading models...")
-                .setCancelable(false)
+                .setCancelable(true)
                 .show();
         runBg(() -> {
             String json = "{\"models\": []}";
+            String failed = "";
             try {
                 json = boot.callAttr("models_list", name).toString();
-            } catch (Exception ignored) {
+            } catch (Exception e) {
+                failed = e.getClass().getSimpleName() + ": " + e.getMessage();
             }
             final String payload = json;
+            final String callError = failed;
             runUi(() -> {
                 try {
                     loading.dismiss();
                 } catch (Exception ignored) {
                 }
                 java.util.List<String[]> rows = new java.util.ArrayList<>();
-                String error = "";
+                String error = callError;
                 String current = "";
                 try {
                     JSONObject data = new JSONObject(payload);
-                    error = data.optString("error", "");
+                    if (error.isEmpty()) {
+                        error = data.optString("error", "");
+                    }
                     org.json.JSONArray models = data.optJSONArray("models");
                     for (int i = 0; models != null && i < models.length(); i++) {
                         rows.add(new String[]{models.getString(i), "", models.getString(i)});
@@ -1541,6 +1592,9 @@ public class MainActivity extends Activity {
                 }
                 filterListDialog("Model from " + name, rows, current, picked -> {
                     if (picked == null || picked.isEmpty()) {
+                        android.widget.Toast.makeText(this,
+                                "Type the model id in the filter box, then tap Use typed value",
+                                android.widget.Toast.LENGTH_LONG).show();
                         return;
                     }
                     applyModel(picked);

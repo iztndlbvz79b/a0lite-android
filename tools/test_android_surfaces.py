@@ -331,8 +331,56 @@ def part10():
         android.set_mode("build")
 
 
+def part11():
+    """Provider/model Settings forwarders: unknown provider, dead-loop fallback, the
+    stale-key clobber the first version had, and no NameError from models_list."""
+    import extensions.android  # noqa: F401  loads the fcntl-free config lock wrap on the host
+    from a0lite_android import boot
+    from core import config as core_config
+    from extensions import llm
+
+    # no live session on the host: the forwarders must fall back to plain config saves
+    said = json.loads(boot.provider_apply("no-such-provider", "{}"))
+    check("11 unknown provider refused", said.get("ok") is False and "unknown provider" in said.get("error", ""), said)
+
+    class FakeProvider:
+        name, title, description, url = "fakep", "Fake", "", "http://x"
+        ask, key = ["url"], "sk-old-plain-key"
+
+    fake = FakeProvider()
+    real_providers = llm.providers
+    llm.providers = lambda: {"fakep": fake}
+    try:
+        said = json.loads(boot.provider_apply("fakep", json.dumps({"url": "http://new", "key": "sk-new-plain-key"})))
+        check("11 apply ok without a session", said.get("ok") is True, said)
+        saved = core_config.load().get("providers", {}).get("fakep", {})
+        check("11 new key saved, not clobbered by the stale one",
+              saved.get("key") == "sk-new-plain-key", saved)
+        check("11 plain field saved and live provider updated",
+              saved.get("url") == "http://new" and fake.url == "http://new", saved)
+        check("11 provider made current", core_config.load().get("provider") == "fakep",
+              core_config.load().get("provider"))
+        fake.key = "$FAKE_KEY"
+        boot.provider_apply("fakep", json.dumps({"key": "sk-env-key"}))
+        import os as _os
+        check("11 env key set from the placeholder",
+              _os.environ.get("FAKE_KEY") == "sk-env-key", _os.environ.get("FAKE_KEY"))
+
+        said = json.loads(boot.model_set("fake/model-1"))
+        check("11 model_set ok", said.get("ok") is True and core_config.load().get("model") == "fake/model-1", said)
+
+        said = json.loads(boot.models_list("fakep"))
+        check("11 models_list without a session reports it instead of crashing",
+              said.get("models") == [] and "schedule_on_loop" not in said.get("error", ""), said)
+    finally:
+        llm.providers = real_providers
+        core_config.save({"provider": "", "model": ""})
+        import os as _os
+        _os.environ.pop("FAKE_KEY", None)
+
+
 PARTS = [(1, part1), (2, part2), (3, part3), (4, part4), (5, part5),
-         (6, part6), (7, part7), (8, part8), (9, part9), (10, part10)]
+         (6, part6), (7, part7), (8, part8), (9, part9), (10, part10), (11, part11)]
 
 
 def main():

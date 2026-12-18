@@ -573,43 +573,78 @@ def provider_apply(name, values) -> str:
     """Save the fields the Settings screen collected and make the provider current.
 
     `values` is JSON {field: value}; secret fields go to the environment (their `$NAME`
-    placeholder stays in the config), plain fields into the provider's config entry."""
-    try:
-        from extensions import llm
-        from core import config as core_config
+    placeholder stays in the config), plain fields into the provider's config entry.
+    Like the core /provider command (extensions/model.py), this runs on the session's
+    loop, ends a running turn first, and records the change in the conversation."""
+    import concurrent.futures
 
-        provider = llm.providers().get(str(name))
-        if provider is None:
-            return '{"ok": false, "error": "unknown provider"}'
-        given = json.loads(str(values or "{}"))
-        for field_name in provider.ask:
-            if field_name not in given:
-                continue
-            value = str(given[field_name]).strip()
-            if not value:
-                continue
-            target = getattr(provider, field_name)
-            if target.startswith("$"):
-                core_config.set_env(target[1:], value)
+    future: concurrent.futures.Future = concurrent.futures.Future()
+
+    def apply_now(live: bool) -> str:
+        try:
+            from core import config as core_config
+
+            if live:
+                from extensions import agent as agent_ext, llm
+            else:  # no session: config only, the imports may not exist yet
+                from extensions import llm
+
+            provider = llm.providers().get(str(name))
+            if provider is None:
+                return '{"ok": false, "error": "unknown provider"}'
+            given = json.loads(str(values or "{}"))
+            new_key = None
+            for field_name in provider.ask:
+                if field_name not in given:
+                    continue
+                value = str(given[field_name]).strip()
+                if not value:
+                    continue
+                target = getattr(provider, field_name)
+                if target.startswith("$"):
+                    core_config.set_env(target[1:], value)
+                else:
+                    core_config.save({"providers": {provider.name: {field_name: value}}})
+                    setattr(provider, field_name, value)  # the live provider keeps up
+            if "key" in given and str(given["key"]).strip():
+                key = str(given["key"]).strip()
+                if provider.key.startswith("$"):
+                    core_config.set_env(provider.key[1:], key)
+                else:
+                    new_key = key  # saved below together with the provider's state
+            core_config.save({"providers": {provider.name: {"key": new_key if new_key else provider.key}}})
+            if new_key:
+                provider.key = new_key
+            if live:
+                agent_ext.agent.idle()  # a turn running now would keep the old provider
+                if str(name) != core_config.load().get("provider"):
+                    core_config.save({"provider": provider.name, "model": ""})  # the model belonged to the other provider
+                agent_ext.agent.note(f"/provider {provider.name}", f"Provider changed to {provider.name}")
             else:
-                core_config.save({"providers": {provider.name: {field_name: value}}})
-        if "key" in given and str(given["key"]).strip():
-            key = str(given["key"]).strip()
-            if provider.key.startswith("$"):
-                core_config.set_env(provider.key[1:], key)
-            else:
-                core_config.save({"providers": {provider.name: {"key": key}}})
-        core_config.save({"providers": {provider.name: {"key": provider.key}}})
-        core_config.save({"provider": provider.name, "model": ""})
-        return '{"ok": true}'
+                core_config.save({"provider": provider.name})
+            return '{"ok": true}'
+        except Exception as e:
+            return '{"ok": false, "error": "%s: %s"}' % (type(e).__name__, str(e).replace('"', "'"))
+
+    def job():
+        future.set_result(apply_now(True))
+
+    try:
+        from extensions.android import schedule_on_loop
+
+        if not schedule_on_loop(job):
+            return apply_now(False)
+        return future.result(15)
     except Exception as e:
-        return '{"ok": false, "error": "%s"}' % str(e).replace('"', "'")
+        return '{"ok": false, "error": "%s: %s"}' % (type(e).__name__, str(e).replace('"', "'"))
 
 
 def models_list(name) -> str:
     """The provider's model ids, fetched on the session's loop (the call blocks this Java
     thread for a few seconds at most)."""
     import concurrent.futures
+
+    from extensions.android import schedule_on_loop  # was missing: every list failed with a NameError
 
     future: concurrent.futures.Future = concurrent.futures.Future()
 
@@ -635,13 +670,37 @@ def models_list(name) -> str:
 
 
 def model_set(model_id) -> str:
-    try:
-        from core import config as core_config
+    """Save the model id, like the core /model command: on the session's loop when there
+    is one, so the change is recorded in the conversation."""
+    import concurrent.futures
 
-        core_config.save({"model": str(model_id).strip()})
-        return '{"ok": true}'
+    clean = str(model_id).strip()
+    future: concurrent.futures.Future = concurrent.futures.Future()
+
+    def set_now(live: bool) -> str:
+        try:
+            from core import config as core_config
+
+            core_config.save({"model": clean})
+            if live:
+                from extensions import agent as agent_ext
+
+                agent_ext.agent.note(f"/model {clean}", f"Model changed to {clean}")
+            return '{"ok": true}'
+        except Exception as e:
+            return '{"ok": false, "error": "%s: %s"}' % (type(e).__name__, str(e).replace('"', "'"))
+
+    def job():
+        future.set_result(set_now(True))
+
+    try:
+        from extensions.android import schedule_on_loop
+
+        if not schedule_on_loop(job):
+            return set_now(False)
+        return future.result(10)
     except Exception as e:
-        return '{"ok": false, "error": "%s"}' % str(e).replace('"', "'")
+        return '{"ok": false, "error": "%s: %s"}' % (type(e).__name__, str(e).replace('"', "'"))
 
 
 # --- The self-check: every function MainActivity may call on this module exists ---------------------

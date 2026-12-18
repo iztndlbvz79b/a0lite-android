@@ -124,12 +124,13 @@ public class MainActivity extends Activity {
     private LinearLayout libraryList;
     private LinearLayout libraryChips;
     private EditText librarySearch;
-    private String libraryJson = "";   // the catalog payload as last fetched, "" = not loaded
+    private volatile String libraryJson = "";   // the catalog payload as last fetched, "" = not loaded
     private String installedJson = ""; // connectors_list as of the library's last fetch
     private String libraryCategory = "All"; // the selected chip
     private String libraryDetailId = "";    // the expanded library card, "" = none
     private final java.util.HashMap<String, JSONObject> libraryById = new java.util.HashMap<>();
     private static volatile String pendingOauthId = ""; // survives rotation, like turnBusy
+    private static final String OAUTH_CALLBACK = "a0lite://oauth/callback";
     private static volatile boolean turnBusy; // static: survives rotation; Python re-asserts it anyway
     private TextView chipThinking;
     private TextView chipMode;
@@ -2111,8 +2112,20 @@ public class MainActivity extends Activity {
             } catch (Exception e) {
                 json = "{\"connectors\": []}";
             }
+            String catalog = libraryJson; // for the pre-registered OAuth metadata
+            if (catalog.isEmpty()) {
+                try {
+                    catalog = boot.callAttr("connectors_library").toString();
+                } catch (Exception ignored) {
+                    catalog = "";
+                }
+            }
             final String payload = json;
+            final String catalogPayload = catalog;
             runUi(() -> {
+                if (libraryJson.isEmpty() && !catalogPayload.isEmpty()) {
+                    libraryJson = catalogPayload;
+                }
                 JSONObject mine = null;
                 try {
                     JSONArray list = new JSONObject(payload).optJSONArray("connectors");
@@ -2169,6 +2182,17 @@ public class MainActivity extends Activity {
             reauthorize.setContentDescription("Reauthorize " + name);
             authRow.addView(reauthorize);
             box.addView(authRow);
+            JSONObject catalogEntry = catalogEntryFor(name, c.optString("url"));
+            if (preRegisteredOauth(catalogEntry)) { // v0.18.1: GitHub-style setup
+                String clientId = c.optString("client_id", "");
+                addPreRegisteredAuth(box, catalogEntry, clientId,
+                        c.optBoolean("client_secret_set", false),
+                        () -> oauthCredentialsDialog(id, name, clientId,
+                                c.optBoolean("client_secret_set", false),
+                                c.optString("redirect_uri", ""),
+                                () -> oauthStart(id, name)),
+                        () -> personalAccessTokenDialog(catalogEntry, c, null));
+            }
         }
         Button test = skillButton("Test connection", v -> testConnector(name, c.optString("url"),
                 c.optString("auth", "none"), c.optString("header_name", ""), id, (Button) v));
@@ -2846,6 +2870,19 @@ public class MainActivity extends Activity {
         String scopes = joinArray(entry.optJSONArray("scopes"));
         card.addView(detailLine("Auth", authBadge(auth)
                 + (scopes.isEmpty() ? "" : " · asks for: " + scopes)));
+        if (preRegisteredOauth(entry)) { // v0.18.1: GitHub-style setup
+            String clientId = installed == null ? "" : installed.optString("client_id", "");
+            addPreRegisteredAuth(card, entry, clientId,
+                    installed != null && installed.optBoolean("client_secret_set", false),
+                    installed == null
+                            ? () -> installThenCredentials(entry)
+                            : () -> oauthCredentialsDialog(cid,
+                                    entry.optString("name"), clientId,
+                                    installed.optBoolean("client_secret_set", false),
+                                    installed.optString("redirect_uri", ""),
+                                    () -> oauthStart(cid, entry.optString("name"))),
+                    () -> personalAccessTokenDialog(entry, installed, null));
+        }
         String categories = joinArray(entry.optJSONArray("categories"));
         if (!categories.isEmpty()) {
             card.addView(detailLine("Categories", categories));
@@ -3206,12 +3243,21 @@ public class MainActivity extends Activity {
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         android.net.Uri data = intent == null ? null : intent.getData();
-        if (data == null || !"a0lite".equals(data.getScheme())
-                || !"oauth".equals(data.getHost()) || !"/callback".equals(data.getPath())) {
+        if (data == null || !"a0lite".equals(data.getScheme())) {
             return;
         }
+        // any a0lite:// redirect lands here while a flow is pending (v0.18.1: the
+        // URI is configurable per connector); Python validates state and URI
         if (pendingOauthId.isEmpty()) {
             return; // no flow in flight: the pending state expires on the Python side
+        }
+        // the scheme-only filter hears stray a0lite:// links from any app: every
+        // real OAuth redirect carries a state, so a URI without one is ignored
+        // here silently (the chosen policy) instead of raising a spurious
+        // "Authorization failed" dialog; Python still rejects unknown states
+        String state = data.getQueryParameter("state");
+        if (state == null || state.isEmpty()) {
+            return;
         }
         final String uri = data.toString();
         final String flowId = pendingOauthId;
@@ -3229,11 +3275,13 @@ public class MainActivity extends Activity {
                 boolean ok = false;
                 String name = "";
                 String error = "unknown error";
+                String code = "";
                 int tools = -1;
                 try {
                     JSONObject data2 = new JSONObject(payload);
                     ok = data2.optBoolean("ok", false);
                     error = data2.optString("error", error);
+                    code = data2.optString("code", "");
                     name = data2.optString("name", flowId);
                     tools = data2.optInt("tool_count", data2.optInt("tools", -1));
                 } catch (Exception ignored) {
@@ -3246,7 +3294,12 @@ public class MainActivity extends Activity {
                                     + (tools < 0 ? "" : " - " + tools + " tools"))
                             .setPositiveButton("OK", null)
                             .show();
-                } else {
+                } else if (!"unknown_state".equals(code)) {
+                    // a forged or replayed a0lite:// link can carry any state: Python's
+                    // unknown-state rejection (structured code, human text stays display
+                    // only) stays silent — same policy as state-less URIs above; a payload
+                    // without a code (older engine) or a real failure (denied, expired,
+                    // server errors) surfaces the dialog
                     oauthFailure(name, error);
                 }
                 refreshConnectors();
@@ -3261,6 +3314,334 @@ public class MainActivity extends Activity {
                 .setMessage(name.isEmpty() ? error : "Could not authorize " + name + ": " + error)
                 .setPositiveButton("OK", null)
                 .show();
+    }
+
+    /** A catalog entry whose OAuth server cannot register the app itself (v0.18.1, GitHub). */
+    private static boolean preRegisteredOauth(JSONObject entry) {
+        return entry != null && "oauth".equals(entry.optString("auth"))
+                && "pre-registered".equals(entry.optString("registration"));
+    }
+
+    /** The catalog entry matching a saved connector, by URL first; the name
+     * fallback only counts when the entry's endpoint lives on the same host,
+     * so a private server merely named "GitHub" gets no pre-registered UI. */
+    private JSONObject catalogEntryFor(String name, String url) {
+        if (libraryJson.isEmpty()) {
+            return null;
+        }
+        try {
+            java.util.List<JSONObject> entries = catalogEntries(new JSONObject(libraryJson));
+            if (url != null && !url.isEmpty()) {
+                for (JSONObject entry : entries) {
+                    if (url.equals(entryUrl(entry))) {
+                        return entry;
+                    }
+                }
+            }
+            String host = hostOf(url);
+            if (host.isEmpty()) {
+                return null;
+            }
+            for (JSONObject entry : entries) {
+                if (entry.optString("name").equals(name)
+                        && host.equals(hostOf(entryUrl(entry)))) {
+                    return entry;
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return null;
+    }
+
+    /** The Authentication section of a pre-registered OAuth connector: what to set up,
+     * the credentials' state (never the secret itself) and the two ways to connect. */
+    private void addPreRegisteredAuth(LinearLayout card, JSONObject entry, String clientId,
+                                      boolean secretSet, Runnable onCredentials, Runnable onPat) {
+        String name = entry.optString("name");
+        TextView header = new TextView(this);
+        header.setText("Authentication");
+        header.setTextColor(TEXT_COLOR());
+        header.setTextSize(13);
+        header.setTypeface(Typeface.DEFAULT_BOLD);
+        header.setPadding(0, dip(6), 0, 0);
+        card.addView(header);
+        TextView body = new TextView(this);
+        body.setText(name + " does not support automatic app registration. Create your own"
+                + " OAuth App on the provider, enter its client ID and client secret here,"
+                + " and register this callback URL: " + OAUTH_CALLBACK);
+        body.setTextColor(MUTED_COLOR());
+        body.setTextSize(12);
+        body.setPadding(0, dip(2), 0, 0);
+        card.addView(body);
+        String note = entry.optString("authAlternativesNote");
+        if (!note.isEmpty()) {
+            TextView noteLine = new TextView(this);
+            noteLine.setText(note);
+            noteLine.setTextColor(MUTED_COLOR());
+            noteLine.setTextSize(12);
+            noteLine.setPadding(0, dip(2), 0, 0);
+            card.addView(noteLine);
+        }
+        TextView state = new TextView(this);
+        state.setText("Client ID: " + (clientId.isEmpty() ? "not set" : clientId)
+                + " · Client secret: " + (secretSet ? "configured" : "not set"));
+        state.setTextColor(MUTED_COLOR());
+        state.setTextSize(12);
+        state.setPadding(0, dip(2), 0, 0);
+        card.addView(state);
+        String docsUrl = entry.optString("docsUrl");
+        if (!docsUrl.isEmpty()) {
+            TextView link = new TextView(this);
+            link.setText(docsUrl);
+            link.setTextColor(ECHO_COLOR());
+            link.setTextSize(12);
+            link.setPadding(0, dip(2), 0, 0);
+            link.setContentDescription("How to create an OAuth App for " + name);
+            link.setOnClickListener(v -> {
+                try {
+                    startActivity(new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(docsUrl)));
+                } catch (Exception e) {
+                    chatNote("Nothing on this phone opens web links.");
+                }
+            });
+            card.addView(link);
+        }
+        Button credentials = skillButton("Enter OAuth credentials", v -> onCredentials.run());
+        credentials.setContentDescription("Enter OAuth credentials for " + name);
+        card.addView(credentials);
+        Button pat = skillButton("Use personal access token instead", v -> onPat.run());
+        pat.setContentDescription("Use a personal access token for " + name);
+        card.addView(pat);
+    }
+
+    /** Asks for the client ID and client secret of a pre-registered OAuth connector;
+     * the secret is stored encrypted and never shown again. An empty secret field
+     * leaves a configured secret untouched (the bridge passes null through as
+     * "unchanged"); clearing happens only via the explicit neutral button. */
+    private void oauthCredentialsDialog(String cid, String name, String existingClientId,
+                                        boolean secretSet, String currentRedirect,
+                                        Runnable onSaved) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        int pad = dip(8);
+        box.setPadding(pad, 0, pad, 0);
+        android.widget.EditText idField = field(box, "Client ID", existingClientId);
+        android.widget.EditText secretField = field(box, secretSet
+                ? "Client secret (stored encrypted; leave empty to keep it)"
+                : "Client secret (stored encrypted)", "");
+        secretField.setInputType(android.text.InputType.TYPE_CLASS_TEXT
+                | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        boolean idSet = !existingClientId.isEmpty();
+        // one neutral slot: the label names exactly what the tap clears
+        String clearLabel = idSet && secretSet ? "Clear saved credentials"
+                : idSet ? "Clear client ID" : secretSet ? "Clear secret" : null;
+        android.app.AlertDialog.Builder builder = Dialogs.newBuilder(this)
+                .setTitle("OAuth credentials - " + name)
+                .setView(box)
+                .setPositiveButton("Save", null) // replaced below: Save only after the fields check out
+                .setNegativeButton("Cancel", null);
+        if (clearLabel != null) {
+            builder.setNeutralButton(clearLabel, null);
+        }
+        android.app.AlertDialog dialog = builder.show();
+        dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            String clientId = idField.getText().toString().trim();
+            if (clientId.isEmpty()) {
+                chatNote("Enter the client ID of your OAuth App first.");
+                return; // the dialog stays open with the typed values intact
+            }
+            String secretText = secretField.getText().toString();
+            dialog.dismiss();
+            // an empty field must never wipe a configured secret: null rides
+            // the bridge as None, i.e. leave unchanged
+            saveOauthCredentials(cid, name, clientId,
+                    secretText.isEmpty() ? null : secretText, currentRedirect, onSaved);
+        });
+        if (clearLabel != null) {
+            dialog.getButton(android.app.AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> {
+                dialog.dismiss();
+                // no OAuth flow from a clear: the exchange would fail without the
+                // credentials; null keeps a field the tap does not clear
+                saveOauthCredentials(cid, name, idSet ? "" : null, secretSet ? "" : null,
+                        currentRedirect, false, onSaved);
+            });
+        }
+    }
+
+    /** Saves the credentials via the update bridge, then runs the OAuth flow.
+     * A null clientSecret or clientId rides the bridge as None: leave untouched. */
+    private void saveOauthCredentials(String cid, String name, String clientId,
+                                      String clientSecret, String currentRedirect,
+                                      Runnable onSaved) {
+        saveOauthCredentials(cid, name, clientId, clientSecret, currentRedirect, true, onSaved);
+    }
+
+    /** With startFlow false (the clear paths), the save only refreshes the views:
+     * clearing credentials must not kick off an OAuth flow that would die at the
+     * token exchange anyway. The redirect rides along only when the connector has
+     * a user-set override; the default never gets pinned into the config. */
+    private void saveOauthCredentials(String cid, String name, String clientId,
+                                      String clientSecret, String currentRedirect,
+                                      boolean startFlow, Runnable onSaved) {
+        runBg(() -> {
+            String redirect = (currentRedirect == null || currentRedirect.isEmpty()
+                    || OAUTH_CALLBACK.equals(currentRedirect)) ? null : currentRedirect;
+            String said;
+            try {
+                said = boot.callAttr("connectors_oauth_credentials", cid, clientId,
+                        clientSecret, redirect).toString();
+            } catch (Exception e) {
+                said = "{\"ok\": false, \"error\": \"" + pythonMessage(e).replace("\"", "'") + "\"}";
+            }
+            final String payload = said;
+            runUi(() -> {
+                boolean ok = false;
+                String error = "unknown error";
+                try {
+                    JSONObject data = new JSONObject(payload);
+                    ok = data.optBoolean("ok", false);
+                    error = data.optString("error", error);
+                } catch (Exception ignored) {
+                }
+                if (ok) {
+                    android.widget.Toast.makeText(this, "Saved the OAuth credentials of " + name + ".",
+                            android.widget.Toast.LENGTH_SHORT).show();
+                    refreshConnectors();
+                    refreshLibrary();
+                    if (startFlow && onSaved != null) {
+                        onSaved.run();
+                    }
+                } else {
+                    Dialogs.newBuilder(this)
+                            .setTitle("Could not save the OAuth credentials")
+                            .setMessage(error)
+                            .setPositiveButton("OK", null)
+                            .show();
+                }
+            });
+        });
+    }
+
+    /** Asks for a personal access token to use instead of OAuth (v0.18.1);
+     * the value is used once here and never displayed again. */
+    private void personalAccessTokenDialog(JSONObject entry, JSONObject installed, Button busy) {
+        String name = entry.optString("name");
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        int pad = dip(8);
+        box.setPadding(pad, 0, pad, 0);
+        TextView note = new TextView(this);
+        note.setText("Used as bearer auth and stored encrypted. The value is never shown again.");
+        note.setTextColor(MUTED_COLOR());
+        note.setTextSize(12);
+        box.addView(note);
+        android.widget.EditText tokenField = field(box, "Personal access token", "");
+        tokenField.setInputType(android.text.InputType.TYPE_CLASS_TEXT
+                | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        Dialogs.newBuilder(this)
+                .setTitle("Personal access token - " + name)
+                .setView(box)
+                .setPositiveButton("Connect", (d, w) -> {
+                    String token = tokenField.getText().toString().trim();
+                    if (token.isEmpty()) {
+                        chatNote("Enter a personal access token first.");
+                        return;
+                    }
+                    setBusy(busy, "Connecting...");
+                    if (installed != null) {
+                        switchToBearer(installed.optString("id", entry.optString("id")),
+                                name, token);
+                    } else {
+                        installFromLibrary(entry, token, "", busy);
+                    }
+                })
+                .setNegativeButton("Cancel", (d, w) -> setBusy(busy, "Connect"))
+                .show();
+    }
+
+    /** Switches an installed connector from OAuth to a personal access token, then
+     * reconnects so tool discovery runs against the new credentials. */
+    private void switchToBearer(String cid, String name, String token) {
+        runBg(() -> {
+            String said;
+            try {
+                said = boot.callAttr("connectors_update", cid, "", "", "bearer", token, "").toString();
+            } catch (Exception e) {
+                said = "{\"ok\": false, \"error\": \"" + pythonMessage(e).replace("\"", "'") + "\"}";
+            }
+            final String payload = said;
+            runUi(() -> {
+                boolean ok = false;
+                String error = "unknown error";
+                try {
+                    JSONObject data = new JSONObject(payload);
+                    ok = data.optBoolean("ok", false);
+                    error = data.optString("error", error);
+                } catch (Exception ignored) {
+                }
+                if (ok) {
+                    android.widget.Toast.makeText(this, "Switched " + name + " to a personal access token.",
+                            android.widget.Toast.LENGTH_SHORT).show();
+                    reconnectConnector(cid, name);
+                } else {
+                    Dialogs.newBuilder(this)
+                            .setTitle("Could not switch " + name)
+                            .setMessage(error)
+                            .setPositiveButton("OK", null)
+                            .show();
+                }
+            });
+        });
+    }
+
+    /** Installs a pre-registered OAuth entry, then asks for its credentials before
+     * the flow starts: the server cannot register the app, so OAuth cannot run yet. */
+    private void installThenCredentials(JSONObject entry) {
+        String name = entry.optString("name");
+        String url = entryUrl(entry);
+        if (url.isEmpty()) {
+            Dialogs.newBuilder(this)
+                    .setTitle("Cannot connect " + name)
+                    .setMessage("This entry does not provide a server URL.")
+                    .setPositiveButton("OK", null)
+                    .show();
+            return;
+        }
+        runBg(() -> {
+            String said;
+            try {
+                said = boot.callAttr("connectors_install", entry.optString("id"), name, url,
+                        null, null).toString();
+            } catch (Exception e) {
+                said = "{\"ok\": false, \"error\": \"" + pythonMessage(e).replace("\"", "'") + "\"}";
+            }
+            final String payload = said;
+            runUi(() -> {
+                boolean ok = false;
+                String savedId = "";
+                String error = "unknown error";
+                try {
+                    JSONObject data = new JSONObject(payload);
+                    ok = data.optBoolean("ok", false);
+                    error = data.optString("error", error);
+                    savedId = data.optString("id", "");
+                } catch (Exception ignored) {
+                }
+                if (!ok) {
+                    Dialogs.newBuilder(this)
+                            .setTitle("Could not connect " + name)
+                            .setMessage(error)
+                            .setPositiveButton("OK", null)
+                            .show();
+                    return;
+                }
+                libraryDetailId = "";
+                refreshConnectors();
+                refreshLibrary();
+                final String cid = savedId.isEmpty() ? entry.optString("id") : savedId;
+                oauthCredentialsDialog(cid, name, "", false, "", () -> oauthStart(cid, name));
+            });
+        });
     }
 
     /** The Allow card for a connector tool call (item 22); the answer resolves the Python ask. */

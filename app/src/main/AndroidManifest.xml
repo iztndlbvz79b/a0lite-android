@@ -16,16 +16,15 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            <!-- The OAuth round trip: the provider's browser lands back here with
-                 a0lite://oauth/callback; onNewIntent hands the URI to Python. -->
+            <!-- The OAuth round trip (v0.18.1): the provider's browser lands back
+                 here with an a0lite:// redirect (the callback host/path is
+                 configurable per connector); onNewIntent hands the URI to Python,
+                 which validates the state. -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
-                <data
-                    android:scheme="a0lite"
-                    android:host="oauth"
-                    android:path="/callback" />
+                <data android:scheme="a0lite" />
             </intent-filter>
         </activity>
         <!-- Files the agent made and attachments are shared with other apps through this

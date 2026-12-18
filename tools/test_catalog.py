@@ -10,7 +10,9 @@ the extensions package. Standard library only, no network, no Android.
 
 import json
 import os
+import shutil
 import sys
+import tempfile
 import types
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -25,6 +27,9 @@ failures = 0
 AUTH_KINDS = ("none", "oauth", "bearer", "api-key")
 REQUIRED_KEYS = {"id", "name", "publisher", "description", "endpoint", "auth", "scopes",
                  "categories", "featured", "popular", "added", "docs", "version"}
+# v0.18.1: pre-registered OAuth servers (GitHub) carry setup metadata; optional
+# on every entry, validated below when present, pinned on github itself.
+OPTIONAL_KEYS = {"registration", "authAlternatives", "authAlternativesNote", "docsUrl"}
 
 
 def check(name, ok, detail=""):
@@ -45,7 +50,23 @@ def catalog_integrity():
     check("catalog ids unique", len(ids) == len(set(ids)), sorted(set(ids) - set(ids)))
     for c in catalog.CONNECTORS:
         cid = c["id"]
-        check(cid + ": exactly the required keys", set(c) == REQUIRED_KEYS, sorted(set(c)))
+        check(cid + ": exactly the required keys plus known optionals",
+              set(c) == REQUIRED_KEYS or set(c) == REQUIRED_KEYS | OPTIONAL_KEYS,
+              sorted(set(c)))
+        check(cid + ": optional keys only on github",
+              not (set(c) & OPTIONAL_KEYS) or cid == "github",
+              sorted(set(c) & OPTIONAL_KEYS))
+        if set(c) & OPTIONAL_KEYS:
+            check(cid + ": registration value", c["registration"] == "pre-registered",
+                  c.get("registration"))
+            check(cid + ": alternatives list of other known kinds",
+                  isinstance(c["authAlternatives"], list) and c["authAlternatives"]
+                  and all(a in AUTH_KINDS and a != c["auth"] for a in c["authAlternatives"]),
+                  str(c["authAlternatives"]))
+            check(cid + ": alternatives carry a note",
+                  isinstance(c["authAlternativesNote"], str)
+                  and len(c["authAlternativesNote"].strip()) >= 20, c["authAlternativesNote"])
+            check(cid + ": docs url https", c["docsUrl"].startswith("https://"), c["docsUrl"])
         check(cid + ": slug id", c["id"] and c["id"] == c["id"].strip().lower()
               and all(ch.isalnum() or ch in "-_" for ch in c["id"]), c["id"])
         check(cid + ": name and publisher present", bool(c["name"].strip())
@@ -141,6 +162,210 @@ def helpers():
     check("view categories count matches by_category",
           all(row["count"] == len(catalog.by_category(row["name"]))
               for row in view["categories"]))
+
+
+def github_pre_registered():
+    """v0.18.1: GitHub does not support dynamic client registration; the entry
+    must say so and offer the personal-access-token fallback."""
+    gh = catalog.get("github")
+    check("github entry exists", gh is not None)
+    if gh is None:
+        return
+    check("github still oauth", gh["auth"] == "oauth", gh["auth"])
+    check("github endpoint unchanged", gh["endpoint"] == "https://api.githubcopilot.com/mcp",
+          gh["endpoint"])
+    check("github scopes kept", gh["scopes"] == ["repo", "read:org", "read:user"],
+          str(gh["scopes"]))
+    check("github registration pre-registered", gh["registration"] == "pre-registered",
+          gh.get("registration"))
+    check("github bearer alternative", "bearer" in gh["authAlternatives"],
+          str(gh["authAlternatives"]))
+    check("github pat note says personal access token",
+          "personal access token" in gh["authAlternativesNote"].lower(),
+          gh["authAlternativesNote"])
+    check("github docs url is the oauth app guide",
+          gh["docsUrl"] == "https://docs.github.com/en/apps/oauth-apps"
+          "/building-oauth-apps/creating-an-oauth-app", gh["docsUrl"])
+
+
+# --- The update bridge passes the new OAuth fields through ------------------------------------------
+
+
+def update_bridge():
+    """The real android_connectors module against a recording store: the new
+    client_id / client_secret / redirect_uri / client_metadata_url fields reach
+    connectors.update() as update() fields -- the client secret never lands in
+    config, and _register_secrets() runs after every call."""
+    try:
+        import extensions.android_connectors as ac
+    except Exception as exc:  # a phone-only import must not break the host run
+        check("android_connectors importable on host", False, repr(exc))
+        return
+
+    class RecordingStore:
+        """Stands in for ConnectorStore: records update/add, answers refresh."""
+
+        def __init__(self):
+            self.updates = []
+            self.adds = []
+
+        def update(self, cid, **fields):
+            self.updates.append((str(cid), dict(fields)))
+            return {"id": str(cid)}
+
+        def add(self, name, url, kind, secret, header, **kw):
+            self.adds.append({"name": name, "url": url, "kind": kind, "secret": secret,
+                              "header": header, "kw": kw})
+            return {"id": str(name).lower().replace(" ", "-"), "status": "ok"}
+
+        def refresh(self, cid):
+            return {"status": "ok"}
+
+    saved_store, saved_register = ac._store, ac._register_secrets
+    stub = RecordingStore()
+    registered = []
+    ac._store = stub
+    ac._register_secrets = lambda: registered.append(True)
+    try:
+        out = ac.connectors_oauth_credentials("github", "Iv1.abc123", "s3cret",
+                                              "a0lite://oauth/callback")
+        check("oauth credentials wrapper returns ok", out.get("ok") is True, str(out))
+        check("credentials reach the store as update fields",
+              stub.updates == [("github", {"client_id": "Iv1.abc123",
+                                           "client_secret": "s3cret",
+                                           "redirect_uri": "a0lite://oauth/callback"})],
+              str(stub.updates))
+        check("secrets re-registered after the credential save", registered == [True],
+              str(registered))
+
+        ac.connectors_update("cid", None, None, None, None, None,
+                             client_metadata_url="https://example.com/.well-known/oauth")
+        check("metadata url passes through",
+              stub.updates[-1][1].get("client_metadata_url")
+              == "https://example.com/.well-known/oauth", str(stub.updates[-1]))
+
+        ac.connectors_update("cid", "Renamed", "https://mcp.example.com/mcp", "", "", "")
+        last = stub.updates[-1]
+        check("plain update keeps its shape",
+              last[1] == {"name": "Renamed", "url": "https://mcp.example.com/mcp"},
+              str(last))
+        check("omitted oauth fields pass nothing", not ({"client_id", "client_secret",
+              "redirect_uri", "client_metadata_url"} & set(last[1])), str(last))
+
+        ac.connectors_update("cid", None, None, None, None, None,
+                             client_id="", client_secret="", redirect_uri="")
+        check("empty strings clear, None never sent",
+              stub.updates[-1][1] == {"client_id": "", "client_secret": "",
+                                      "redirect_uri": ""}, str(stub.updates[-1]))
+        check("the client secret only rides update(), never a config write",
+              all("client_secret" in fields for _, fields in stub.updates
+                  if fields.get("client_secret") is not None), str(stub.updates))
+
+        registered.clear()
+        out = ac.connectors_install("github", "GitHub",
+                                    "https://api.githubcopilot.com/mcp", "ghp_token", None)
+        check("github with a token installs ok", out.get("ok") is True, str(out))
+        add = stub.adds[-1]
+        check("github with a token installs as bearer", add["kind"] == "bearer", str(add))
+        check("the token rides as the bearer secret", add["secret"] == "ghp_token", str(add))
+        check("bearer install does not wait for oauth", out.get("needs_oauth") is False,
+              str(out))
+        check("secrets re-registered after the bearer install", registered == [True],
+              str(registered))
+
+        stub.adds.clear()
+        out = ac.connectors_install("github", "GitHub",
+                                    "https://api.githubcopilot.com/mcp", None, None)
+        check("github without a token still installs as oauth",
+              stub.adds[-1]["kind"] == "oauth" and out.get("needs_oauth") is True,
+              str(stub.adds[-1]) + " / " + str(out))
+    finally:
+        ac._store, ac._register_secrets = saved_store, saved_register
+
+
+
+# --- The update bridge against the REAL ConnectorStore ----------------------------------------------
+
+
+def real_store_bridge():
+    """Code-verdict fix (v0.18.1): the client_metadata_url pass-through and the
+    client-secret semantics must hold against the real ConnectorStore, not only
+    the recording stub. The store lives in a throwaway dir; no network runs here
+    (add/update only, refresh is never called)."""
+    try:
+        import extensions.connectors as connectors
+        import extensions.android_connectors as ac
+    except Exception as exc:  # a phone-only import must not break the host run
+        check("real store importable on host", False, repr(exc))
+        return
+
+    class DictSecrets:
+        """What the app hands the store on the device; a dict on the host."""
+
+        def __init__(self):
+            self.data = {}
+
+        def put(self, key, value):
+            self.data[str(key)] = str(value)
+
+        def get(self, key):
+            return self.data.get(str(key))
+
+        def delete(self, key):
+            self.data.pop(str(key), None)
+
+        def keys(self):
+            return list(self.data)
+
+    tmp = tempfile.mkdtemp(prefix="a0lite-bridge-")
+    secrets = DictSecrets()
+    saved_store, saved_register = ac._store, ac._register_secrets
+    ac._store = connectors.ConnectorStore(tmp, secrets)
+    ac._register_secrets = lambda: None
+    try:
+        cid = ac._store.add("GitHub", "https://api.githubcopilot.com/mcp",
+                            "oauth", None, None, scopes=["repo", "read:org",
+                                                         "read:user"])["id"]
+        out = ac.connectors_update(cid, None, None, None, None, None,
+                                   client_metadata_url="https://github.com/.well-known"
+                                                       "/oauth-authorization-server")
+        check("real store accepts client_metadata_url", out.get("ok") is True, str(out))
+        out = ac.connectors_oauth_credentials(cid, "Iv1.abc", "s3cret-xyz",
+                                              "a0lite://oauth/callback")
+        check("real store saves the credentials", out.get("ok") is True, str(out))
+        check("client secret lives in the secrets store",
+              secrets.data.get(str(cid) + "/oauth/client_secret") == "s3cret-xyz",
+              str(sorted(secrets.data)))
+        with open(os.path.join(tmp, "connectors.json"), encoding="utf-8") as fh:
+            config_text = fh.read()
+        check("client secret never in the config json", "s3cret-xyz" not in config_text,
+              config_text[:200])
+        row = next((r for r in ac.connectors_view().get("connectors", [])
+                    if r.get("id") == cid), None)
+        check("list shows the client id and the secret only as a flag",
+              row is not None and row.get("client_id") == "Iv1.abc"
+              and row.get("client_secret_set") is True
+              and row.get("redirect_uri") == "a0lite://oauth/callback"
+              and "s3cret-xyz" not in json.dumps(row), str(row))
+        out = ac.connectors_oauth_credentials(cid, "Iv1.abc", None,
+                                              "a0lite://oauth/callback")
+        check("a null secret leaves the stored one untouched", out.get("ok") is True
+              and secrets.data.get(str(cid) + "/oauth/client_secret") == "s3cret-xyz",
+              str(sorted(secrets.data)))
+        out = ac.connectors_oauth_credentials(cid, "Iv1.abc", "",
+                                              "a0lite://oauth/callback")
+        check("an explicit empty string clears the secret", out.get("ok") is True
+              and secrets.data.get(str(cid) + "/oauth/client_secret") is None,
+              str(sorted(secrets.data)))
+        auth = ac._store._find(str(cid))["auth"]
+        check("config carries clientId, redirectUri and clientMetadataUrl",
+              auth.get("clientId") == "Iv1.abc"
+              and auth.get("redirectUri") == "a0lite://oauth/callback"
+              and "oauth-authorization-server" in str(auth.get("clientMetadataUrl")),
+              str(auth))
+    finally:
+        ac._store, ac._register_secrets = saved_store, saved_register
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 # --- Boot endpoints as pure JSON wrappers ----------------------------------------------------------
@@ -255,6 +480,9 @@ def main():
     catalog_integrity()
     catalog_no_pictographs()
     helpers()
+    github_pre_registered()
+    update_bridge()
+    real_store_bridge()
     boot_wrappers()
     print("test_catalog " + ("PASS" if failures == 0 else "FAIL (%d)" % failures))
     return 0 if failures == 0 else 1

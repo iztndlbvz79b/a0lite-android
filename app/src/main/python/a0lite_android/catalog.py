@@ -42,6 +42,14 @@ CONNECTORS = [
         "added": 12,
         "docs": "https://docs.github.com/en/copilot/customizing-copilot/extending-copilot-chat-with-mcp",
         "version": "1.0.0",
+        # GitHub offers no Dynamic Client Registration: the user registers their own
+        # OAuth App and enters its client ID and client secret in connector settings.
+        "registration": "pre-registered",
+        "authAlternatives": ["bearer"],
+        "authAlternativesNote": ("No OAuth App of your own? A GitHub personal access token "
+                                 "(classic or fine-grained, with the repo scope) also works: "
+                                 "connect with the token instead of OAuth."),
+        "docsUrl": "https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/creating-an-oauth-app",
     },
     {
         "id": "gitlab",

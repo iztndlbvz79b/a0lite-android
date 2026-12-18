@@ -278,21 +278,85 @@ def _client_secret(cid):
     return _get(str(cid) + "/oauth/client_secret")
 
 
-def _ensure_client(cid, meta, client_id):
-    """A client id for this connector: the one given, a stored one, or a dynamic
-    registration (RFC 7591) when the server offers it. Returns (id, secret)."""
-    if client_id:
-        _put(str(cid) + "/oauth/client", str(client_id))
-        return str(client_id), None
-    stored = _get(str(cid) + "/oauth/client")
-    if stored:
-        return stored, _client_secret(cid)
+def _no_client_registration_error(dcr_failed=False, metadata_problem=None):
+    """Actionable and machine-parseable; carries reasons, never secret values.
+
+    metadata_problem reads "unreachable (<reason>)" for transport failures and
+    "invalid (<reason>)" for a document that fetched but is not usable."""
+    if metadata_problem:
+        head = "client metadata document %s" % metadata_problem
+    elif dcr_failed:
+        head = "dynamic client registration failed"
+    else:
+        head = "server does not support dynamic client registration"
+    return {"code": "no_client_registration",
+            "error": "%s - configure an OAuth client ID (and secret) in the connector "
+                     "settings, or use a personal access token if the server supports "
+                     "bearer auth" % head}
+
+
+def _connector_auth(cid):
+    """The connector config's auth dict, read-only; empty when it cannot be read."""
+    if _store is None:
+        return {}
+    try:
+        entry = _store._find(str(cid))
+    except Exception:
+        return {}
+    auth = (entry or {}).get("auth")
+    return auth if isinstance(auth, dict) else {}
+
+
+def _redirect_uri_for(auth):
+    """The connector's redirect URI: an a0lite:// override or the app's deep link.
+
+    Anything that would not land on the app's scheme falls back to the default,
+    so a mistyped override can never send the code to a foreign handler."""
+    override = str((auth or {}).get("redirectUri") or "").strip()
+    if override.startswith("a0lite://"):
+        return override
+    return REDIRECT_URI
+
+
+def _ensure_client(cid, meta, client_id, redirect_uri=REDIRECT_URI, auth=None):
+    """A client id for this connector, in the MCP authorization spec's order:
+    the one given, a Client ID Metadata Document when auth["clientMetadataUrl"]
+    is configured (a fetched document outranks and overwrites any remembered
+    id, so a re-pointed document wins even if a cache delete was lost), a
+    remembered one, then dynamic registration (RFC 7591).
+    Returns (id, secret, error dict or None); the secret may be user-configured."""
+    auth = auth if isinstance(auth, dict) else {}
+    cid = str(cid)
+    if client_id:  # (a) explicit: the caller's word is final
+        _put(cid + "/oauth/client", str(client_id))
+        return str(client_id), _client_secret(cid), None
+    metadata_url = str(auth.get("clientMetadataUrl") or "").strip()
+    metadata_problem = None  # why (b) failed, surfaced when nothing else works either
+    if metadata_url:  # (b) Client ID Metadata Document: a static client the provider hosts
+        try:
+            doc = _http_json(metadata_url, DISCOVERY_TIMEOUT)
+            doc_id = doc.get("client_id")
+            if isinstance(doc_id, str) and doc_id.strip():
+                doc_id = doc_id.strip()
+                # the document is the source of truth while it is configured:
+                # it outranks and refreshes the cached copy on every start
+                _put(cid + "/oauth/client", doc_id)
+                return doc_id, _client_secret(cid), None
+            metadata_problem = "invalid (no client_id in the document)"
+        except Exception as exc:
+            metadata_problem = "unreachable (%s)" % _short(str(exc) or exc.__class__.__name__)
+    stored = _get(cid + "/oauth/client")
+    if stored:  # (c) remembered from an earlier start: the fallback when the
+        return stored, _client_secret(cid), None  # document is absent or failing
     endpoint = (meta or {}).get("registration_endpoint")
-    if not endpoint:
-        return None, None
+    if not endpoint:  # (d) nothing left: say exactly what is missing and what to do
+        if metadata_url:
+            return None, None, _no_client_registration_error(
+                metadata_problem=metadata_problem or "invalid (no client_id in the document)")
+        return None, None, _no_client_registration_error()
     body = json.dumps({
         "client_name": CLIENT_NAME,
-        "redirect_uris": [REDIRECT_URI],
+        "redirect_uris": [redirect_uri],
         "grant_types": ["authorization_code", "refresh_token"],
         "response_types": ["code"],
         "token_endpoint_auth_method": "none",
@@ -302,14 +366,16 @@ def _ensure_client(cid, meta, client_id):
                          headers={"Content-Type": "application/json",
                                   "Accept": "application/json"}, method="POST")
     except Exception:
-        return None, None
+        return None, None, _no_client_registration_error(dcr_failed=True)
     new_id = doc.get("client_id")
     if not new_id:
-        return None, None
-    _put(str(cid) + "/oauth/client", str(new_id))
-    if doc.get("client_secret"):
-        _put(str(cid) + "/oauth/client_secret", str(doc["client_secret"]))
-    return str(new_id), (str(doc["client_secret"]) if doc.get("client_secret") else None)
+        return None, None, _no_client_registration_error(dcr_failed=True)
+    _put(cid + "/oauth/client", str(new_id))
+    secret = _client_secret(cid)  # a user-configured secret is never clobbered
+    if not secret and doc.get("client_secret"):
+        _put(cid + "/oauth/client_secret", str(doc["client_secret"]))
+        secret = str(doc["client_secret"])
+    return str(new_id), secret, None
 
 
 # -- the login flow ----------------------------------------------------------------
@@ -317,10 +383,17 @@ def _ensure_client(cid, meta, client_id):
 def start(cid, url, scopes=None, client_id=None):
     """Begin the PKCE login for one connector: the URL to open and the state to keep.
 
-    The pending flow lives in the secrets backend under oauth/pending/<state>;
-    nothing about it reaches the config file or any log."""
+    The connector config's auth entry supplies the static client (auth["clientId"]),
+    a Client ID Metadata Document (auth["clientMetadataUrl"]) and an optional
+    redirect URI override (auth["redirectUri"]). The pending flow lives in the
+    secrets backend under oauth/pending/<state>; nothing about it reaches the
+    config file or any log."""
     cid = str(cid)
     scopes = [str(s).strip() for s in (scopes or []) if str(s).strip()]
+    auth = _connector_auth(cid)
+    if not client_id:
+        client_id = auth.get("clientId")  # the entry's configured static client
+    redirect_uri = _redirect_uri_for(auth)
     issuer = None
     try:
         issuer, meta = _discover(url, DISCOVERY_TIMEOUT)
@@ -338,16 +411,17 @@ def start(cid, url, scopes=None, client_id=None):
         mcp.check_url(auth_ep)
     except ValueError as exc:
         return {"error": "authorization endpoint rejected: " + str(exc)}
-    resolved_id, _secret = _ensure_client(cid, meta, client_id)
+    resolved_id, _secret, error = _ensure_client(cid, meta, client_id,
+                                                 redirect_uri=redirect_uri, auth=auth)
     if not resolved_id:
-        return {"error": "no client registration available"}
+        return error or _no_client_registration_error()
     verifier = _verifier()
     state = os.urandom(32).hex()
     record = {
         "connector_id": cid,
         "state": state,
         "verifier": verifier,
-        "redirect_uri": REDIRECT_URI,
+        "redirect_uri": redirect_uri,
         "client_id": resolved_id,
         "authorization_endpoint": auth_ep,
         "token_endpoint": token_ep,
@@ -358,7 +432,7 @@ def start(cid, url, scopes=None, client_id=None):
     params = {
         "response_type": "code",
         "client_id": resolved_id,
-        "redirect_uri": REDIRECT_URI,
+        "redirect_uri": redirect_uri,
         "state": state,
         "code_challenge": pkce_challenge(verifier),
         "code_challenge_method": "S256",
@@ -387,10 +461,22 @@ def _parse_redirect(uri_or_code):
 
 
 def complete(uri_or_code, state):
-    """Finish a login: validate the state, exchange the code, store the tokens."""
+    """Finish a login: validate the state, exchange the code, store the tokens.
+
+    Failure returns carry a stable "code" for machine matching (MainActivity
+    suppresses forged callbacks on "unknown_state") plus the display string in
+    "error". The codes, in the order they can fire:
+      missing_state    the state argument is empty
+      unknown_state    no pending flow matches the state (forged or already used)
+      expired          the pending flow timed out (PENDING_TTL)
+      missing_code     the redirect carried no authorization code
+      state_mismatch   the redirect's state parameter differs from the argument
+      no_token_endpoint  the pending record lost its token endpoint
+      exchange_failed  the token request failed or returned no access token
+    """
     state = str(state or "")
     if not state:
-        return {"ok": False, "error": "missing state"}
+        return {"ok": False, "error": "missing state", "code": "missing_state"}
     key = PENDING_PREFIX + state
     record = None
     raw = _get(key)
@@ -401,22 +487,22 @@ def complete(uri_or_code, state):
         except Exception:
             record = None
     if record is None or not hmac.compare_digest(str(record.get("state") or ""), state):
-        return {"ok": False, "error": "unknown state"}
+        return {"ok": False, "error": "unknown state", "code": "unknown_state"}
     try:
         created = int(record.get("created") or 0)
     except (TypeError, ValueError):
         created = 0
     if created + PENDING_TTL < time.time():
         _delete(key)
-        return {"ok": False, "error": "stale state"}
+        return {"ok": False, "error": "stale state", "code": "expired"}
     code, uri_state = _parse_redirect(uri_or_code)
     if not code:
-        return {"ok": False, "error": "no authorization code"}
+        return {"ok": False, "error": "no authorization code", "code": "missing_code"}
     if uri_state is not None and not hmac.compare_digest(uri_state, state):
-        return {"ok": False, "error": "state mismatch"}
+        return {"ok": False, "error": "state mismatch", "code": "state_mismatch"}
     token_ep = str(record.get("token_endpoint") or "")
     if not token_ep:
-        return {"ok": False, "error": "no token endpoint"}
+        return {"ok": False, "error": "no token endpoint", "code": "no_token_endpoint"}
     cid = str(record.get("connector_id") or "")
     form = {
         "grant_type": "authorization_code",
@@ -434,11 +520,12 @@ def complete(uri_or_code, state):
     try:
         doc = _post_token(token_ep, form, headers)
     except Exception as exc:
-        return {"ok": False, "error": _short(str(exc) or exc.__class__.__name__)}
+        return {"ok": False, "error": _short(str(exc) or exc.__class__.__name__),
+                "code": "exchange_failed"}
     if not doc.get("access_token"):
         err = doc.get("error")
         return {"ok": False, "error": "token exchange failed"
-                + (": %s" % err if err else "")}
+                + (": %s" % err if err else ""), "code": "exchange_failed"}
     _store_tokens(cid, doc)
     _put(cid + "/oauth/token_endpoint", token_ep)
     _delete(key)

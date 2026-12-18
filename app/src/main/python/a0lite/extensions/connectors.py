@@ -42,6 +42,15 @@ def _clean_name(name):
     return name[:80] or "connector"
 
 
+def _check_enabled_cap(entries, entry, on):
+    """The cap half of _set_enabled_locked as a raise-only check, for the
+    validation passes that must reject before any credential is touched."""
+    on = bool(on)
+    if on and not entry.get("enabled"):
+        if sum(1 for e in entries if e.get("enabled")) >= MAX_ENABLED:
+            raise ValueError("max %d enabled connectors" % MAX_ENABLED)
+
+
 def _qualify_part(text):
     return re.sub(r"[^A-Za-z0-9_]", "_", str(text or ""))
 
@@ -197,75 +206,150 @@ class ConnectorStore:
             return dict(entry)
 
     def update(self, connector_id, **fields):
-        # peek first: a switch away from oauth revokes the live token before any
-        # wipe, and the network I/O stays out of the store lock
+        # phase 1: validate every incoming field while nothing has been touched,
+        # so a rejected update (bad redirect uri, wrong kind for a secret, ...)
+        # leaves the stored entry, its auth dict and its credentials intact
         with self._lock:
             entry = self._find(connector_id)
-            prev_kind = (entry["auth"] or {}).get("kind") or "none"
-            if "auth_kind" in fields:  # same falsy-to-none rule the mutation uses
-                kind = str(fields["auth_kind"] or "none").lower()
-            else:
-                kind = prev_kind
+            unknown = set(fields) - {"name", "url", "auth_kind", "header_name", "secret",
+                                     "enabled", "scopes", "client_id",
+                                     "client_secret", "redirect_uri",
+                                     "client_metadata_url"}
+            if unknown:
+                raise ValueError("unknown fields: %s" % ", ".join(sorted(unknown)))
+            prev = entry["auth"] or {}
+            prev_kind = prev.get("kind") or "none"
+            kind = (str(fields["auth_kind"] or "none").lower()
+                    if "auth_kind" in fields else prev_kind)
+            if "auth_kind" in fields and kind not in ("none", "bearer", "header", "oauth"):
+                raise ValueError("auth kind must be none, bearer, header or oauth")
+            header_name = fields.get("header_name") or prev.get("headerName")
+            if kind == "header" and not header_name:
+                raise ValueError("header auth needs a header name")
+            if "url" in fields:
+                mcp.check_url(fields["url"])
+            if "redirect_uri" in fields:
+                value = str(fields.get("redirect_uri") or "").strip()
+                if value and not value.startswith("a0lite://"):
+                    # the browser redirect must land on the app's deep link
+                    raise ValueError("redirect uri must use the a0lite:// scheme "
+                                     "so the app can capture the browser redirect")
+            if fields.get("client_secret") and kind != "oauth":
+                raise ValueError("client secret needs oauth auth")
+            if "client_id" in fields:  # one stripped view of "is a client id set",
+                fields["client_id"] = str(fields["client_id"] or "").strip()
+            if ("enabled" in fields and bool(fields["enabled"])
+                    and not entry.get("enabled")):  # the cap, before any revoke
+                if sum(1 for e in self.entries if e.get("enabled")) >= MAX_ENABLED:
+                    raise ValueError("max %d enabled connectors" % MAX_ENABLED)
             switching_away = prev_kind == "oauth" and kind != "oauth"
         if switching_away and oauth is not None:
             try:
                 oauth.revoke(entry["id"])  # best effort: the token stays live otherwise
             except Exception:
                 pass
+        # phase 2: mutate a copy and commit on success, so a raise anywhere can
+        # never leave memory ahead of disk; the re-find guards against a parallel
+        # delete, and the remaining raises all precede the first secret write
         with self._lock:
             entry = self._find(connector_id)
-            unknown = set(fields) - {"name", "url", "auth_kind", "header_name", "secret",
-                                     "enabled", "scopes", "client_id"}
-            if unknown:
-                raise ValueError("unknown fields: %s" % ", ".join(sorted(unknown)))
-            if "name" in fields:
-                entry["name"] = _clean_name(fields["name"])
-            if "url" in fields:
-                mcp.check_url(fields["url"])
-                entry["url"] = fields["url"]
+            updated = dict(entry)
+            updated["auth"] = dict(entry["auth"] or {})
+            updated["tools"] = dict(entry.get("tools") or {})
+            prev = updated["auth"]
+            prev_kind = prev.get("kind") or "none"
+            kind = (str(fields["auth_kind"] or "none").lower()
+                    if "auth_kind" in fields else prev_kind)
+            header_name = fields.get("header_name") or prev.get("headerName")
+            if fields.get("client_secret") and kind != "oauth":
+                raise ValueError("client secret needs oauth auth")
             if "auth_kind" in fields:
-                kind = str(fields["auth_kind"] or "none").lower()
                 if kind not in ("none", "bearer", "header", "oauth"):
                     raise ValueError("auth kind must be none, bearer, header or oauth")
-                prev = entry["auth"] or {}
-                prev_kind = prev.get("kind") or "none"
-                header_name = fields.get("header_name") or prev.get("headerName")
                 if kind == "header" and not header_name:
                     raise ValueError("header auth needs a header name")
+            if "url" in fields:  # re-checked before the cap: after this, no raise
+                mcp.check_url(fields["url"])  # precedes any credential move
+            if "enabled" in fields:  # last raise, before any credential moves
+                _check_enabled_cap(self.entries, updated, fields["enabled"])
+            if "name" in fields:
+                updated["name"] = _clean_name(fields["name"])
+            if "url" in fields:
+                updated["url"] = fields["url"]
+            if "auth_kind" in fields:
                 if kind != prev_kind:
                     # an actual switch: the old kind's credentials die with it
-                    for key in [k for k in self.secrets.keys() if str(k).startswith(entry["id"] + "/")]:
+                    for key in [k for k in self.secrets.keys() if str(k).startswith(updated["id"] + "/")]:
                         self.secrets.delete(key)
                     if prev_kind == "oauth" and oauth is not None:
                         try:  # logins that never finished die too
-                            oauth.drop_pending(entry["id"])
+                            oauth.drop_pending(updated["id"])
                         except Exception:
                             pass
                     old_scopes = prev.get("scopes") or []
-                    entry["auth"] = {"kind": kind}
+                    updated["auth"] = {"kind": kind}
                     if kind == "header":
-                        entry["auth"]["headerName"] = str(header_name)
+                        updated["auth"]["headerName"] = str(header_name)
                     if kind == "oauth":
-                        entry["auth"]["scopes"] = [str(s) for s in (fields.get("scopes") or old_scopes)]
+                        updated["auth"]["scopes"] = [str(s) for s in (fields.get("scopes") or old_scopes)]
                 elif kind == "header" and "header_name" in fields:
-                    entry["auth"]["headerName"] = str(fields["header_name"])
-            elif "header_name" in fields and (entry["auth"] or {}).get("kind") == "header":
-                entry["auth"]["headerName"] = str(fields["header_name"])
-            if "scopes" in fields and (entry["auth"] or {}).get("kind") == "oauth":
-                entry["auth"]["scopes"] = [str(s) for s in (fields.get("scopes") or [])]
-            if "client_id" in fields and (entry["auth"] or {}).get("kind") == "oauth":
+                    updated["auth"]["headerName"] = str(fields["header_name"])
+            elif "header_name" in fields and updated["auth"].get("kind") == "header":
+                updated["auth"]["headerName"] = str(fields["header_name"])
+            if "scopes" in fields and updated["auth"].get("kind") == "oauth":
+                updated["auth"]["scopes"] = [str(s) for s in (fields.get("scopes") or [])]
+            # clearing a configured client id must not leave the cached one behind,
+            # and pointing client_metadata_url at a new document must let that
+            # document outrank the cached id on the next login; either way the
+            # secrets copy goes too, with secrets I/O off the store lock
+            drop_cached_client = (
+                kind == "oauth" and not switching_away
+                and (("client_id" in fields and not str(fields.get("client_id") or "").strip())
+                     or ("client_metadata_url" in fields
+                         and str(fields.get("client_metadata_url") or "").strip())))
+            if "client_id" in fields and updated["auth"].get("kind") == "oauth":
                 if fields.get("client_id"):
-                    entry["auth"]["clientId"] = str(fields["client_id"])
+                    updated["auth"]["clientId"] = str(fields["client_id"])
                 else:
-                    entry["auth"].pop("clientId", None)
+                    updated["auth"].pop("clientId", None)
+            if "client_secret" in fields:
+                value = fields.get("client_secret")
+                if value:  # a user-configured OAuth client secret, never in the config
+                    self.secrets.put(updated["id"] + "/oauth/client_secret", str(value))
+                else:  # empty string or null clears it
+                    self.secrets.delete(updated["id"] + "/oauth/client_secret")
+            if "redirect_uri" in fields:
+                value = str(fields.get("redirect_uri") or "").strip()
+                if value:
+                    updated["auth"]["redirectUri"] = value
+                else:
+                    updated["auth"].pop("redirectUri", None)
+            if "client_metadata_url" in fields and updated["auth"].get("kind") == "oauth":
+                value = str(fields.get("client_metadata_url") or "").strip()
+                if value:
+                    updated["auth"]["clientMetadataUrl"] = value
+                else:
+                    # deliberate asymmetry: clearing the document keeps the id it
+                    # last supplied in the secrets cache. Once the document is
+                    # gone that cached id may be the only working client this
+                    # connector has (DCR and a configured id may both be
+                    # unavailable), so it survives as the stored fallback.
+                    updated["auth"].pop("clientMetadataUrl", None)
             if fields.get("secret") is not None:
-                kind = (entry["auth"] or {}).get("kind") or "none"
-                if kind in ("bearer", "header"):
-                    self.secrets.put(self._secret_key(entry["id"], kind), str(fields["secret"]))
+                kind_now = updated["auth"].get("kind") or "none"
+                if kind_now in ("bearer", "header"):
+                    self.secrets.put(self._secret_key(updated["id"], kind_now), str(fields["secret"]))
             if "enabled" in fields:
-                self._set_enabled_locked(entry, fields["enabled"])
+                updated["enabled"] = bool(fields["enabled"])  # cap already checked
+            self.entries[self.entries.index(entry)] = updated
             self._save()
-            return dict(entry)
+            result = dict(updated)
+        if drop_cached_client:
+            try:
+                self.secrets.delete(updated["id"] + "/oauth/client")
+            except Exception:
+                pass
+        return result
 
     def delete(self, connector_id):
         with self._lock:
@@ -290,10 +374,7 @@ class ConnectorStore:
 
     def _set_enabled_locked(self, entry, on):
         on = bool(on)
-        if on and not entry.get("enabled"):
-            count = sum(1 for e in self.entries if e.get("enabled"))
-            if count >= MAX_ENABLED:
-                raise ValueError("max %d enabled connectors" % MAX_ENABLED)
+        _check_enabled_cap(self.entries, entry, on)
         entry["enabled"] = on
 
     def set_enabled(self, connector_id, on):

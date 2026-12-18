@@ -307,6 +307,15 @@ def connectors_view() -> dict:
                 row["oauth_status"] = oauth.status(entry["id"])
             except Exception:
                 row["oauth_status"] = "none"
+            # Pre-registered servers (v0.18.1): the client ID is config and safe to
+            # show; the client secret only says whether it is configured, never its value.
+            row["client_id"] = str(auth.get("clientId") or "")
+            row["redirect_uri"] = str(auth.get("redirectUri") or "")
+            try:
+                row["client_secret_set"] = s.secrets.get(
+                    str(entry["id"]) + "/oauth/client_secret") is not None
+            except Exception:
+                row["client_secret_set"] = False
         out.append(row)
     return {
         "connectors": out,
@@ -327,8 +336,16 @@ def connectors_add(name, url, auth_kind, secret, header_name) -> dict:
     return {"ok": True, "id": entry["id"]}
 
 
-def connectors_update(cid, name, url, auth_kind, secret, header_name) -> dict:
-    """Edit a connector; empty fields keep what was there."""
+def connectors_update(cid, name, url, auth_kind, secret, header_name,
+                      client_id=None, client_secret=None, redirect_uri=None,
+                      client_metadata_url=None) -> dict:
+    """Edit a connector; empty fields keep what was there.
+
+    The keyword arguments are opt-in (v0.18.1, GitHub pre-registered OAuth):
+    None leaves the field untouched, an empty string clears it. The client
+    secret rides through the store's update path into the secrets store and
+    never into the saved config.
+    """
     s = store()
     fields: dict = {}
     if name:
@@ -341,9 +358,30 @@ def connectors_update(cid, name, url, auth_kind, secret, header_name) -> dict:
             fields["header_name"] = str(header_name).strip()
     if secret:
         fields["secret"] = str(secret)
+    if client_id is not None:
+        fields["client_id"] = str(client_id).strip()
+    if client_secret is not None:
+        fields["client_secret"] = str(client_secret)
+    if redirect_uri is not None:
+        fields["redirect_uri"] = str(redirect_uri).strip()
+    if client_metadata_url is not None:
+        fields["client_metadata_url"] = str(client_metadata_url).strip()
     s.update(str(cid), **fields)
     _register_secrets()
     return {"ok": True}
+
+
+def connectors_oauth_credentials(cid, client_id, client_secret, redirect_uri) -> dict:
+    """Save pre-registered OAuth credentials (client ID + secret) for a connector.
+
+    Thin wrapper over :func:`connectors_update` so MainActivity needs one call
+    with the fixed a0lite://oauth/callback redirect; boot.py forwards it
+    verbatim. None-aware: a None client secret (the Java side sends null for
+    "leave untouched") passes through as untouched, an empty string clears.
+    """
+    return connectors_update(str(cid), None, None, None, None, None,
+                             client_id=client_id, client_secret=client_secret,
+                             redirect_uri=redirect_uri)
 
 
 def connectors_delete(cid) -> dict:
@@ -419,6 +457,10 @@ def connectors_library() -> dict:
             "featured": bool(item.get("featured")),
             "popular": bool(item.get("popular")),
             "version": str(item.get("version") or ""),
+            "registration": str(item.get("registration") or ""),
+            "authAlternatives": [str(a) for a in (item.get("authAlternatives") or [])],
+            "authAlternativesNote": str(item.get("authAlternativesNote") or ""),
+            "docsUrl": str(item.get("docsUrl") or ""),
         })
     return {"ok": True, "library": out}
 
@@ -439,6 +481,10 @@ def connectors_library_detail(cid) -> dict:
                 "docs": str(item.get("docs") or ""),
                 "version": str(item.get("version") or ""),
                 "added": str(item.get("added") or ""),
+                "registration": str(item.get("registration") or ""),
+                "authAlternatives": [str(a) for a in (item.get("authAlternatives") or [])],
+                "authAlternativesNote": str(item.get("authAlternativesNote") or ""),
+                "docsUrl": str(item.get("docsUrl") or ""),
             }}
     return {"ok": False, "error": "unknown catalog connector"}
 
@@ -453,8 +499,14 @@ def connectors_install(cid, name=None, url=None, api_key=None, header_name=None)
     conn_name = str(name or cat.get("name") or cid).strip()
     conn_url = str(url or cat.get("endpoint") or "").strip()
     auth = str(cat.get("auth") or "none").lower()
+    alternatives = [str(a).lower() for a in (cat.get("authAlternatives") or [])]
     try:
-        if auth == "oauth":
+        if auth == "oauth" and api_key and "bearer" in alternatives:
+            # v0.18.1: an OAuth server that also takes a personal access token
+            # (GitHub) can be installed straight away as bearer auth.
+            entry = s.add(conn_name, conn_url, "bearer", _clean_secret(api_key), None)
+            needs_oauth = False
+        elif auth == "oauth":
             entry = s.add(conn_name, conn_url, "oauth", None, None,
                           scopes=[str(x) for x in (cat.get("scopes") or [])],
                           client_id=(str(cat["clientId"]) if cat.get("clientId") else None))
@@ -496,7 +548,10 @@ def connectors_oauth_start(cid) -> dict:
                          [str(x) for x in (auth.get("scopes") or [])],
                          client_id=(str(auth["clientId"]) if auth.get("clientId") else None))
     if result.get("error"):
-        return {"error": str(result["error"])}
+        out = {"error": str(result["error"])}
+        if result.get("code"):  # e.g. "no_client_registration": the UI ignores it
+            out["code"] = str(result["code"])
+        return out
     return {"authorization_url": result["authorization_url"],
             "state": result.get("state") or ""}
 

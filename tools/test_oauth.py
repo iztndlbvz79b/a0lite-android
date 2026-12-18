@@ -80,13 +80,20 @@ class OAuthHandler(BaseHTTPRequestHandler):
             self._json(200, {"resource": self.s["base"] + "/mcp",
                              "authorization_servers": [self.s["base"]]})
         elif path == "/.well-known/oauth-authorization-server":
-            self._json(200, {
+            doc = {
                 "issuer": self.s["base"],
                 "authorization_endpoint": self.s["base"] + "/authorize",
                 "token_endpoint": self.s["base"] + "/token",
                 "revocation_endpoint": self.s["base"] + "/revoke",
-                "registration_endpoint": self.s["base"] + "/register",
-            })
+            }
+            if not self.s["no_registration"]:  # GitHub Copilot-style: no DCR at all
+                doc["registration_endpoint"] = self.s["base"] + "/register"
+            self._json(200, doc)
+        elif path == "/client-metadata":
+            if self.s["client_metadata"] is not None:
+                self._json(200, self.s["client_metadata"])
+            else:
+                self._json(404, {"error": "not found"})
         elif path == "/mcp":
             self._challenge()  # streamable HTTP: tools are POST-only here
         else:
@@ -132,7 +139,9 @@ class OAuthHandler(BaseHTTPRequestHandler):
     def _token(self):
         form = self._form()
         self.s["requests"].append({"path": "/token", "grant": form.get("grant_type"),
-                                   "basic": bool(self.headers.get("Authorization"))})
+                                   "basic": bool(self.headers.get("Authorization")),
+                                   "form": dict(form),
+                                   "redirect_uri": form.get("redirect_uri")})
         grant = form.get("grant_type")
         if grant == "authorization_code":
             if self.s["code_used"] or form.get("code") != self.s["code"]:
@@ -167,7 +176,9 @@ class OAuthHandler(BaseHTTPRequestHandler):
                          "scope": "read write"})
 
     def _register(self):
+        body = self._read_json()  # what the client asked to be registered as
         self.s["registrations"] += 1
+        self.s["requests"].append({"path": "/register", "kind": "POST", "body": body})
         doc = {"client_id": "dyn-client-%d" % self.s["registrations"],
                "client_name": "A0 Lite",
                "redirect_uris": [oauth.REDIRECT_URI],
@@ -238,6 +249,8 @@ def make_as_server():
         "fail_refresh": False,
         "require_basic": False,
         "client_secret": None,
+        "no_registration": False,   # GitHub-style AS: no registration_endpoint at all
+        "client_metadata": None,    # the Client ID Metadata Document served at /client-metadata
         "registrations": 0,
         "revoked": [],
         "requests": [],
@@ -383,6 +396,373 @@ class StateValidationTest(OAuthTestBase):
                              started["state"])
         self.assertFalse(out.get("ok"))
         self.assertIn("mismatch", out["error"])
+
+    def test_complete_error_codes(self):
+        # machine-readable codes for MainActivity's forged-callback suppression
+        cid = self.add_oauth_entry()
+        started = oauth.start(cid, self.base + "/mcp", ["read"])
+        state, key = started["state"], "oauth/pending/" + started["state"]
+        out = oauth.complete("a0lite://oauth/callback?code=x", "")
+        self.assertEqual(out.get("code"), "missing_state")
+        out = oauth.complete("a0lite://oauth/callback?code=x&state=nope", "nope")
+        self.assertEqual(out.get("code"), "unknown_state")
+        out = oauth.complete("a0lite://oauth/callback", state)  # no code in the uri
+        self.assertEqual(out.get("code"), "missing_code")
+        out = oauth.complete("a0lite://oauth/callback?code=x&state=other", state)
+        self.assertEqual(out.get("code"), "state_mismatch")
+        record = json.loads(self.secrets.get(key))
+        record["created"] = int(time.time()) - oauth.PENDING_TTL - 5
+        self.secrets.put(key, json.dumps(record))
+        out = oauth.complete("a0lite://oauth/callback?code=x&state=" + state, state)
+        self.assertEqual(out.get("code"), "expired")
+        # an unreachable token endpoint surfaces as exchange_failed
+        started = oauth.start(cid, self.base + "/mcp", ["read"])
+        state, key = started["state"], "oauth/pending/" + started["state"]
+        record = json.loads(self.secrets.get(key))
+        record["token_endpoint"] = "http://127.0.0.1:9/token"  # nothing listens there
+        self.secrets.put(key, json.dumps(record))
+        out = oauth.complete("a0lite://oauth/callback?code=" + CODE
+                             + "&state=" + state, state)
+        self.assertEqual(out.get("code"), "exchange_failed")
+        self.assertIsNotNone(self.secrets.get(key))  # the flow survives for a retry
+
+
+class RegistrationStrategyTest(OAuthTestBase):
+    """Provider-aware client registration: static client, Client ID Metadata
+    Document, then DCR (GitHub Copilot's MCP offers none of the last one)."""
+
+    def test_static_client_id_used_without_dcr(self):
+        self.server.state["no_registration"] = True
+        entry = self.store.add("Static Conn", self.base + "/mcp", "oauth", None, None,
+                               scopes=["read"], client_id="static-client-1")
+        result = oauth.start(entry["id"], self.base + "/mcp", ["read"])
+        self.assertIn("authorization_url", result, str(result))
+        params = urllib.parse.parse_qs(
+            urllib.parse.urlsplit(result["authorization_url"]).query)
+        self.assertEqual(params["client_id"], ["static-client-1"])
+        self.assertEqual(self.server.state["registrations"], 0)
+        record = json.loads(self.secrets.get("oauth/pending/" + result["state"]))
+        self.assertEqual(record["client_id"], "static-client-1")
+
+    def test_no_registration_without_client_id_actionable_error(self):
+        self.server.state["no_registration"] = True
+        entry = self.store.add("Plain OAuth", self.base + "/mcp", "oauth", None, None,
+                               scopes=["read"])
+        result = oauth.start(entry["id"], self.base + "/mcp", ["read"])
+        self.assertNotIn("authorization_url", result)
+        self.assertEqual(result.get("code"), "no_client_registration")
+        self.assertIn("client ID", result["error"])
+        self.assertIn("dynamic client registration", result["error"])
+        self.assertIn("personal access token", result["error"])
+
+    def test_dcr_still_used_when_available(self):
+        entry = self.store.add("Dcr Conn", self.base + "/mcp", "oauth", None, None,
+                               scopes=["read"])
+        result = oauth.start(entry["id"], self.base + "/mcp", ["read"])
+        self.assertIn("authorization_url", result, str(result))
+        self.assertEqual(self.server.state["registrations"], 1)
+        register = [r for r in self.server.state["requests"] if r["path"] == "/register"][0]
+        self.assertEqual(register["body"]["redirect_uris"], [oauth.REDIRECT_URI])
+        params = urllib.parse.parse_qs(
+            urllib.parse.urlsplit(result["authorization_url"]).query)
+        self.assertEqual(params["client_id"], ["dyn-client-1"])
+
+    def test_client_metadata_document_supplies_client_id(self):
+        self.server.state["client_metadata"] = {"client_id": "md-client-7"}
+        entry = self.store.add("Meta Conn", self.base + "/mcp", "oauth", None, None,
+                               scopes=["read"])
+        self.store._find(entry["id"])["auth"]["clientMetadataUrl"] = (
+            self.base + "/client-metadata")
+        result = oauth.start(entry["id"], self.base + "/mcp", ["read"])
+        self.assertIn("authorization_url", result, str(result))
+        params = urllib.parse.parse_qs(
+            urllib.parse.urlsplit(result["authorization_url"]).query)
+        self.assertEqual(params["client_id"], ["md-client-7"])
+        self.assertEqual(self.server.state["registrations"], 0)
+        self.assertEqual(self.secrets.get(entry["id"] + "/oauth/client"), "md-client-7")
+        fetches = [r for r in self.server.state["requests"]
+                   if r["path"] == "/client-metadata"]
+        self.assertEqual(len(fetches), 1)
+        # the document is the source of truth while configured: the second start
+        # refetches it, still resolves the same id and still registers nothing
+        oauth.start(entry["id"], self.base + "/mcp", ["read"])
+        self.assertEqual(len([r for r in self.server.state["requests"]
+                              if r["path"] == "/client-metadata"]), 2)
+        self.assertEqual(self.secrets.get(entry["id"] + "/oauth/client"), "md-client-7")
+        self.assertEqual(self.server.state["registrations"], 0)
+
+    def test_client_metadata_document_failure_falls_to_actionable_error(self):
+        self.server.state["no_registration"] = True
+        self.server.state["client_metadata"] = {"no_client_id_here": True}
+        entry = self.store.add("Broken Meta", self.base + "/mcp", "oauth", None, None,
+                               scopes=["read"])
+        self.store._find(entry["id"])["auth"]["clientMetadataUrl"] = (
+            self.base + "/client-metadata")
+        result = oauth.start(entry["id"], self.base + "/mcp", ["read"])
+        self.assertEqual(result.get("code"), "no_client_registration")
+        self.assertNotIn("authorization_url", result)
+
+    def test_user_client_secret_uses_basic_auth(self):
+        self.server.state["no_registration"] = True
+        entry = self.store.add("Secret Conn", self.base + "/mcp", "oauth", None, None,
+                               scopes=["read"], client_id="static-client-2")
+        self.store.update(entry["id"], client_secret="user-secret-1")
+        _state, done = self.login(entry["id"], scopes=("read",))
+        self.assertTrue(done.get("ok"), str(done))
+        token_reqs = [r for r in self.server.state["requests"] if r["path"] == "/token"]
+        self.assertEqual(len(token_reqs), 1)
+        self.assertTrue(token_reqs[0]["basic"])  # HTTP Basic with the user's secret
+        with open(os.path.join(self.tmp, "connectors.json"), encoding="utf-8") as fh:
+            self.assertNotIn("user-secret-1", fh.read())
+        # the same secret signs the refresh grant
+        self.secrets.put(entry["id"] + "/oauth/expires", str(int(time.time()) - 10))
+        self.assertEqual(oauth.headers_for(entry["id"]), {"Authorization": "Bearer at-2"})
+        refresh_reqs = [r for r in self.server.state["requests"]
+                        if r["path"] == "/token" and r["grant"] == "refresh_token"]
+        self.assertEqual(len(refresh_reqs), 1)
+        self.assertTrue(refresh_reqs[0]["basic"])
+
+    def test_redirect_uri_override(self):
+        entry = self.store.add("Redirect Conn", self.base + "/mcp", "oauth", None, None,
+                               scopes=["read"])
+        override = "a0lite://oauth/callback/github"
+        self.store.update(entry["id"], redirect_uri=override)
+        started = oauth.start(entry["id"], self.base + "/mcp", ["read"])
+        self.assertIn("authorization_url", started, str(started))
+        params = urllib.parse.parse_qs(
+            urllib.parse.urlsplit(started["authorization_url"]).query)
+        self.assertEqual(params["redirect_uri"], [override])
+        record = json.loads(self.secrets.get("oauth/pending/" + started["state"]))
+        self.assertEqual(record["redirect_uri"], override)
+        # DCR registers the override too
+        register = [r for r in self.server.state["requests"] if r["path"] == "/register"][0]
+        self.assertEqual(register["body"]["redirect_uris"], [override])
+        # and the token exchange carries it
+        self.server.state["verifier"] = record["verifier"]
+        done = oauth.complete("a0lite://oauth/callback/github?code=" + CODE
+                              + "&state=" + started["state"], started["state"])
+        self.assertTrue(done.get("ok"), str(done))
+        token_reqs = [r for r in self.server.state["requests"] if r["path"] == "/token"]
+        self.assertEqual(token_reqs[0]["redirect_uri"], override)
+        # validation: only a0lite:// overrides are stored, empty clears
+        self.assertRaises(ValueError, self.store.update, entry["id"],
+                          redirect_uri="https://evil.example/cb")
+        self.store.update(entry["id"], redirect_uri="")
+        self.assertNotIn("redirectUri", self.store._find(entry["id"])["auth"])
+
+    def test_update_client_secret_lifecycle(self):
+        entry = self.store.add("Lifecycle Conn", self.base + "/mcp", "oauth", None, None,
+                               scopes=["read"])
+        self.store.update(entry["id"], client_secret="lifecycle-secret-1")
+        self.assertEqual(self.secrets.get(entry["id"] + "/oauth/client_secret"),
+                         "lifecycle-secret-1")
+        returned = self.store.update(entry["id"], name="Lifecycle Conn 2")
+        self.assertNotIn("lifecycle-secret-1", json.dumps(returned))
+        with open(os.path.join(self.tmp, "connectors.json"), encoding="utf-8") as fh:
+            self.assertNotIn("lifecycle-secret-1", fh.read())
+        self.store.update(entry["id"], client_secret="")
+        self.assertIsNone(self.secrets.get(entry["id"] + "/oauth/client_secret"))
+        # a kind change away from oauth wipes a set secret with the rest
+        self.store.update(entry["id"], client_secret="lifecycle-secret-2")
+        self.store.update(entry["id"], auth_kind="none")
+        self.assertIsNone(self.secrets.get(entry["id"] + "/oauth/client_secret"))
+
+
+    def test_non_a0lite_redirect_override_rejected(self):
+        entry = self.store.add("Evil Redirect", self.base + "/mcp", "oauth", None, None,
+                               scopes=["read"])
+        with self.assertRaises(ValueError) as caught:
+            self.store.update(entry["id"], redirect_uri="https://evil.example/cb")
+        self.assertIn("a0lite:// scheme", str(caught.exception))
+        # the entry keeps no override: start falls back to the app's deep link
+        started = oauth.start(entry["id"], self.base + "/mcp", ["read"])
+        self.assertIn("authorization_url", started, str(started))
+        params = urllib.parse.parse_qs(
+            urllib.parse.urlsplit(started["authorization_url"]).query)
+        self.assertEqual(params["redirect_uri"], [oauth.REDIRECT_URI])
+        record = json.loads(self.secrets.get("oauth/pending/" + started["state"]))
+        self.assertEqual(record["redirect_uri"], oauth.REDIRECT_URI)
+
+    def test_update_client_metadata_url_round_trip(self):
+        self.server.state["client_metadata"] = {"client_id": "rt-client-9"}
+        entry = self.store.add("Round Trip", self.base + "/mcp", "oauth", None, None,
+                               scopes=["read"])
+        doc_url = self.base + "/client-metadata"
+        self.store.update(entry["id"], client_metadata_url=doc_url)
+        self.assertEqual(self.store._find(entry["id"])["auth"]["clientMetadataUrl"],
+                         doc_url)
+        # the round-tripped field drives the real strategy chain
+        started = oauth.start(entry["id"], self.base + "/mcp", ["read"])
+        self.assertIn("authorization_url", started, str(started))
+        params = urllib.parse.parse_qs(
+            urllib.parse.urlsplit(started["authorization_url"]).query)
+        self.assertEqual(params["client_id"], ["rt-client-9"])
+        self.assertEqual(self.server.state["registrations"], 0)
+        # clearing empties the field, and the returned view never carries the URL twice
+        returned = self.store.update(entry["id"], client_metadata_url="")
+        self.assertNotIn("clientMetadataUrl", returned["auth"])
+        self.assertNotIn("clientMetadataUrl", self.store._find(entry["id"])["auth"])
+
+
+    def test_bad_redirect_uri_update_wipes_nothing(self):
+        entry = self.store.add("Bad Redirect", self.base + "/mcp", "oauth", None, None,
+                               scopes=["read"])
+        _state, done = self.login(entry["id"], scopes=("read",))
+        self.assertTrue(done.get("ok"), str(done))
+        before = self.store._find(entry["id"])["auth"]
+        with self.assertRaises(ValueError):
+            self.store.update(entry["id"], redirect_uri="https://evil.example/cb")
+        # the rejected update mutated neither the auth dict nor the credentials
+        self.assertEqual(self.store._find(entry["id"])["auth"], before)
+        self.assertEqual(self.secrets.get(entry["id"] + "/oauth/access"), "at-1")
+        self.assertEqual(self.secrets.get(entry["id"] + "/oauth/refresh"), "rt-1")
+
+    def test_kind_switch_still_wipes_everything(self):
+        entry = self.store.add("Switch Wipe", self.base + "/mcp", "oauth", None, None,
+                               scopes=["read"])
+        _state, done = self.login(entry["id"], scopes=("read",))
+        self.assertTrue(done.get("ok"), str(done))
+        self.store.update(entry["id"], auth_kind="none")
+        oauth_keys = [k for k in self.secrets.keys()
+                      if str(k).startswith(entry["id"] + "/oauth")]
+        self.assertEqual(oauth_keys, [])
+        self.assertEqual(self.store._find(entry["id"])["auth"], {"kind": "none"})
+
+    def test_clearing_client_id_drops_the_cached_copy(self):
+        entry = self.store.add("Cached Client", self.base + "/mcp", "oauth", None, None,
+                               scopes=["read"], client_id="static-cache-1")
+        started = oauth.start(entry["id"], self.base + "/mcp", ["read"])
+        self.assertIn("authorization_url", started, str(started))
+        self.assertEqual(self.secrets.get(entry["id"] + "/oauth/client"), "static-cache-1")
+        oauth.cancel(started["state"])
+        self.store.update(entry["id"], client_id="")
+        self.assertNotIn("clientId", self.store._find(entry["id"])["auth"])
+        self.assertIsNone(self.secrets.get(entry["id"] + "/oauth/client"))
+        # with nothing configured or cached left, the next login registers anew
+        restarted = oauth.start(entry["id"], self.base + "/mcp", ["read"])
+        self.assertIn("authorization_url", restarted, str(restarted))
+        params = urllib.parse.parse_qs(
+            urllib.parse.urlsplit(restarted["authorization_url"]).query)
+        self.assertEqual(params["client_id"], ["dyn-client-1"])
+        self.assertEqual(self.secrets.get(entry["id"] + "/oauth/client"), "dyn-client-1")
+
+
+    def test_cap_at_limit_kind_change_raises_and_wipes_nothing(self):
+        for i in range(8):  # fill the enabled cap
+            self.store.add("Filler %d" % i, self.base + "/mcp", "none", None, None)
+        entry = self.store.add("Capped", self.base + "/mcp", "oauth", None, None,
+                               scopes=["read"])
+        self.assertFalse(entry["enabled"])  # ninth connector starts disabled
+        _state, done = self.login(entry["id"], scopes=("read",))
+        self.assertTrue(done.get("ok"), str(done))
+        self.assertRaises(ValueError, self.store.update, entry["id"],
+                          auth_kind="none", enabled=True)
+        # the cap check fired in phase 1: no revoke, no wipe, no auth rewrite
+        self.assertEqual(self.secrets.get(entry["id"] + "/oauth/access"), "at-1")
+        self.assertEqual(self.secrets.get(entry["id"] + "/oauth/refresh"), "rt-1")
+        self.assertEqual(self.store._find(entry["id"])["auth"].get("kind"), "oauth")
+
+    def test_setting_client_metadata_url_drops_the_cached_client(self):
+        entry = self.store.add("Meta Swap", self.base + "/mcp", "oauth", None, None,
+                               scopes=["read"])
+        started = oauth.start(entry["id"], self.base + "/mcp", ["read"])
+        self.assertIn("authorization_url", started, str(started))
+        self.assertEqual(self.secrets.get(entry["id"] + "/oauth/client"), "dyn-client-1")
+        oauth.cancel(started["state"])
+        self.server.state["client_metadata"] = {"client_id": "md-new-9"}
+        self.store.update(entry["id"], client_metadata_url=self.base + "/client-metadata")
+        # the cached registration id is gone, so the new document outranks it
+        self.assertIsNone(self.secrets.get(entry["id"] + "/oauth/client"))
+        restarted = oauth.start(entry["id"], self.base + "/mcp", ["read"])
+        self.assertIn("authorization_url", restarted, str(restarted))
+        params = urllib.parse.parse_qs(
+            urllib.parse.urlsplit(restarted["authorization_url"]).query)
+        self.assertEqual(params["client_id"], ["md-new-9"])
+        registrations_before = self.server.state["registrations"]
+        self.assertEqual(registrations_before, 1)  # no second DCR for the swap
+
+    def test_phase2_raise_leaves_disk_and_memory_consistent(self):
+        entry = self.store.add("Consistent", self.base + "/mcp", "oauth", None, None,
+                               scopes=["read"])
+        _state, done = self.login(entry["id"], scopes=("read",))
+        self.assertTrue(done.get("ok"), str(done))
+        live_before = self.store._find(entry["id"])  # refresh may swap the object
+        with open(os.path.join(self.tmp, "connectors.json"), encoding="utf-8") as fh:
+            disk_before = fh.read()
+        real_check = mcp.check_url
+        calls = {"n": 0}
+
+        def flaky_check(url):  # phase 1 passes, phase 2 blows up mid-mutation
+            calls["n"] += 1
+            if calls["n"] >= 2:
+                raise ValueError("boom after the name edit")
+            return real_check(url)
+
+        mcp.check_url = flaky_check
+        try:
+            self.assertRaises(ValueError, self.store.update, entry["id"],
+                              name="Renamed", url=self.base + "/mcp")
+        finally:
+            mcp.check_url = real_check
+        self.assertEqual(calls["n"], 2)  # both phases ran; only the second raised
+        with open(os.path.join(self.tmp, "connectors.json"), encoding="utf-8") as fh:
+            self.assertEqual(fh.read(), disk_before)  # disk untouched
+        live = self.store._find(entry["id"])
+        self.assertEqual(live["name"], "Consistent")  # memory untouched too
+        self.assertEqual(live["auth"].get("kind"), "oauth")
+        self.assertEqual(self.secrets.get(entry["id"] + "/oauth/access"), "at-1")
+        self.assertIs(live, live_before)  # the live entry was never swapped or mutated
+
+
+    def test_document_outranks_a_stale_cached_client(self):
+        self.server.state["client_metadata"] = {"client_id": "md-wins-1"}
+        entry = self.store.add("Doc Wins", self.base + "/mcp", "oauth", None, None,
+                               scopes=["read"])
+        self.store.update(entry["id"], client_metadata_url=self.base + "/client-metadata")
+        # a stale cached id survives in the secrets store (a lost or crashed
+        # cache delete); the configured document must still win
+        self.secrets.put(entry["id"] + "/oauth/client", "stale-old-1")
+        started = oauth.start(entry["id"], self.base + "/mcp", ["read"])
+        self.assertIn("authorization_url", started, str(started))
+        params = urllib.parse.parse_qs(
+            urllib.parse.urlsplit(started["authorization_url"]).query)
+        self.assertEqual(params["client_id"], ["md-wins-1"])
+        self.assertEqual(self.secrets.get(entry["id"] + "/oauth/client"), "md-wins-1")
+        self.assertEqual(self.server.state["registrations"], 0)
+
+    def test_whitespace_only_client_id_is_treated_as_cleared(self):
+        entry = self.store.add("Blank Client", self.base + "/mcp", "oauth", None, None,
+                               scopes=["read"], client_id="blank-old-1")
+        started = oauth.start(entry["id"], self.base + "/mcp", ["read"])
+        self.assertIn("authorization_url", started, str(started))
+        oauth.cancel(started["state"])
+        self.store.update(entry["id"], client_id="   ")
+        # the whitespace-only value counts as a clear in both views:
+        # no configured id in the auth dict, no cached copy in the secrets
+        self.assertNotIn("clientId", self.store._find(entry["id"])["auth"])
+        self.assertNotIn("   ", json.dumps(self.store._find(entry["id"])))
+        self.assertIsNone(self.secrets.get(entry["id"] + "/oauth/client"))
+
+
+    def test_clearing_client_metadata_url_keeps_the_document_client(self):
+        # deliberate asymmetry: the id the document last supplied survives in
+        # the secrets cache, where it keeps working through the stored fallback
+        self.server.state["client_metadata"] = {"client_id": "md-kept-1"}
+        entry = self.store.add("Doc Gone", self.base + "/mcp", "oauth", None, None,
+                               scopes=["read"])
+        self.store.update(entry["id"], client_metadata_url=self.base + "/client-metadata")
+        started = oauth.start(entry["id"], self.base + "/mcp", ["read"])
+        self.assertIn("authorization_url", started, str(started))
+        oauth.cancel(started["state"])
+        self.store.update(entry["id"], client_metadata_url="")
+        self.assertNotIn("clientMetadataUrl", self.store._find(entry["id"])["auth"])
+        self.assertEqual(self.secrets.get(entry["id"] + "/oauth/client"), "md-kept-1")
+        restarted = oauth.start(entry["id"], self.base + "/mcp", ["read"])
+        self.assertIn("authorization_url", restarted, str(restarted))
+        params = urllib.parse.parse_qs(
+            urllib.parse.urlsplit(restarted["authorization_url"]).query)
+        self.assertEqual(params["client_id"], ["md-kept-1"])
+        self.assertEqual(self.server.state["registrations"], 0)  # the cache, not DCR
 
 
 class ExchangeTest(OAuthTestBase):

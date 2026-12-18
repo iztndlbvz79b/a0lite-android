@@ -13,7 +13,15 @@ no-pictograph rule for MainActivity:
     connectors_install / connectors_oauth_* boot functions through callAttr;
   - every R.id / R.drawable / R.layout / R.style reference in MainActivity
     resolves to a resource that exists;
-  - MainActivity holds no emoji or pictograph glyphs (emoji_lint's ranges).
+  - MainActivity holds no emoji or pictograph glyphs (emoji_lint's ranges);
+  - v0.18.1: the pre-registered OAuth detail section (GitHub) is wired: the
+    Authentication section with its two actions, the credentials dialog (an
+    empty secret field leaves a configured one untouched; clearing is an
+    explicit button) and the personal-access-token fallback;
+  - the deep link captures any a0lite:// URI while a flow is pending, so
+    configurable redirect URIs work on-device; redirects without a state
+    parameter are ignored silently, and dialog validation never discards
+    the typed values.
 
 Standard library only, no network, no Android.
 """
@@ -65,8 +73,9 @@ def part_manifest():
     check("manifest BROWSABLE category", "android.intent.category.BROWSABLE" in activity)
     check("manifest DEFAULT category", "android.intent.category.DEFAULT" in activity)
     check("manifest callback scheme a0lite", 'android:scheme="a0lite"' in activity)
-    check("manifest callback host oauth", 'android:host="oauth"' in activity)
-    check("manifest callback path /callback", 'android:path="/callback"' in activity)
+    check("manifest host/path pinning dropped",
+          'android:host="oauth"' not in activity
+          and 'android:path="/callback"' not in activity)
 
 
 def part_callattrs():
@@ -87,11 +96,18 @@ def part_callattrs():
     for name, why in sorted(wanted.items()):
         check("callAttr " + name + " (" + why + ")", name in calls, sorted(calls))
     check("onNewIntent override present", "protected void onNewIntent(Intent intent)" in MAIN)
-    check("callback guarded by scheme/host/path",
-          all(s in MAIN for s in ('"a0lite".equals(data.getScheme())',
-                                  '"oauth".equals(data.getHost())',
-                                  '"/callback".equals(data.getPath())')))
-    check("callback never runs without a pending flow", "pendingOauthId.isEmpty()" in MAIN)
+    check("callback guarded by scheme plus pending flow",
+          '"a0lite".equals(data.getScheme())' in MAIN
+          and "pendingOauthId.isEmpty()" in MAIN)
+    check("host/path pinning dropped for configurable redirects",
+          '"oauth".equals(data.getHost())' not in MAIN
+          and '"/callback".equals(data.getPath())' not in MAIN)
+    check("stray redirects without a state are ignored silently",
+          'data.getQueryParameter("state")' in MAIN)
+    check("an unknown-state rejection is suppressed by structured code only",
+          '!"unknown_state".equals(code)' in MAIN
+          and 'data2.optString("code", "")' in MAIN
+          and '"unknown state".equals(' not in MAIN)
     check("authorization URL opened with ACTION_VIEW",
           "ACTION_VIEW" in MAIN and "authorization_url" in MAIN)
 
@@ -138,6 +154,65 @@ def part_resources():
     check("all R.style references exist", styles <= declared_styles, sorted(styles - declared_styles))
 
 
+def part_pre_registered():
+    """v0.18.1: the GitHub-style pre-registered OAuth detail page and its bridge."""
+    check("callback URI constant in MainActivity",
+          'private static final String OAUTH_CALLBACK = "a0lite://oauth/callback";' in MAIN)
+    check("pre-registered catalog flag read",
+          '"pre-registered".equals(entry.optString("registration"))' in MAIN)
+    check("catalog entry matched for saved connectors", "catalogEntryFor" in MAIN)
+    check("libraryJson is volatile (read on runBg, written on runUi)",
+          "private volatile String libraryJson" in MAIN)
+    check("Authentication section header", '"Authentication"' in MAIN)
+    check("section explains the own OAuth App setup",
+          "does not support automatic app registration" in MAIN
+          and "callback URL" in MAIN)
+    check("credentials state shown, never the secret",
+          "Client secret: " in MAIN and '"configured" : "not set"' in MAIN)
+    check("Enter OAuth credentials action", '"Enter OAuth credentials"' in MAIN)
+    check("personal access token action", '"Use personal access token instead"' in MAIN)
+    check("credentials dialog asks for client id and secret",
+          '"Client ID"' in MAIN and "Client secret (stored encrypted" in MAIN)
+    check("empty secret field leaves a configured secret untouched",
+          "secretText.isEmpty() ? null : secretText" in MAIN)
+    check("clearing is an explicit button, labeled with what it clears",
+          '"Clear secret"' in MAIN and '"Clear client ID"' in MAIN
+          and '"Clear saved credentials"' in MAIN)
+    check("clearing does not auto-start the OAuth flow",
+          "currentRedirect, false, onSaved)" in MAIN
+          and "if (startFlow && onSaved != null)" in MAIN)
+    check("clearing keeps unrelated fields via null",
+          "idSet ? \"\" : null, secretSet ? \"\" : null" in MAIN)
+    check("credentials dialog knows whether a secret is set",
+          "boolean secretSet" in MAIN)
+    check("dialog validation keeps the typed values on screen",
+          '"Save", null) // replaced below: Save only after the fields check out' in MAIN
+          and "BUTTON_POSITIVE).setOnClickListener" in MAIN)
+    check("token dialog keeps the value secret",
+          "Personal access token" in MAIN
+          and "TYPE_TEXT_VARIATION_PASSWORD" in MAIN)
+    check("credentials saved through the update bridge",
+          'boot.callAttr("connectors_oauth_credentials"' in MAIN)
+    check("default redirect never pinned into the config",
+          "OAUTH_CALLBACK.equals(currentRedirect)) ? null : currentRedirect" in MAIN
+          and 'clientSecret, redirect).toString();' in MAIN
+          and 'clientSecret, OAUTH_CALLBACK)' not in MAIN)
+    check("the connector's redirect override reaches the save path",
+          'c.optString("redirect_uri", "")' in MAIN
+          and 'installed.optString("redirect_uri", "")' in MAIN)
+    check("bearer switch through connectors_update",
+          'boot.callAttr("connectors_update", cid, "", "", "bearer"' in MAIN)
+    check("fallback install passes the token as the key",
+          "installFromLibrary(entry, token" in MAIN)
+    check("library install then credentials for uninstalled entries",
+          "installThenCredentials" in MAIN)
+    check("connect after saving the credentials",
+          "oauthCredentialsDialog(cid, name, \"\", () -> oauthStart(cid, name))" in MAIN
+          or "() -> oauthStart(cid, name)" in MAIN)
+    check("catalog metadata surfaced to the UI", "docsUrl" in MAIN
+          and "authAlternativesNote" in MAIN)
+
+
 def part_no_emoji():
     """MainActivity holds no pictographs, outside the lint's punctuation allowlist."""
     findings = []
@@ -149,8 +224,8 @@ def part_no_emoji():
 
 
 def main():
-    for part in (part_manifest, part_callattrs, part_library_page, part_resources,
-                 part_no_emoji):
+    for part in (part_manifest, part_callattrs, part_library_page, part_pre_registered,
+                 part_resources, part_no_emoji):
         part()
     print("library_ui " + ("PASS" if failures == 0 else "FAIL (%d)" % failures))
     return 0 if failures == 0 else 1

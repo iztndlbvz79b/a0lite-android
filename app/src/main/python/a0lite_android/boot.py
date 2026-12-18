@@ -486,6 +486,20 @@ def connectors_oauth_start(cid) -> str:
         return '{"ok": false, "error": "%s"}' % str(e).replace('"', "'")
 
 
+def connectors_oauth_credentials(cid, client_id, client_secret, redirect_uri) -> str:
+    """Save user-supplied OAuth app credentials (pre-registered clients like GitHub).
+
+    client_secret semantics: None means "leave the stored secret untouched"
+    (Java sends null when the field is left empty); an empty string clears it.
+    """
+    try:
+        from extensions import android_connectors as ac
+
+        return json.dumps(ac.connectors_oauth_credentials(str(cid), None if client_id is None else str(client_id), client_secret, str(redirect_uri)))
+    except Exception as e:
+        return '{"ok": false, "error": "%s"}' % str(e).replace('"', "'")
+
+
 def connectors_oauth_callback(uri) -> str:
     """The browser redirect lands here: the app passes the full callback URI."""
     try:
@@ -788,6 +802,7 @@ JAVA_SURFACE = ("submit", "start", "reattach", "chat_busy", "new_chat", "set_thi
                 "connectors_test", "connectors_test_stored", "connectors_refresh", "connectors_answer",
                 "connectors_library", "connectors_library_detail", "connectors_install",
                 "connectors_oauth_start", "connectors_oauth_callback", "connectors_oauth_status",
+                "connectors_oauth_credentials",
                 "tools_overview", "tools_set_enabled", "tools_search_config",
                 "tools_search_key", "memory_files", "memory_read", "memory_write",
                 "memory_delete", "memory_clear",

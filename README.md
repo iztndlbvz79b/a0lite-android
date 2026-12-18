@@ -103,6 +103,18 @@ a0lite-android/
 - The terminal tool runs Android's **toybox** (`ls`, `cat`, `grep`, ...) — far more limited than a desktop shell; many familiar tools are missing or reduced.
 - No TUI: a0lite's terminal interface is replaced with a plain-text chat UI.
 - Releases are **debug-signed** builds.
+- Connector (MCP) servers are **remote only** (a URL); stdio servers cannot run on Android. OAuth is not supported yet — use a bearer token if the server offers one. Server resources and prompts are not offered; tools are.
+- Prompt-injection defense is framing, not a sandbox: every connector result is delivered to the model wrapped as untrusted data, but a model can still be fooled — only add servers you trust.
+
+## Manifest and permissions
+
+- `INTERNET` — talking to the model provider and to connector (MCP) servers. The only permission the app asks for. The camera is used through an INTENT (no CAMERA permission), and nothing else is requested.
+- `android:fullBackupContent="@xml/backup_rules"` — Android backup and device transfer exclude the conversation archive (`files/history`) and all shared preferences, so chats and connector tokens never leave the phone. Backing up preferences instead of excluding them would risk carrying connector credentials to a new device; the cost is that UI settings (theme, font, thinking level) reset on restore.
+
+## Signing
+
+- Builds are signed with the **debug key** (no release keystore exists in this repository, and none is committed). The debug keystore is generated per machine, so an APK built elsewhere has a different signature: when updating from such a build, **uninstall the old app once** (chat history is app-private and is removed with it — export important conversations first).
+- To release with a stable signature: create a keystore with `keytool -genkeypair -v -keystore a0lite-release.keystore -alias a0lite -keyalg RSA -keysize 2048 -validity 10000`, keep it OUTSIDE the repository, and wire `signingConfigs` in `app/build.gradle.kts` with the passwords from a gitignored properties file, same rule as `crash.properties`.
 
 ## Credits
 

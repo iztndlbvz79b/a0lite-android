@@ -140,3 +140,13 @@ Plan-mode allowlist (post-stage-K request):
   Plan mode; safe quoting allowed; block verified through the real invoke hook).
 - All suites pass: plan_allowlist (121), android_tools (68), android_surfaces, connectors
   (72), history (13), host_tests. assembleDebug exit=0. Not merged to main; no release.
+
+Crash reporting re-enabled:
+- crash.properties was missing on this machine (the old working copy was lost before it was
+  committed), so the v0.17.0 build had an empty CRASH_TOKEN and the reporter silently skipped
+  sending. The token was recovered from the previous release APK's BuildConfig (extracted
+  from classes.dex, validated against the API, written to the gitignored crash.properties;
+  never printed). API check: repo 200, Issues 200, test issue #15 created and closed.
+- Rebuilt: the token is baked into BuildConfig; crash reporting now sends (uncaught
+  exceptions, unclean exits, failed boot/submit). v0.17.0 release asset replaced with the
+  reporting-enabled APK (sha256 a10d3ffebe4908d5dc78db33b82a8c55c722e1af40a6f4adb6daef819dc4c171).

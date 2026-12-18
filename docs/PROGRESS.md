@@ -173,3 +173,9 @@ Code review (sub-agent code-reviewer) — VERDICT was BLOCK; all verified bugs f
 - Left open (documented): Windows host prints the sentinel literally (host-only); grants
   re-ask after compaction (fails closed); DNS rebinding race (resolve-then-connect) noted.
 All six suites pass; build exit=0.
+
+Crash fix (issue #17, real device):
+- Sheet.show crashed with ClassCastException: after setContentView, the sheet root's layout
+  params are the dialog window's FrameLayout.LayoutParams, not LinearLayout.LayoutParams.
+  The cast now accepts any MarginLayoutParams and falls back to fresh FrameLayout ones.
+- Checked the other Java files: no other blind casts of that kind. Build exit=0.

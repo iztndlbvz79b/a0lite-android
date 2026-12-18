@@ -147,11 +147,14 @@ public class Sheet {
             window.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             window.setGravity(Gravity.BOTTOM);
             window.setWindowAnimations(android.R.style.Animation_InputMethod); // subtle slide-up
-            LinearLayout.LayoutParams pad = (LinearLayout.LayoutParams) root.getLayoutParams();
-            if (pad == null) {
-                pad = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.WRAP_CONTENT);
-            }
+            // once the root is attached to the dialog window, its params are the window's
+            // FrameLayout.LayoutParams - never assume the LinearLayout kind here (crashed
+            // on device, issue #17): accept any MarginLayoutParams, else make fresh ones
+            ViewGroup.LayoutParams lp = root.getLayoutParams();
+            ViewGroup.MarginLayoutParams pad = lp instanceof ViewGroup.MarginLayoutParams
+                    ? (ViewGroup.MarginLayoutParams) lp
+                    : new android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT);
             pad.setMargins(dp(context, 8), 0, dp(context, 8), dp(context, 8));
             root.setLayoutParams(pad);
         }

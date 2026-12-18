@@ -179,3 +179,6 @@ Crash fix (issue #17, real device):
   params are the dialog window's FrameLayout.LayoutParams, not LinearLayout.LayoutParams.
   The cast now accepts any MarginLayoutParams and falls back to fresh FrameLayout ones.
 - Checked the other Java files: no other blind casts of that kind. Build exit=0.
+
+v0.17.1 (versionCode 20): the issue-#17 Sheet fix becomes its own patch release; releases
+increment by one from now on.

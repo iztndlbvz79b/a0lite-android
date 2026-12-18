@@ -137,6 +137,9 @@ public final class CrashReporter {
             lastSent = android.os.SystemClock.elapsedRealtime();
         }
         if (blocking) {
+            // Main-thread crashes would throw NetworkOnMainThreadException; a dying thread
+            // has nothing left to protect, so relax its policy for this one send.
+            android.os.StrictMode.setThreadPolicy(android.os.StrictMode.ThreadPolicy.LAX);
             send(title, trimmed, true); // inline: the caller may be an uncaught handler on a dying thread
         } else {
             new Thread(() -> send(title, trimmed, false), "crash-report").start();
@@ -144,6 +147,9 @@ public final class CrashReporter {
     }
 
     private static void send(String title, String body, boolean blocking) {
+        if (title.length() > 256) {
+            title = title.substring(0, 253) + "..."; // GitHub rejects longer titles
+        }
         HttpURLConnection conn = null;
         try {
             conn = (HttpURLConnection) new URL("https://api.github.com/repos/" + repo + "/issues")
@@ -162,8 +168,12 @@ public final class CrashReporter {
             try (OutputStream os = conn.getOutputStream()) {
                 os.write(out);
             }
-            conn.getResponseCode();
+            int code = conn.getResponseCode();
+            if (code < 200 || code >= 300) {
+                throw new java.io.IOException("GitHub Issues answered HTTP " + code);
+            }
         } catch (Throwable e) {
+            android.util.Log.w("CrashReporter", "crash report not delivered", e);
             synchronized (CrashReporter.class) {
                 lastSignature = ""; // the send failed: let the same crash report again
             }

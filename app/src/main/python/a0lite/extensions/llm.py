@@ -153,6 +153,17 @@ async def events(provider: Provider, path: str, body: dict):
         yield event
 
 
+def affordable(error: Exception) -> int:
+    """The completion budget a credit-limit rejection names, 0 when it names none.
+
+    OpenRouter's 402 says how many max_tokens the remaining credits can pay for
+    ("You requested up to N, but can only afford M"); a request with max_tokens
+    reduced to M goes through instead of failing.
+    """
+    found = re.search(r"can only afford (\d+)", str(error))
+    return int(found.group(1)) if found else 0
+
+
 def plain(messages: list[dict]) -> list[dict]:
     """The messages without their `_extras`, which is the extensions' own and no provider's."""
     return [{key: value for key, value in message.items() if key != "_extras"} for message in messages]
@@ -169,31 +180,48 @@ async def chat_completions(provider: Provider, model: str, messages: list[dict],
     """`POST /chat/completions`, streamed."""
     usage.clear()
     counted = {"stream": True, "stream_options": {"include_usage": True}}
-    body = {"model": model, "messages": plain(messages), **counted, **({"tools": tools} if tools else {}), **provider.body}
     reply, reasoning = {"role": "assistant", "content": ""}, ""
-    async for event in events(provider, "/chat/completions", body):
-        if error := event.get("error"):
-            kind = Unavailable if isinstance(error, dict) and passing(error.get("code")) else RuntimeError
-            raise kind(f"{provider.name}: {error}")
-        usage.update(event.get("usage") or {})
-        for choice in event.get("choices", []):
-            delta = choice.get("delta") or {}
-            text = delta.get("content") or ""
-            reasoning += next((piece for piece in map(delta.get, ("reasoning_content", "reasoning")) if isinstance(piece, str)), "")
-            if text := text if reply["content"] else text.lstrip():  # a reply does not start with white space
-                reply["content"] += text
-                on_text(text)
-            calls = reply.setdefault("tool_calls", []) if delta.get("tool_calls") else []
-            for piece in delta.get("tool_calls") or []:  # a call arrives whole or in pieces that name its index
-                calling()
-                index = piece["index"] if isinstance(piece.get("index"), int) else len(calls)
-                if index >= len(calls):
-                    calls.append({"id": "", "type": "function", "function": {"name": "", "arguments": ""}})
-                call, function = calls[min(index, len(calls) - 1)], piece.get("function") or {}
-                call["id"] = piece.get("id") or call["id"] or f"call_{len(calls)}"
-                call["function"]["name"] += function.get("name") or ""
-                call["function"]["arguments"] += function.get("arguments") or ""
-    return thought(reply, reasoning)
+
+    def body_of() -> dict:
+        return {"model": model, "messages": plain(messages), **counted, **({"tools": tools} if tools else {}), **provider.body}
+
+    async def consume(body: dict) -> dict:
+        nonlocal reply, reasoning
+        reply, reasoning = {"role": "assistant", "content": ""}, ""
+        async for event in events(provider, "/chat/completions", body):
+            if error := event.get("error"):
+                kind = Unavailable if isinstance(error, dict) and passing(error.get("code")) else RuntimeError
+                raise kind(f"{provider.name}: {error}")
+            usage.update(event.get("usage") or {})
+            for choice in event.get("choices", []):
+                delta = choice.get("delta") or {}
+                text = delta.get("content") or ""
+                reasoning += next((piece for piece in map(delta.get, ("reasoning_content", "reasoning")) if isinstance(piece, str)), "")
+                if text := text if reply["content"] else text.lstrip():  # a reply does not start with white space
+                    reply["content"] += text
+                    on_text(text)
+                calls = reply.setdefault("tool_calls", []) if delta.get("tool_calls") else []
+                for piece in delta.get("tool_calls") or []:  # a call arrives whole or in pieces that name its index
+                    calling()
+                    index = piece["index"] if isinstance(piece.get("index"), int) else len(calls)
+                    if index >= len(calls):
+                        calls.append({"id": "", "type": "function", "function": {"name": "", "arguments": ""}})
+                    call, function = calls[min(index, len(calls) - 1)], piece.get("function") or {}
+                    call["id"] = piece.get("id") or call["id"] or f"call_{len(calls)}"
+                    call["function"]["name"] += function.get("name") or ""
+                    call["function"]["arguments"] += function.get("arguments") or ""
+        return thought(reply, reasoning)
+
+    try:
+        return await consume(body_of())
+    except RuntimeError as error:
+        # A credit-limit rejection names what the balance can pay for: the whole request
+        # was turned down before a token arrived, so one retry with max_tokens reduced
+        # to the affordable budget turns a hard failure into a working answer.
+        afford = affordable(error)
+        if not afford or reply["content"]:
+            raise
+        return await consume({**body_of(), "max_tokens": afford})
 
 
 @extensible

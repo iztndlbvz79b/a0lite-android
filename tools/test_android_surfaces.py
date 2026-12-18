@@ -552,10 +552,84 @@ def part15():
         chat_mod.meta.update(real_meta)
 
 
+def part16():
+    """The OpenRouter 402 credit-limit fix (v0.17.16): a request whose max_tokens the
+    balance cannot afford is rejected whole, before a token streams; the 402 message
+    names what the balance can afford, so the request is retried once with max_tokens
+    reduced to that. Checks the parser and the full chat_completions retry path."""
+    import extensions.llm as llm
+
+    # a: the parser
+    err = RuntimeError('openrouter answered 402: {"error":{"message":"You requested up to 131072 tokens, '
+                       'but can only afford 48970. To increase, visit https://openrouter.ai/settings/credits"}}')
+    check("16 affordable parsed from a 402", llm.affordable(err) == 48970, llm.affordable(err))
+    check("16 no number means no retry", llm.affordable(RuntimeError("gateway timeout")) == 0, "")
+
+    # b: the retry path on a fake stream: first attempt is rejected whole, the retry
+    #    carries max_tokens=48970 and streams the answer
+    seen_bodies, calls = [], []
+
+    async def fake_events(provider, path, body):
+        calls.append(dict(body))
+        if body.get("max_tokens") != 48970:
+            raise RuntimeError("openrouter answered 402: You requested up to 131072 tokens, "
+                               "but can only afford 48970. Add credits.")
+        yield {"choices": [{"delta": {"content": "hello"}}]}
+        yield {"usage": {"completion_tokens": 3}}
+
+    class Provider:
+        name, url, body = "openrouter", "http://x", {"max_tokens": 131072}
+
+    real_events = llm.events
+    llm.events = fake_events
+    texts = []
+    try:
+        reply = asyncio.run(llm.chat_completions(Provider(), "m", [{"role": "user", "content": "hi"}],
+                                                 lambda t: texts.append(t), None))
+        check("16 retry answers after the 402", reply["content"] == "hello", reply)
+        check("16 exactly two requests", len(calls) == 2, len(calls))
+        check("16 first request kept the configured max_tokens", calls[0].get("max_tokens") == 131072, calls[0])
+        check("16 retry reduced max_tokens to the affordable budget",
+              calls[1].get("max_tokens") == 48970, calls[1].get("max_tokens"))
+        check("16 streamed text passed through once", texts == ["hello"], texts)
+
+        # c: a non-402 error is not retried
+        calls.clear()
+
+        async def failing(provider, path, body):
+            calls.append(dict(body))
+            raise RuntimeError("gateway 500")
+            yield  # pragma: no cover
+
+        llm.events = failing
+        try:
+            asyncio.run(llm.chat_completions(Provider(), "m", [], lambda t: None, None))
+            check("16 non-402 raises", False, "no exception")
+        except RuntimeError as e:
+            check("16 non-402 raises", "500" in str(e) and len(calls) == 1, (len(calls), str(e)[:60]))
+
+        # d: a 402 after content has streamed is not retried (no doubled text)
+        calls.clear()
+
+        async def late_402(provider, path, body):
+            calls.append(dict(body))
+            yield {"choices": [{"delta": {"content": "partial"}}]}
+            yield {"error": {"message": "can only afford 5", "code": 402}}
+
+        llm.events = late_402
+        try:
+            asyncio.run(llm.chat_completions(Provider(), "m", [], lambda t: None, None))
+            check("16 late 402 raises", False, "no exception")
+        except RuntimeError:
+            check("16 late 402 is not retried", len(calls) == 1, len(calls))
+    finally:
+        llm.events = real_events
+
+
 PARTS = [(1, part1), (2, part2), (3, part3), (4, part4), (5, part5),
          (6, part6), (7, part7), (8, part8), (9, part9), (10, part10), (11, part11),
          (12, part12), (13, part13), (14, part14),
-         (15, part15)]
+         (15, part15), (16, part16)]
 
 
 def main():

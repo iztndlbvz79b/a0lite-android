@@ -77,7 +77,7 @@ public class MainActivity extends Activity {
     private static int THINK_COLOR() { return Theme.THINK; }
     private static int TAB_COLOR() { return Theme.LINK; }
 
-    private static final String WELCOME = "A0 Lite is ready. Configure a provider with /provider if this is your first run.";
+    private static final String WELCOME = "A0 Lite is ready. Configure a provider in Settings > Provider & model if this is your first run.";
 
     // Segment kinds: what a piece of the chat is, and so how it is painted.
     private static final String K_TEXT = "text";
@@ -480,6 +480,7 @@ public class MainActivity extends Activity {
         settingsAdd("Connector tool timeout", prefs.getInt(PREF_TOOL_TIMEOUT, 60) + " seconds",
                 v -> editToolTimeout());
         settingsAdd("Tools", "Standard agent tools and web search", v -> showPage(5));
+        settingsAdd("Provider & model", "Choose without touching the chat", v -> providerSettings());
         settingsAdd("Memory", "Notes the model keeps across chats", v -> memoryDialog());
         TextView privacy = new TextView(this);
         privacy.setText("Chats stay on the phone except as normal model context when a chat "
@@ -1283,6 +1284,243 @@ public class MainActivity extends Activity {
                     }
                 } catch (Exception ignored) {
                 }
+            });
+        });
+    }
+
+    /** Save the chosen (or typed) model id, off the UI thread. */
+    private void applyModel(String modelId) {
+        runBg(() -> {
+            try {
+                boot.callAttr("model_set", modelId);
+            } catch (Exception ignored) {
+            }
+        });
+    }
+
+    // --- Provider & model as a Settings flow (issue: the chat picker blocked the chat) ------------
+
+    /** A filterable list dialog: rows of (label, subtitle, tag), the current one marked, a pick.
+     *  onTyped (when given) adds a "Use typed value" button that hands over the filter text. */
+    private void filterListDialog(String title, java.util.List<String[]> rows, String currentTag,
+                                  java.util.function.Consumer<String> onPick,
+                                  java.util.function.Consumer<String> onTyped) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        android.widget.EditText search = new android.widget.EditText(this);
+        search.setHint("Filter" + (onTyped != null ? " or type a value" : ""));
+        search.setSingleLine(true);
+        box.addView(search);
+        android.widget.ListView list = new android.widget.ListView(this);
+        list.setDivider(null);
+        java.util.List<String[]> shown = new java.util.ArrayList<>(rows);
+        java.util.List<String> labels = new java.util.ArrayList<>();
+        for (String[] r : shown) {
+            labels.add(r[0] + (r[0].equals(currentTag) ? "  •" : "") + (r[1].isEmpty() ? "" : "\n" + r[1]));
+        }
+        android.widget.ArrayAdapter<String> adapter = new android.widget.ArrayAdapter<>(this,
+                android.R.layout.simple_list_item_1, labels) {
+            @Override
+            public android.view.View getView(int position, android.view.View convertView, android.view.ViewGroup parent) {
+                android.view.View v = super.getView(position, convertView, parent);
+                ((android.widget.TextView) v).setTextColor(TEXT_COLOR());
+                ((android.widget.TextView) v).setTextSize(14);
+                v.setMinimumHeight(dip(48));
+                return v;
+            }
+        };
+        list.setAdapter(adapter);
+        list.setOnItemClickListener((p, v, pos, id) -> onPick.accept(shown.get(pos)[2]));
+        search.addTextChangedListener(new android.text.TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) { }
+            @Override public void onTextChanged(CharSequence s, int a, int b, int c) { }
+            @Override public void afterTextChanged(android.text.Editable s) {
+                String q = s.toString().toLowerCase();
+                shown.clear();
+                labels.clear();
+                for (String[] r : rows) {
+                    if (q.isEmpty() || r[0].toLowerCase().contains(q) || r[1].toLowerCase().contains(q)
+                            || r[2].toLowerCase().contains(q)) {
+                        shown.add(r);
+                        labels.add(r[0] + (r[0].equals(currentTag) ? "  •" : "") + (r[1].isEmpty() ? "" : "\n" + r[1]));
+                    }
+                }
+                adapter.notifyDataSetChanged();
+            }
+        });
+        android.app.AlertDialog.Builder builder = new android.app.AlertDialog.Builder(this)
+                .setTitle(title)
+                .setView(box)
+                .setNegativeButton("Cancel", null);
+        if (onTyped != null) {
+            builder = builder.setPositiveButton("Use typed value", (d, w) -> {
+                String typedValue = search.getText().toString().trim();
+                if (!typedValue.isEmpty()) {
+                    onTyped.accept(typedValue);
+                }
+            });
+        }
+        builder.show();
+    }
+
+    /** Settings > Provider & model: pick a provider, its fields, then its model. */
+    private void providerSettings() {
+        runBg(() -> {
+            String json = "{\"providers\": []}";
+            try {
+                json = boot.callAttr("providers_list").toString();
+            } catch (Exception ignored) {
+            }
+            final String payload = json;
+            runUi(() -> {
+                java.util.List<String[]> rows = new java.util.ArrayList<>();
+                String current = "";
+                try {
+                    org.json.JSONArray list = new JSONObject(payload).optJSONArray("providers");
+                    for (int i = 0; list != null && i < list.length(); i++) {
+                        JSONObject p = list.getJSONObject(i);
+                        if (p.optBoolean("current")) {
+                            current = p.optString("title");
+                        }
+                        rows.add(new String[]{p.optString("title"), p.optString("description"), p.optString("name")});
+                    }
+                } catch (Exception ignored) {
+                }
+                if (rows.isEmpty()) {
+                    append("No providers are known. Is the app's Python session running?", K_ERROR, null, null, null);
+                    return;
+                }
+                filterListDialog("Provider", rows, current, this::providerFields, null);
+            });
+        });
+    }
+
+    /** The chosen provider: ask for its fields (url, key), then offer its models. */
+    private void providerFields(String name) {
+        runBg(() -> {
+            String json = "{\"fields\": []}";
+            try {
+                json = boot.callAttr("provider_fields", name).toString();
+            } catch (Exception ignored) {
+            }
+            final String payload = json;
+            runUi(() -> {
+                LinearLayout box = new LinearLayout(this);
+                box.setOrientation(LinearLayout.VERTICAL);
+                int pad = dip(16);
+                box.setPadding(pad, pad, pad, 0);
+                java.util.List<android.widget.EditText> edits = new java.util.ArrayList<>();
+                java.util.List<String> names = new java.util.ArrayList<>();
+                try {
+                    org.json.JSONArray fields = new JSONObject(payload).optJSONArray("fields");
+                    for (int i = 0; fields != null && i < fields.length(); i++) {
+                        JSONObject f = fields.getJSONObject(i);
+                        TextView label = new TextView(this);
+                        String mark = f.optBoolean("set") ? " (set)" : "";
+                        label.setText(f.optString("label") + mark);
+                        label.setTextColor(MUTED_COLOR());
+                        label.setTextSize(12);
+                        box.addView(label);
+                        android.widget.EditText edit = new android.widget.EditText(this);
+                        edit.setHint(f.optBoolean("secret") ? "enter a new value" : "");
+                        if (!f.optBoolean("secret")) {
+                            edit.setText(f.optString("value"));
+                        } else {
+                            edit.setInputType(android.text.InputType.TYPE_CLASS_TEXT
+                                    | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+                        }
+                        edit.setSingleLine(true);
+                        box.addView(edit);
+                        edits.add(edit);
+                        names.add(f.optString("field"));
+                    }
+                } catch (Exception ignored) {
+                }
+                TextView note = new TextView(this);
+                note.setText("The API key is stored on the phone (config or environment) and is never shown again.");
+                note.setTextColor(MUTED_COLOR());
+                note.setTextSize(12);
+                note.setPadding(0, dip(8), 0, 0);
+                box.addView(note);
+                new android.app.AlertDialog.Builder(this)
+                        .setTitle(name)
+                        .setView(box)
+                        .setPositiveButton("Save", (d, w) -> {
+                            JSONObject values = new JSONObject();
+                            for (int i = 0; i < edits.size(); i++) {
+                                String value = edits.get(i).getText().toString().trim();
+                                if (!value.isEmpty()) {
+                                    try {
+                                        values.put(names.get(i), value);
+                                    } catch (Exception ignored) {
+                                    }
+                                }
+                            }
+                            final String theName = name;
+                            runBg(() -> {
+                                String said = "{}";
+                                try {
+                                    said = boot.callAttr("provider_apply", theName, values.toString()).toString();
+                                } catch (Exception ignored) {
+                                }
+                                final String applySaid = said;
+                                runUi(() -> {
+                                    if (!applySaid.contains("\"ok\": true")) {
+                                        append("Could not save the provider: " + applySaid, K_ERROR, null, null, null);
+                                    }
+                                    providerModels(theName);
+                                });
+                            });
+                        })
+                        .setNegativeButton("Cancel", null)
+                        .show();
+            });
+        });
+    }
+
+    /** The provider's models in the same filter list; a typed value is used as the id. */
+    private void providerModels(String name) {
+        android.app.AlertDialog loading = new android.app.AlertDialog.Builder(this)
+                .setTitle(name)
+                .setMessage("Loading models...")
+                .setCancelable(false)
+                .show();
+        runBg(() -> {
+            String json = "{\"models\": []}";
+            try {
+                json = boot.callAttr("models_list", name).toString();
+            } catch (Exception ignored) {
+            }
+            final String payload = json;
+            runUi(() -> {
+                try {
+                    loading.dismiss();
+                } catch (Exception ignored) {
+                }
+                java.util.List<String[]> rows = new java.util.ArrayList<>();
+                String error = "";
+                String current = "";
+                try {
+                    JSONObject data = new JSONObject(payload);
+                    error = data.optString("error", "");
+                    org.json.JSONArray models = data.optJSONArray("models");
+                    for (int i = 0; models != null && i < models.length(); i++) {
+                        rows.add(new String[]{models.getString(i), "", models.getString(i)});
+                    }
+                } catch (Exception ignored) {
+                }
+                if (!error.isEmpty()) {
+                    append("Could not load models: " + error + " — type the model id instead.", K_ERROR, null, null, null);
+                }
+                if (rows.isEmpty()) {
+                    rows.add(new String[]{error.isEmpty() ? "No models listed — type an id below" : "Type the model id in the filter box", "", ""});
+                }
+                filterListDialog("Model from " + name, rows, current, picked -> {
+                    if (picked == null || picked.isEmpty()) {
+                        return;
+                    }
+                    applyModel(picked);
+                }, this::applyModel);
             });
         });
     }
@@ -2349,6 +2587,14 @@ public class MainActivity extends Activity {
             CrashReporter.log("› (user message, " + text.length() + " chars)");
             append("› " + text.trim(), K_ECHO, null, null, null);
             clearAndStart();
+            return;
+        }
+        if (trimmed.equals("/provider") || trimmed.startsWith("/provider ")
+                || trimmed.equals("/model") || trimmed.startsWith("/model ")) {
+            // the chat-side picker runs as a blocking question the Stop button cannot cancel;
+            // provider and model live in Settings now (asked for in issue #16's aftermath)
+            CrashReporter.log("› /provider or /model -> Settings");
+            providerSettings();
             return;
         }
         if (!pending.isEmpty()) { // the message carries attachments: markers go to the agent, chips to the chat

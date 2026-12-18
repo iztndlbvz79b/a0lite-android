@@ -1,6 +1,7 @@
 """Boot A0 Lite inside the Android app: called once by MainActivity on its own thread."""
 
 import asyncio
+import json
 import os
 import sys
 import threading
@@ -529,6 +530,120 @@ def memory_clear() -> str:
         return "Error: %s" % str(e).replace('"', "'")
 
 
+# --- Provider and model as a Settings screen (the chat /provider picker blocked the chat) ------
+
+
+def providers_list() -> str:
+    """Every known provider: name, title, description, and which one is current."""
+    try:
+        from extensions import llm
+        from core import config as core_config
+
+        said = core_config.load().get("provider", "")
+        rows = [{"name": p.name, "title": p.title or p.name,
+                 "description": p.description or p.url, "current": p.name == said}
+                for p in llm.providers().values()]
+        return json.dumps({"providers": sorted(rows, key=lambda r: r["title"].lower())})
+    except Exception as e:
+        return '{"providers": [], "error": "%s"}' % str(e).replace('"', "'")
+
+
+def provider_fields(name) -> str:
+    """What a provider asks for: its fields with labels, whether each is a secret, and the
+    current value of non-secrets (secrets only say whether one is set - never the value)."""
+    try:
+        from extensions import llm
+
+        provider = llm.providers().get(str(name))
+        if provider is None:
+            return '{"fields": [], "error": "unknown provider"}'
+        fields = []
+        for field_name in [*provider.ask, *(["key"] if provider.key.startswith("$") else [])]:
+            value = getattr(provider, field_name)
+            secret = value.startswith("$")
+            fields.append({"field": field_name, "secret": secret,
+                           "label": field_name.replace("_", " "), "set": bool(os.environ.get(value[1:])) if secret else bool(value),
+                           "value": "" if secret else value})
+        return json.dumps({"fields": fields})
+    except Exception as e:
+        return '{"fields": [], "error": "%s"}' % str(e).replace('"', "'")
+
+
+def provider_apply(name, values) -> str:
+    """Save the fields the Settings screen collected and make the provider current.
+
+    `values` is JSON {field: value}; secret fields go to the environment (their `$NAME`
+    placeholder stays in the config), plain fields into the provider's config entry."""
+    try:
+        from extensions import llm
+        from core import config as core_config
+
+        provider = llm.providers().get(str(name))
+        if provider is None:
+            return '{"ok": false, "error": "unknown provider"}'
+        given = json.loads(str(values or "{}"))
+        for field_name in provider.ask:
+            if field_name not in given:
+                continue
+            value = str(given[field_name]).strip()
+            if not value:
+                continue
+            target = getattr(provider, field_name)
+            if target.startswith("$"):
+                core_config.set_env(target[1:], value)
+            else:
+                core_config.save({"providers": {provider.name: {field_name: value}}})
+        if "key" in given and str(given["key"]).strip():
+            key = str(given["key"]).strip()
+            if provider.key.startswith("$"):
+                core_config.set_env(provider.key[1:], key)
+            else:
+                core_config.save({"providers": {provider.name: {"key": key}}})
+        core_config.save({"providers": {provider.name: {"key": provider.key}}})
+        core_config.save({"provider": provider.name, "model": ""})
+        return '{"ok": true}'
+    except Exception as e:
+        return '{"ok": false, "error": "%s"}' % str(e).replace('"', "'")
+
+
+def models_list(name) -> str:
+    """The provider's model ids, fetched on the session's loop (the call blocks this Java
+    thread for a few seconds at most)."""
+    import concurrent.futures
+
+    future: concurrent.futures.Future = concurrent.futures.Future()
+
+    def fetch():
+        async def job():
+            try:
+                from extensions import llm
+
+                provider = llm.providers().get(str(name))
+                ids = await asyncio.wait_for(llm.models(provider), 30) if provider else []
+                future.set_result(json.dumps({"models": list(ids)}))
+            except Exception as e:
+                future.set_result(json.dumps({"models": [], "error": "%s: %s" % (type(e).__name__, e)}))
+
+        asyncio.ensure_future(job())
+
+    try:
+        if not schedule_on_loop(fetch):
+            return '{"models": [], "error": "the session is not running"}'
+        return future.result(45)
+    except Exception as e:
+        return '{"models": [], "error": "%s"}' % str(e).replace('"', "'")
+
+
+def model_set(model_id) -> str:
+    try:
+        from core import config as core_config
+
+        core_config.save({"model": str(model_id).strip()})
+        return '{"ok": true}'
+    except Exception as e:
+        return '{"ok": false, "error": "%s"}' % str(e).replace('"', "'")
+
+
 # --- The self-check: every function MainActivity may call on this module exists ---------------------
 
 JAVA_SURFACE = ("submit", "start", "reattach", "chat_busy", "new_chat", "set_thinking",
@@ -542,7 +657,9 @@ JAVA_SURFACE = ("submit", "start", "reattach", "chat_busy", "new_chat", "set_thi
                 "connectors_test", "connectors_refresh", "connectors_answer",
                 "tools_overview", "tools_set_enabled", "tools_search_config",
                 "tools_search_key", "memory_files", "memory_read", "memory_write",
-                "memory_delete", "memory_clear")
+                "memory_delete", "memory_clear",
+                "providers_list", "provider_fields", "provider_apply",
+                "models_list", "model_set")
 
 
 def _self_check() -> None:

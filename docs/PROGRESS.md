@@ -182,3 +182,21 @@ Crash fix (issue #17, real device):
 
 v0.17.1 (versionCode 20): the issue-#17 Sheet fix becomes its own patch release; releases
 increment by one from now on.
+
+v0.17.2 (versionCode 21) — provider & model moved out of the chat:
+- Typing /provider or /model in the chat ran a0lite's interactive picker as a chat turn the
+  Stop button cannot cancel, leaving the chat blocked. Both commands are now intercepted in
+  MainActivity.submit() and open the new Settings flow instead (Settings > Provider & model,
+  also reachable from the Settings list).
+- boot.py forwarders: providers_list, provider_fields (secret values never leave the phone),
+  provider_apply (secret fields to the environment via their $NAME placeholder, plain fields
+  to the provider's config entry, then provider+model saved), models_list (llm.models run on
+  the session's loop, 30 s cap, blocks the caller at most 45 s), model_set. JAVA_SURFACE
+  extended; boot.py now imports json at module level (providers_list failed without it).
+- MainActivity: filterListDialog (filter box, 48dp rows, current marked with a dot, optional
+  "Use typed value" button for model ids a provider does not list); providerSettings ->
+  providerFields (url/key inputs, secrets masked) -> providerModels (loading dialog, then
+  the model list). The welcome text no longer points at /provider.
+- Verified on host: providers_list returns 27 providers, provider_apply/model_set save (the
+  fcntl error without extensions.android loaded is a Windows-host-only artifact; the device
+  loads the wrap at boot). All six suites pass; build exit=0.

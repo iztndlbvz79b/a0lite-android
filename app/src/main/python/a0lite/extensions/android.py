@@ -1127,13 +1127,14 @@ def count_reasoning(call) -> None:
 @after("extensions.progress.line")
 def status_extras(call) -> None:
     """The status line carries the thinking level, and the reasoning tokens when the provider counted any."""
+    from core import ui  # bound on every path: a conditional import left ui unbound when
+    # reasoning tokens were 0 but a thinking level was set (UnboundLocalError at response end)
+
     line = call.result
     if not isinstance(line, str):
         return
     extras = []
     if _reasoning_tokens:
-        from core import ui
-
         extras.append(f"reasoning {ui.number(_reasoning_tokens)}")
     level = thinking()
     if level != "default":

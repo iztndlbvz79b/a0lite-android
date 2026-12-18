@@ -240,3 +240,14 @@ v0.17.3 (versionCode 22) — OK buttons on the pickers:
   mid-text-hexagon false-positive cases.
 - Pre-existing, NOT touched: peek() under-rows (bracket + raw output) still reach
   bridge.write; the hexagon guard never covered them.
+
+## v0.17.11 (30) - UnboundLocalError 'ui' at response end
+- Root cause (two independent investigators + reviewer): status_extras
+  (android.py) bound ui via "from core import ui" INSIDE "if _reasoning_tokens:",
+  making ui a local on every path; ui.paint was used outside that branch.
+  Trigger: _reasoning_tokens == 0 (provider sent no reasoning_tokens detail)
+  while a thinking level was set - UnboundLocalError when the status line was
+  written. Latent since v0.12.0; not introduced by v0.17.10.
+- Fix: import hoisted to the top of the function (bound on every path).
+- part14 covers all four combinations (tokens 0/positive x level default/set).
+- Repo-wide sweep found no other conditional-import-then-use case.

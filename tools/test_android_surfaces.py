@@ -447,9 +447,41 @@ def part13():
     check("13 normal output untouched", not android._is_call_row("total 42") and not android._is_call_row(""), "")
 
 
+def part14():
+    """status_extras (v0.17.11): the conditional 'from core import ui' left ui unbound
+    when reasoning tokens were 0 but a thinking level was set - UnboundLocalError."""
+    import extensions.android as android
+
+    real_tokens, real_thinking = android._reasoning_tokens, android.thinking
+
+    class Call:
+        result = "model / test-model"
+
+    def run(tokens, level):
+        android._reasoning_tokens = tokens
+        android.thinking = lambda: level
+        c = Call()
+        android.status_extras(c)
+        return c.result
+
+    try:
+        out = run(0, "high")
+        check("14 tokens 0 + level high: decorated, no UnboundLocalError", "high" in out, out)
+        out = run(1234, "default")
+        check("14 tokens 1234 + default: reasoning shown", "reasoning" in out and "1.2K" in out, out)
+        base = "model / test-model"
+        out = run(0, "default")
+        check("14 tokens 0 + default: line unchanged", out == base, out)
+        out = run(500, "max")
+        check("14 tokens 500 + max: both extras", "reasoning" in out and "max" in out, out)
+    finally:
+        android._reasoning_tokens = real_tokens
+        android.thinking = real_thinking
+
+
 PARTS = [(1, part1), (2, part2), (3, part3), (4, part4), (5, part5),
          (6, part6), (7, part7), (8, part8), (9, part9), (10, part10), (11, part11),
-         (12, part12), (13, part13)]
+         (12, part12), (13, part13), (14, part14)]
 
 
 def main():

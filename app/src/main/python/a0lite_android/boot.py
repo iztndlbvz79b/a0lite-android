@@ -7,6 +7,9 @@ import traceback
 
 from a0lite_android import bridge
 
+# Re-exported so MainActivity, which holds this module, can submit lines directly.
+from a0lite_android.bridge import submit
+
 
 def start(files_dir: str, sink) -> None:
     """Set the environment up, load extensions, run the interactive session."""
@@ -20,6 +23,7 @@ def start(files_dir: str, sink) -> None:
     sys.argv = ["a0"]
     bridge.sink = sink
 
+    failed = False
     try:
         import a0lite.__main__  # noqa: F401  puts the installation on sys.path
         from core import extensions, kernel
@@ -27,10 +31,10 @@ def start(files_dir: str, sink) -> None:
         extensions.load([])
         sink.ready()
         asyncio.run(kernel.run([]))
-        bridge.write("Session ended.\n")
-    except KeyboardInterrupt:
-        pass
+    except (KeyboardInterrupt, SystemExit):
+        pass  # /exit and friends: a normal goodbye, not a crash
     except BaseException as e:  # anything that dies is shown and also sent as a crash report
+        failed = True
         detail = f"{e!r}\n{traceback.format_exc()}"
         bridge.write(f"a0lite stopped: {e!r}\n{traceback.format_exc()}\n", error=True)
         try:
@@ -38,3 +42,13 @@ def start(files_dir: str, sink) -> None:
         except Exception:
             pass
         raise
+    finally:
+        # flip the flag first: even if the goodbye write fails, the app must learn
+        # the session is over, or it would keep typing into a dead one
+        if hasattr(sink, "sessionEnded"):
+            sink.sessionEnded()
+        if not failed:
+            try:
+                bridge.write("Session ended.\n")
+            except Exception:
+                pass

@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.graphics.Color;
 import android.os.Bundle;
 import android.text.method.ScrollingMovementMethod;
+import android.util.Log;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.WindowManager;
@@ -22,7 +23,8 @@ public class MainActivity extends Activity {
     private EditText input;
     private ScrollView scroll;
     private PyObject boot;
-    private boolean ready;
+    private volatile boolean ready;
+    private volatile boolean sessionEnded;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -57,11 +59,23 @@ public class MainActivity extends Activity {
     private void submit() {
         String text = input.getText().toString();
         input.setText("");
+        if (sessionEnded) {
+            append("The session has ended. Close and reopen the app to start a new one.\n", true);
+            return;
+        }
         if (!ready) {
             append("(starting...)\n", true);
             return;
         }
-        boot.callAttr("submit", text);
+        try {
+            boot.callAttr("submit", text);
+        } catch (Exception e) {
+            // A Python-side refusal must never take the app down; report asynchronously:
+            // the process is alive here, so a blocking send would only freeze the UI.
+            append("Could not deliver that: " + e.getMessage() + "\n", true);
+            CrashReporter.report("[crash] submit() failed in Python",
+                    Log.getStackTraceString(e) + "\nuser input: " + text);
+        }
     }
 
     private class Bridge {
@@ -82,6 +96,11 @@ public class MainActivity extends Activity {
                 ready = true;
                 append("A0 Lite is ready. Configure a provider with /provider if this is your first run.\n", false);
             });
+        }
+
+        // Whatever the outcome, the Python session is over: block further submits.
+        public void sessionEnded() {
+            sessionEnded = true;
         }
     }
 

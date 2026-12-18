@@ -2,6 +2,8 @@
 
 import asyncio
 import os
+import sys
+import traceback
 
 from core import config, ui
 from core.commands import command
@@ -67,10 +69,11 @@ async def choose_model(provider: llm.Provider) -> str | None:
     async def fill() -> None:  # the dialog is open while the list is fetched
         try:
             found = choice("", [(id, "") for id in await llm.models(provider)], config.load().get("model"))
-            box.choices, box.note = found.choices, "No models"
-            box.pick = None if box.text else found.pick  # what was typed meanwhile has its own first match
+            box.choices, box.pick = found.choices, (None if box.text else found.pick)  # what was typed meanwhile has its own first match
+            box.note = "" if found.choices else "No models were listed. You can type a model id and press Enter."
         except Exception as e:
-            box.note = f"Error: {e}"
+            box.note = f"Could not load models: {type(e).__name__}: {e}"
+            print(f"[a0lite-android] model list of {provider.name} failed\n{traceback.format_exc()}", file=sys.stderr)
         draw(box)
 
     filling = asyncio.create_task(fill())

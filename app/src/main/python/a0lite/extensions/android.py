@@ -18,6 +18,7 @@ from core import paths
 from core.extensions import wrap
 
 _OPEN = object()  # a dialog nobody completed yet
+MENU_ROWS = 20  # rows of a choice menu shown at once, as the terminal does
 
 
 @wrap("core.ui.write", order=-100)
@@ -100,41 +101,62 @@ async def android_run(call, proceed) -> str | None:
         return answer.strip() or None  # empty on a fresh input is a cancel
 
     typed_ok = box._extras.get("model.typed")  # the model dialog also takes an id not listed
-    while True:
-        rows = [box.label] if box.label else []
-        rows += [f"  {i}) {text}" + (f" - {desc}" if desc else "")
-                 for i, (text, desc) in enumerate(box.choices, 1)]
-        if not box.choices and box.note:
-            rows.append(box.note)
-        rows.append("Type a number, a value, or an id (empty to cancel):" if typed_ok
-                    else "Type a number or a value (empty to cancel):" if box.text
-                    else "Type a number (empty to cancel):")
-        bridge.write("\n".join(rows) + "\n")
-        answer = (await bridge.read_async()).strip()
-        if (result := taken()) is not _OPEN:
-            return result
-        if not answer:
-            return None
-        if box.on_key and box.on_key(box, answer):
-            continue  # the dialog took it, such as left/right, and stays open
-        index = None
-        if answer.isdecimal():
-            if 1 <= int(answer) <= len(box.choices):
-                index = int(answer) - 1
-        else:
-            for i, (text, _) in enumerate(box.choices):
-                if answer.lower() == text.lower():
-                    index = i
+    reader = None  # one pending read at a time; created lazily so no line is ever eaten
+    try:
+        while True:
+            rows = [box.label] if box.label else []
+            shown_choices = box.choices[:MENU_ROWS]
+            rows += [f"  {i}) {text}" + (f" - {desc}" if desc else "")
+                     for i, (text, desc) in enumerate(shown_choices, 1)]
+            if len(box.choices) > MENU_ROWS:
+                rows.append(f"  ... and {len(box.choices) - MENU_ROWS} more: type the exact name or id")
+            if not box.choices and box.note:
+                rows.append(box.note)
+            rows.append("Type a number, a value, or an id (empty to cancel):" if typed_ok
+                        else "Type a number or a value (empty to cancel):" if box.text
+                        else "Type a number (empty to cancel):")
+            bridge.write("\n".join(rows) + "\n")
+            shown = (list(box.choices), box.note)
+            while True:  # a line, or the dialog changing underneath (the list lands)
+                if reader is None:
+                    reader = asyncio.ensure_future(bridge.read_async())
+                await asyncio.wait({reader}, timeout=0.25)
+                if (result := taken()) is not _OPEN:
+                    # a line delivered in this same instant is dropped: only an external
+                    # completer (codex sign-in) races it here, and the line is not lost
+                    # data the user typed later - the next read starts fresh
+                    return result
+                if reader.done() or (list(box.choices), box.note) != shown:
                     break
-            if index is None and typed_ok:
-                return answer  # not listed, use as typed
-        if index is None:
-            bridge.write("Pick one of the numbers or values above.\n", error=True)
-            continue
-        box.pick = index
-        if box.on_key and box.on_key(box, "enter"):
-            continue  # the dialog took the pick, such as a plugin toggled, and stays open
-        return box.choices[index][0]
+            if not reader.done():
+                continue  # the fetch landed or failed: show it again, still waiting for a line
+            answer = reader.result().strip()
+            reader = None
+            if not answer:
+                return None
+            if box.on_key and box.on_key(box, answer):
+                continue  # the dialog took it, such as left/right, and stays open
+            index = None
+            if answer.isdecimal():
+                if 1 <= int(answer) <= len(box.choices):
+                    index = int(answer) - 1
+            else:
+                for i, (text, _) in enumerate(box.choices):
+                    if answer.lower() == text.lower():
+                        index = i
+                        break
+                if index is None and typed_ok:
+                    return answer  # not listed, use as typed
+            if index is None:
+                bridge.write("Pick one of the numbers or values above.\n", error=True)
+                continue
+            box.pick = index
+            if box.on_key and box.on_key(box, "enter"):
+                continue  # the dialog took the pick, such as a plugin toggled, and stays open
+            return box.choices[index][0]
+    finally:
+        if reader is not None and not reader.done():
+            reader.cancel()  # the bridge keeps a line sent meanwhile for the next read
 
 
 @wrap("core.config.locked", order=-100)

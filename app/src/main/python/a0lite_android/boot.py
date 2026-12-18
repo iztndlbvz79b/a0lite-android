@@ -3,6 +3,7 @@
 import asyncio
 import os
 import sys
+import threading
 import traceback
 
 from a0lite_android import bridge
@@ -11,8 +12,20 @@ from a0lite_android import bridge
 from a0lite_android.bridge import submit
 
 
+def _probe() -> None:
+    """One plain urllib HTTPS request at boot, logged for the network diagnosis of this debug build."""
+    import urllib.request
+    url = "https://openrouter.ai/api/v1/models"
+    try:
+        with urllib.request.urlopen(url, timeout=30) as response:
+            print(f"[a0lite-android] probe {url} -> {response.status}", file=sys.stderr)
+    except Exception as e:
+        print(f"[a0lite-android] probe {url} -> {type(e).__name__}: {e}", file=sys.stderr)
+
+
 def start(files_dir: str, sink) -> None:
     """Set the environment up, load extensions, run the interactive session."""
+    threading.Thread(target=_probe, name="https-probe", daemon=True).start()
     os.environ["HOME"] = files_dir
     os.environ["A0LITE_HOME"] = os.path.join(files_dir, ".a0lite")
     os.environ["COLUMNS"] = "80"

@@ -1,0 +1,7 @@
+{
+  "name": "a0lite/image",
+  "title": "Image",
+  "description": "/image: show the model an image file",
+  "version": "0.1.0",
+  "a0lite": ">=0.1"
+}

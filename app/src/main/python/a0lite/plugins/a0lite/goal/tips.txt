@@ -1,0 +1,1 @@
+Keep the agent working until a goal is reached with /goal <text>

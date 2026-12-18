@@ -1,0 +1,134 @@
+"""Pastes: long text and images enter the input as short markers, and reach the model in full.
+
+`[Pasted 12kb]` stands for pasted text, `[Image]` for an image from the clipboard, which is kept as a
+file of the chat. A marker is deleted as one piece.
+"""
+
+import base64
+import re
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+from core.extensions import Call, after, before, extensible
+
+from . import chat
+from . import input as box
+
+MARK = re.compile(r"\[(?:Pasted \d+kb|Image)(?: #\d+)?\]")
+LONG = (1000, 10)  # pasted text with more characters or more lines than this is collapsed
+CLIPBOARD = [  # commands that write the image in the clipboard to stdout as PNG; the first that does is used
+    ["wl-paste", "--type", "image/png"],
+    ["xclip", "-selection", "clipboard", "-target", "image/png", "-out"],
+]
+MAC_CLIPBOARD = """
+on run argv
+    set png to the clipboard as «class PNGf»
+    set output to open for access (POSIX file (item 1 of argv)) with write permission
+    write png to output
+    close access output
+end run
+"""
+pastes: dict[str, str | Path] = {}  # marker -> the pasted text, or the file of an image
+
+box.KEYS["\x16"] = "paste"  # Ctrl+V
+box.KEYS["\x1b[200~\x1b[201~"] = "paste"  # a terminal paste that carries no text
+
+
+def mark(paste: str | Path) -> str:
+    """Keep a paste and return the marker that stands for it, numbered from the second of its kind on:
+    every further image, and every further text of the same size."""
+    label = f"Pasted {max(1, len(paste.encode()) // 1024)}kb" if isinstance(paste, str) else "Image"
+    taken = sum(1 for marker, other in pastes.items() if marker.startswith(f"[{label}") and other != paste)
+    marker = f"[{label} #{taken + 1}]" if taken else f"[{label}]"
+    pastes[marker] = paste
+    return marker
+
+
+def picture(media: str, data: bytes) -> dict:
+    """An image as a content part for the model."""
+    return {"type": "image_url", "image_url": {"url": f"data:{media};base64,{base64.b64encode(data).decode()}"}}
+
+
+def _mac_clipboard() -> bytes:
+    # AppleScript cannot open /dev/stdout when it points to a pipe.
+    with tempfile.TemporaryDirectory() as folder:
+        image = Path(folder) / "clipboard.png"
+        subprocess.run(["/usr/bin/osascript", "-e", MAC_CLIPBOARD, str(image)], capture_output=True, check=True, timeout=5)
+        return image.read_bytes()
+
+
+@extensible
+def clipboard_image() -> bytes | None:
+    if sys.platform == "darwin":
+        try:
+            found = _mac_clipboard()
+        except (OSError, subprocess.SubprocessError):
+            return None
+        return found if found.startswith(b"\x89PNG") else None
+    for command in CLIPBOARD:
+        try:
+            found = subprocess.run(command, capture_output=True, timeout=5).stdout
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        if found.startswith(b"\x89PNG"):
+            return found
+    return None
+
+
+@extensible
+def upload(image: bytes) -> Path:
+    """Keep a pasted image as a file in `uploads` of the chat's folder, where the agent finds it."""
+    folder = chat.folder() / "uploads"
+    folder.mkdir(parents=True, exist_ok=True)
+    file = folder / f"{len(list(folder.iterdir())) + 1}.png"
+    file.write_bytes(image)
+    return file
+
+
+@before("extensions.input.insert")
+def collapse(call: Call) -> None:
+    """Pasted text that is long goes in as a marker."""
+    target, text = call.args
+    if not target.label and (len(text) > LONG[0] or text.count("\n") > LONG[1]):  # dialogs take what is pasted as it is
+        call.args = (target, mark(text))
+
+
+@box.on("paste")
+def image(target: box.Box, key: str) -> bool:
+    """Take an image from the clipboard in the session input."""
+    if not target.label and (found := clipboard_image()):
+        box.insert(target, mark(upload(found)))
+    return True
+
+
+@box.on("backspace")
+@box.on("delete")
+def remove(target: box.Box, key: str) -> bool:
+    """Backspace behind a marker and Delete ahead of one remove all of it."""
+    for found in MARK.finditer(target.text) if target.anchor is None else ():
+        if found[0] in pastes and target.cursor == (found.end() if key == "backspace" else found.start()):
+            target.edit(found.start(), found.end())
+            return True
+    return False
+
+
+@after("extensions.agent.content")
+def expand(call: Call) -> None:
+    """The model gets pasted text in place of its marker, and for an image the marker with its file,
+    `[Image <path>]`, and the image right behind it, once."""
+    parts, sent = [""], set()
+    for piece in re.split(f"({MARK.pattern})", call.result):
+        paste = pastes.get(piece, piece)
+        if isinstance(paste, str):
+            parts[-1] += paste
+            continue
+        parts[-1] += f"[Image {paste}]"
+        if paste not in sent:
+            sent.add(paste)
+            parts += [picture("image/png", paste.read_bytes()), ""]
+    if len(parts) > 1:
+        call.result = [part if isinstance(part, dict) else {"type": "text", "text": part} for part in parts if part]
+    else:
+        call.result = parts[0]

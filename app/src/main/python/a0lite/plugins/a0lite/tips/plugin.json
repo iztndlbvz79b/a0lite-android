@@ -1,0 +1,7 @@
+{
+  "name": "a0lite/tips",
+  "title": "Tips",
+  "description": "/tips: a tip under the line of a running answer, a new one every 10 seconds",
+  "version": "0.1.0",
+  "a0lite": ">=0.1"
+}

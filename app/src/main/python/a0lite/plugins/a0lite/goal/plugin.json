@@ -1,0 +1,7 @@
+{
+  "name": "a0lite/goal",
+  "title": "Goal",
+  "description": "/goal: an objective the agent is asked about after every turn until it rests",
+  "version": "0.1.0",
+  "a0lite": ">=0.1"
+}

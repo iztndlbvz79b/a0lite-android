@@ -1,0 +1,7 @@
+{
+  "name": "a0lite/transcript",
+  "title": "Transcript",
+  "description": "/transcript: the whole conversation with tool calls and their results",
+  "version": "0.1.0",
+  "a0lite": ">=0.1"
+}

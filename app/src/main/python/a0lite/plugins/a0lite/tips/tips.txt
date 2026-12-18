@@ -1,0 +1,24 @@
+Change how much of a tool call is shown with /verbosity
+Type while the agent works: Enter sends your message into the running turn
+Tab instead of Enter queues a message for after the running turn
+Esc during an answer asks whether to stop or pause it
+Shift+Enter starts a new line in the input box
+Type / to list all commands, Tab completes one
+Switch the model with /model and the provider with /provider
+Set how much the model thinks with /reasoning
+Free context by summarizing the conversation with /compact
+Set compaction and context limits with /context 150k 200k
+See how much context is in use with /context
+Continue a saved chat with /resume
+Start a new chat with /clear
+Go on where an interrupted answer stopped with /continue
+Name this chat with /title
+Choose what the status line shows with /statusline
+Give this folder a config of its own with /init
+Move the session to another folder with /cwd
+Browse or publish plugins at https://www.agent-zero.ai/p/lite/plugins/
+Turn plugins on and off with /plugins, tips among them
+See which config, plugins and skills apply here with /info
+Apply changed config and extensions with /reload
+Every command works in a shell too: a0lite model
+Add your own tips: one per line in tips.txt of a config folder. /tips lists all

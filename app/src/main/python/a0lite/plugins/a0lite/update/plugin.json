@@ -1,0 +1,7 @@
+{
+  "name": "a0lite/update",
+  "title": "Update",
+  "description": "/update: a newer A0 Lite is looked for in the background and offered at the next start",
+  "version": "0.1.0",
+  "a0lite": ">=0.1"
+}

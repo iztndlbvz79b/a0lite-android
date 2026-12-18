@@ -1,0 +1,7 @@
+{
+  "name": "a0lite/gemini",
+  "title": "Gemini",
+  "description": "Gemini as a provider, over the Gemini API of Google",
+  "version": "0.1.0",
+  "a0lite": ">=0.1"
+}

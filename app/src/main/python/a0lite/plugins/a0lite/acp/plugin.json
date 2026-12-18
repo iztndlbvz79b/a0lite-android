@@ -1,0 +1,7 @@
+{
+  "name": "a0lite/acp",
+  "title": "ACP",
+  "description": "acp: A0 Lite as an agent of the Agent Client Protocol, for editors and orchestrators",
+  "version": "0.1.0",
+  "a0lite": ">=0.1"
+}

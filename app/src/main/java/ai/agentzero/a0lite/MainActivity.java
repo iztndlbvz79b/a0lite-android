@@ -1,0 +1,94 @@
+package ai.agentzero.a0lite;
+
+import android.app.Activity;
+import android.graphics.Color;
+import android.os.Bundle;
+import android.text.method.ScrollingMovementMethod;
+import android.view.KeyEvent;
+import android.view.View;
+import android.view.WindowManager;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.ScrollView;
+import android.widget.TextView;
+
+import com.chaquo.python.PyObject;
+import com.chaquo.python.Python;
+import com.chaquo.python.android.AndroidPlatform;
+
+public class MainActivity extends Activity {
+
+    private TextView output;
+    private EditText input;
+    private ScrollView scroll;
+    private PyObject boot;
+    private boolean ready;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        setContentView(R.layout.activity_main);
+        output = findViewById(R.id.output);
+        input = findViewById(R.id.input);
+        scroll = findViewById(R.id.scroll);
+        Button send = findViewById(R.id.send);
+        output.setMovementMethod(new ScrollingMovementMethod());
+
+        send.setOnClickListener(v -> submit());
+        input.setOnEditorActionListener((v, actionId, event) -> {
+            if (event != null && event.getAction() == KeyEvent.ACTION_DOWN
+                    && event.getKeyCode() == KeyEvent.KEYCODE_ENTER) {
+                submit();
+                return true;
+            }
+            return false;
+        });
+
+        if (!Python.isStarted()) {
+            Python.start(new AndroidPlatform(getApplicationContext()));
+        }
+        Bridge bridge = new Bridge();
+        boot = Python.getInstance().getModule("a0lite_android.boot");
+        new Thread(() -> boot.callAttr("start", getFilesDir().getAbsolutePath(), bridge), "a0lite").start();
+    }
+
+    private void submit() {
+        String text = input.getText().toString();
+        input.setText("");
+        if (!ready) {
+            append("(starting...)\n", true);
+            return;
+        }
+        boot.callAttr("submit", text);
+    }
+
+    private class Bridge {
+        // Called from Python on its own thread; all UI updates hop to the UI thread.
+        public void write(final String text, final boolean error) {
+            runOnUiThread(() -> append(text, error));
+        }
+
+        public void ready() {
+            runOnUiThread(() -> {
+                ready = true;
+                append("A0 Lite is ready. Configure a provider with /provider if this is your first run.\n", false);
+            });
+        }
+    }
+
+    private void append(final String text, final boolean error) {
+        if (text.isEmpty()) {
+            return;
+        }
+        output.append(text);
+        int color = error ? 0xFFF38BA8 : 0xFFE6E9EF;
+        if (error) {
+            int start = output.length() - text.length();
+            if (start < 0) {
+                start = 0;
+            }
+            output.setTextColor(color);
+        }
+        scroll.post(() -> scroll.fullScroll(View.FOCUS_DOWN));
+    }
+}

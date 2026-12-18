@@ -1,0 +1,7 @@
+{
+  "name": "a0lite/heal",
+  "title": "Heal",
+  "description": "A reply the model got wrong is asked for again, so the turn goes on",
+  "version": "0.1.0",
+  "a0lite": ">=0.1"
+}

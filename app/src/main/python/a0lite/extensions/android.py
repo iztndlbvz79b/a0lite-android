@@ -446,9 +446,9 @@ class _PipeShell:
         global _note_shown
         if not _note_shown:
             _note_shown = True
-            self.text += (f"[This device has no pseudo-terminal ({self.reason}): commands run through pipes, "
-                          "one process per command. Output, answers and exit codes work; full-screen programs "
-                          "and programs that read keys without Enter do not.]\n")
+            bridge.note(f"This device has no pseudo-terminal ({self.reason}): commands run through pipes, "
+                        "one process per command. Output, answers and exit codes work; full-screen programs "
+                        "and programs that read keys without Enter do not.")
         try:
             proc = await asyncio.create_subprocess_exec(
                 *_argv(command),

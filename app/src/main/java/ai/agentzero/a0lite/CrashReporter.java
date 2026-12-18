@@ -260,6 +260,45 @@ public final class CrashReporter {
         if (title.length() > 256) {
             title = title.substring(0, 253) + "..."; // GitHub rejects longer titles
         }
+        boolean delivered = false;
+        // One retry: a transient network blip at the moment of a crash should not lose the
+        // report. A dying (blocking) thread keeps the SHORT timeouts on both attempts so the
+        // worst case stays near the old one (~13 s) instead of tripling; a background thread
+        // can afford normal timeouts twice.
+        for (int attempt = 0; attempt < 2 && !delivered; attempt++) {
+            delivered = sendOnce(title, body, blocking);
+            if (!delivered && blocking) {
+                try {
+                    Thread.sleep(500);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+            }
+        }
+        if (delivered && blocking) {
+            // A delivered report from a DYING thread means the marker no longer has to speak
+            // for this process, on whichever attempt delivered. Living-process reports (thread
+            // deaths, unclean exits) must not clear it: the process stays up and may still
+            // need the marker after a later death.
+            java.io.File marker = markerFile;
+            if (marker != null) {
+                try {
+                    marker.delete();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+        if (!delivered) {
+            synchronized (CrashReporter.class) {
+                lastSignature = ""; // the send failed: let the same crash report again
+            }
+        }
+    }
+
+    /** One attempt to POST the report. True when GitHub accepted it. */
+    private static boolean sendOnce(String title, String body, boolean quick) {
+        boolean delivered = false;
         HttpURLConnection conn = null;
         try {
             conn = (HttpURLConnection) new URL("https://api.github.com/repos/" + repo + "/issues")
@@ -268,8 +307,8 @@ public final class CrashReporter {
             conn.setRequestProperty("Authorization", "Bearer " + token);
             conn.setRequestProperty("Accept", "application/vnd.github+json");
             conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
-            conn.setConnectTimeout(blocking ? 6_000 : 10_000);
-            conn.setReadTimeout(blocking ? 6_000 : 15_000);
+            conn.setConnectTimeout(quick ? 6_000 : 10_000);
+            conn.setReadTimeout(quick ? 6_000 : 15_000);
             conn.setDoOutput(true);
             String json = "{\"title\":" + jstr(title) + ",\"body\":" + jstr(body)
                     + ",\"labels\":[\"crash\"]}";
@@ -282,28 +321,15 @@ public final class CrashReporter {
             if (code < 200 || code >= 300) {
                 throw new java.io.IOException("GitHub Issues answered HTTP " + code);
             }
-            // A delivered report from a DYING thread means the marker no longer has to speak
-            // for this process. Living-process reports (thread deaths, unclean exits) must not
-            // clear it: the process stays up and may still need the marker after a later death.
-            if (blocking) {
-                java.io.File marker = markerFile;
-                if (marker != null) {
-                    try {
-                        marker.delete();
-                    } catch (Throwable ignored) {
-                    }
-                }
-            }
+            delivered = true;
         } catch (Throwable e) {
             android.util.Log.w("CrashReporter", "crash report not delivered", e);
-            synchronized (CrashReporter.class) {
-                lastSignature = ""; // the send failed: let the same crash report again
-            }
         } finally {
             if (conn != null) {
                 conn.disconnect();
             }
         }
+        return delivered;
     }
 
     private static String jstr(String s) {

@@ -1,0 +1,63 @@
+# a0lite Android — UI style guide (v0.13)
+
+Design source: Figma file "a0lite Android — v0.13 UI"
+(https://www.figma.com/design/gtAqFoQF9BKR4cdVoz56Hx), frames on page *Screens*:
+`Chat / v0.13`, `Skills / v0.13`, `Instructions / v0.13`, `States / v0.13`.
+This document is the flattened token list the implementation follows.
+
+## Palette
+
+| Token | Hex | Used for |
+|---|---|---|
+| bg0 | `#0B0E14` | app background |
+| card | `#11151C` | tool/thinking card background |
+| output-well | `#161C26` | command output well inside a card, inputs |
+| stroke | `#232B38` | 1px dividers, card and well borders |
+| text | `#D8DEE9` | default text, agent reply body |
+| muted | `#8A94A6` | status lines, meta text, arrows, exit lines |
+| red | `#F87171` | errors, non-zero exits, timeouts |
+| blue | `#7AA2F7` | user echo `›` lines, links |
+| green | `#4ADE80` | success ticks, selected tab, plan button |
+| yellow | `#F9E2AF` | warnings (timeouts use red, warnings this) |
+| purple | `#C4B5FD` | thinking blocks (header and body) |
+
+Selected tab text is `green` (matches the `OK_COLOR` accent used by the welcome
+line and chips); `tab-link #89B4FA` stays reserved for in-text links only.
+
+## Type
+
+- Chat body: Roboto, 15 sp (small 13 / medium 15 / large 17 via the Aa control).
+- Cards, code, tool lines: Roboto Mono. Card header 13 sp, output 12 sp.
+- Status ("Done ✔") 12 sp muted; system notes 12 sp muted italic.
+
+## Spacing and shape
+
+- Screen padding 12 dp; gap between turns 8 dp (blank line in the buffer).
+- Cards: radius 8 dp, padding 10 dp h / 6 dp v; output well radius 6 dp, padding 8 dp.
+- Divider: 1 dp, `stroke`, full width.
+- Chips (thinking level, Build/Plan): height 32 dp, radius 16 dp, 12 sp text,
+  selected = filled `card` with accent text; unselected = `bg0` with `muted`.
+
+## Tap targets
+
+- Minimum interactive height 48 dp (card headers, buttons, list rows, tab bar:
+  the tab row is 48 dp tall — 14 dp vertical padding around 13 sp text).
+- Card header is one 48 dp row: `▸ $ command…  ✓ 0 · 1.2s`. Tap toggles;
+  long-press expands/collapses all cards.
+- Copy buttons: ≥ 40 dp tall combined padding, on the card body only when open.
+
+## States
+
+- Card running: open, arrow `⬡`, outcome "running…", output streaming.
+- Card done (exit 0): closed by default, `▸`, green `✓ 0 · t`.
+- Card failed: open, `✗ exit N` red; timed out shows `✗ ⏱ timed out`.
+- Thinking: purple header `Thinking (N s)`, body = reasoning text, or
+  "No reasoning text returned by this model" when the model sent none.
+- Show-more: `▸ show N more lines` in `tab-link` under a 10-line preview.
+
+## Rules
+
+- One view per block; folding changes visibility only — never re-appends text.
+- Every block (echo, reply, status, note) starts on its own line.
+- Secrets (`sk-…`, Bearer tokens, `*_API_KEY` values) are redacted from every
+  block, reasoning text and crash reports before render or send.

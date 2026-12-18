@@ -97,6 +97,18 @@ def write_status(text: str) -> None:
         except AttributeError:
             write(text)
 
+
+def note(text: str) -> None:
+    """A one-time system note (dim, its own line), never mixed into a command's output."""
+    if sink is None:
+        return
+    text = _clean(text)
+    if text.strip():
+        try:
+            sink.note(redact(text))
+        except AttributeError:
+            write(text)
+
 _waiters: list[tuple[asyncio.Future, object]] = []  # loops waiting in read_async, with their futures
 _lock = threading.Lock()  # submit runs on the app's thread, read_async on the loop's
 

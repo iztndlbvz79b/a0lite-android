@@ -153,9 +153,13 @@ public class MainActivity extends Activity {
     private boolean atBottom = true;
     private String lastUserText; // for the retry action under the last reply // the user reads the latest: new output may scroll
     private static int thinkSeq = 0; // static: a rotation replays old "think#N" ids, so counting must not restart
+    private boolean replaying; // true while the transcript is being rebuilt: entrances stay off
     private boolean planOffered; // one switch-to-Build button per turn
 
     private final Handler ticker = new Handler(Looper.getMainLooper());
+    private android.animation.ValueAnimator pulseAnim; // the thinking label's breathing
+    private android.animation.ValueAnimator floatAnim; // the home logo's gentle float
+    private GradientDrawable pillField; // the composer pill's outline, swapped on focus
     private static long thinkingSince; // static: a rotation mid-thinking keeps the timer, instead of aging 55 years
     private final Runnable tick = new Runnable() {
         public void run() {
@@ -295,6 +299,11 @@ public class MainActivity extends Activity {
         findViewById(R.id.instructions_reset).setOnClickListener(v -> resetInstructions());
         findViewById(R.id.skill_add).setOnClickListener(v -> addSkillDialog());
 
+        sendButton.setOnTouchListener((v, ev) -> { // scale feedback only; never consumes the click
+            int a = ev.getActionMasked();
+            Motion.press(v, a != android.view.MotionEvent.ACTION_UP && a != android.view.MotionEvent.ACTION_CANCEL);
+            return false;
+        });
         sendButton.setOnClickListener(v -> submit());
 
         if (!Python.isStarted()) {
@@ -381,6 +390,13 @@ public class MainActivity extends Activity {
         if (inputPill != null) {
             inputPill.setBackground(field);
         }
+        pillField = field;
+        input.setOnFocusChangeListener((v, has) -> { // the pill lights up purple while typing
+            if (pillField != null) {
+                pillField.setStroke(dip(1), has ? Theme.ACCENT : STROKE());
+                inputPill.invalidate();
+            }
+        });
         input.setTextColor(TEXT_COLOR());
         input.setHintTextColor(MUTED_COLOR());
         ImageView attach = findViewById(R.id.attach);
@@ -475,6 +491,14 @@ public class MainActivity extends Activity {
                 + (Theme.isDark(this) && prefs.getBoolean(Theme.PREF_PURE_BLACK, false)
                         ? " + pure black" : ""), v -> cycleFontSize());
         settingsAdd("Font size", "Small, medium (16sp), large", v -> cycleFontSize());
+        boolean motionOn = Motion.enabled(this);
+        settingsAdd("Motion", motionOn ? "Full: entrances, pulses, transitions"
+                : "Reduced: instant transitions (system or app setting)", v -> {
+            prefs.edit().putString(Motion.PREF_MOTION, motionOn ? "reduced" : "full").apply();
+            android.widget.Toast.makeText(this, motionOn ? "Motion reduced" : "Motion full",
+                    android.widget.Toast.LENGTH_SHORT).show();
+            showPage(4);
+        });
         settingsAdd("Default thinking level", labelOf(prefs.getString(PREF_THINKING, "default")),
                 v -> thinkingDialog());
         settingsAdd("Connector tool timeout", prefs.getInt(PREF_TOOL_TIMEOUT, 60) + " seconds",
@@ -938,7 +962,12 @@ public class MainActivity extends Activity {
 
     private void stopThinking() {
         ticker.removeCallbacks(tick);
+        if (pulseAnim != null) {
+            pulseAnim.cancel();
+            pulseAnim = null;
+        }
         if (workIndicator != null) {
+            workIndicator.setAlpha(1f);
             workIndicator.setText("");
             workIndicator.setCompoundDrawables(null, null, null, null); // the icon must not linger without its label
         }
@@ -989,20 +1018,27 @@ public class MainActivity extends Activity {
         if (drawer == null) {
             return;
         }
-        long duration = reducedMotion() ? 0 : 180;
+        long duration = reducedMotion() ? 0 : Motion.SMALL;
         drawer.animate().translationX(open ? 0 : -drawer.getWidth()).setDuration(duration).start();
         drawerScrim.setVisibility(open ? View.VISIBLE : View.GONE);
         if (open) {
             drawerScrim.setAlpha(0f);
             drawerScrim.animate().alpha(1f).setDuration(duration).start();
+            if (Motion.enabled(this)) { // rows arrive with a slight stagger
+                int i = 0;
+                for (int c = 0; c < drawer.getChildCount(); c++) {
+                    View row = drawer.getChildAt(c);
+                    row.postDelayed(() -> Motion.enter(row, 6, Motion.SMALL), i * 30L);
+                    i++;
+                }
+            }
             refreshHistory();
         }
     }
 
-    /** Whether the system "remove animations" setting asks for no transitions (item 43). */
+    /** Motion off: the system "remove animations" setting or the in-app toggle (item 43). */
     private boolean reducedMotion() {
-        return android.provider.Settings.Global.getFloat(getContentResolver(),
-                android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f;
+        return !Motion.enabled(this);
     }
 
     /** The overflow menu of the top bar (item 31). */
@@ -3037,6 +3073,17 @@ public class MainActivity extends Activity {
         leadingIcon(workIndicator, R.drawable.ic_thinking, THINK_COLOR(), 13);
         ticker.removeCallbacks(tick);
         ticker.post(tick);
+        if (Motion.enabled(this)) { // a quiet breathing of the label; the ticker still owns text and icon
+            if (pulseAnim != null) {
+                pulseAnim.cancel();
+            }
+            pulseAnim = android.animation.ValueAnimator.ofFloat(1f, 0.55f);
+            pulseAnim.setDuration(900);
+            pulseAnim.setRepeatCount(android.animation.ValueAnimator.INFINITE);
+            pulseAnim.setRepeatMode(android.animation.ValueAnimator.REVERSE);
+            pulseAnim.addUpdateListener(a -> workIndicator.setAlpha((float) a.getAnimatedValue()));
+            pulseAnim.start();
+        }
     }
 
     private static boolean emptyReasoningNoted; // the "no reasoning text" line goes out once
@@ -3101,10 +3148,15 @@ public class MainActivity extends Activity {
     private void replaySegments() {
         markdown = new Md();
         mdBlock = null;
-        synchronized (SEGMENTS) {
-            for (String[] segment : SEGMENTS) {
-                paint(segment);
+        replaying = true; // restored rows join silently: no entrance animation over a whole transcript
+        try {
+            synchronized (SEGMENTS) {
+                for (String[] segment : SEGMENTS) {
+                    paint(segment);
+                }
             }
+        } finally {
+            replaying = false;
         }
         CharSequence rest = markdown.flush(); // a reply that ended inside a fence renders whole again
         if (rest.length() > 0) {
@@ -3182,6 +3234,45 @@ public class MainActivity extends Activity {
         }
         boolean empty = chatList == null || chatList.getChildCount() == 0;
         emptyState.setVisibility(empty ? View.VISIBLE : View.GONE);
+        if (empty) { // welcome pieces arrive in a short stagger; the logo floats gently
+            startHomeMotion();
+            View welcome = findViewById(R.id.empty_welcome);
+            View provider = findViewById(R.id.empty_provider);
+            if (welcome != null) Motion.enter(welcome, 8, Motion.ENTRANCE);
+            if (provider != null) {
+                provider.postDelayed(() -> Motion.enter(provider, 8, Motion.ENTRANCE), 80);
+            }
+        } else {
+            stopHomeMotion();
+        }
+    }
+
+    /** The home logo drifts a few dp up and down; only when motion is on. */
+    private void startHomeMotion() {
+        if (floatAnim != null) {
+            return;
+        }
+        View logo = findViewById(R.id.empty_logo);
+        if (logo == null || !Motion.enabled(this)) {
+            return;
+        }
+        floatAnim = android.animation.ValueAnimator.ofFloat(0f, 1f);
+        floatAnim.setDuration(Motion.FLOAT);
+        floatAnim.setRepeatCount(android.animation.ValueAnimator.INFINITE);
+        floatAnim.setRepeatMode(android.animation.ValueAnimator.REVERSE);
+        floatAnim.setInterpolator(new android.view.animation.AccelerateDecelerateInterpolator());
+        floatAnim.addUpdateListener(a -> {
+            float t = (float) a.getAnimatedValue();
+            logo.setTranslationY((float) Math.sin(t * Math.PI) * 4f);
+        });
+        floatAnim.start();
+    }
+
+    private void stopHomeMotion() {
+        if (floatAnim != null) {
+            floatAnim.cancel();
+            floatAnim = null;
+        }
     }
 
     /** The top-bar title: the conversation's first words, "A0 Lite" until then (item 31). */
@@ -3344,6 +3435,9 @@ public class MainActivity extends Activity {
         if (segment != null) {
             blockOf.put(segment, view);
         }
+        if (!replaying) {
+            Motion.enter(view, 8, Motion.ENTRANCE); // a new message fades and slides in
+        }
     }
 
     // --- Tool cards: real views -------------------------------------------------------------------
@@ -3352,6 +3446,7 @@ public class MainActivity extends Activity {
      * body view. Folding changes visibility only — it never re-appends text to the chat, which
      * is what doubled the content before. */
     private class ToolCard extends LinearLayout {
+        boolean foldWasOpen; // the body's last applied visibility, for fold-transition detection
         final CardState st; // everything shown is decided here, host-tested in CardStateTest
         final ImageView arrow; // a tinted vector: chevron right/down, or the spinner while running
         final ImageView cmdCopy, outCopy; // 40dp-tap icon buttons in the header row, open cards only
@@ -3447,6 +3542,14 @@ public class MainActivity extends Activity {
             title.setTextColor(st.thinking() ? THINK_COLOR() : TEXT_COLOR());
             boolean open = st.bodyVisible();
             body.setVisibility(open ? View.VISIBLE : View.GONE);
+            boolean foldOpen = open && !foldWasOpen; // only the closed->open transition animates
+            foldWasOpen = open;
+            if (foldOpen && !replaying && Motion.enabled(MainActivity.this)) {
+                body.setAlpha(0f); // a brief fade in; closing and plain re-paints stay instant
+                body.animate().alpha(1f).setDuration(Motion.SMALL).start();
+            } else {
+                body.setAlpha(1f);
+            }
             outputView.setText(st.thinking() ? st.thinkingText() : st.visibleOutput());
             outputView.setTextColor(st.thinking() ? THINK_COLOR() : TEXT_COLOR());
             int more = st.moreLines();
@@ -3773,6 +3876,11 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        stopHomeMotion();
+        if (pulseAnim != null) {
+            pulseAnim.cancel();
+            pulseAnim = null;
+        }
         super.onDestroy();
         addDialog = null;
         if (isFinishing()) { // a real exit, not a rotation: the session will not clean up after itself

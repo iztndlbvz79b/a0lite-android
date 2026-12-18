@@ -251,3 +251,7 @@ v0.17.3 (versionCode 22) — OK buttons on the pickers:
 - Fix: import hoisted to the top of the function (bound on every path).
 - part14 covers all four combinations (tokens 0/positive x level default/set).
 - Repo-wide sweep found no other conditional-import-then-use case.
+
+## v0.17.13 (versionCode 32) - Motion design pass (UI only)
+DONE: Motion.java (durations, easing, reduced-motion gate: system ANIMATOR_DURATION_SCALE + in-app Settings > Motion pref). MainActivity: replay-safe message entrance (replaying flag), thinking pulse (cancel-safe), home logo float (id empty_logo, cancelled in onDestroy), empty-state stagger, composer focus border (pillField) + send press feedback (non-consuming touch), drawer row stagger, card fold-open fade (transition-gated, replay-exempt). themes.xml: AppDialog + DialogMotion fade/scale window anims; anim/dialog_in.xml, dialog_out.xml. Reviewer findings fixed: pulseAnim leak on onDestroy + double-start; fold fade fires only on closed->open of live cards. Tests: all 6 suites + emoji lint PASS, assembleDebug exit=0.
+NOT RUN HERE (phone checklist): device animation feel, reduced-motion on device, streaming smoothness, TalkBack during animations.

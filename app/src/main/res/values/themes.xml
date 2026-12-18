@@ -5,6 +5,17 @@
         <item name="android:statusBarColor">#11111B</item>
         <item name="android:navigationBarColor">#11111B</item>
         <item name="android:colorAccent">#B69CFF</item>
+        <item name="android:alertDialogTheme">@style/AppDialog</item>
+        <item name="android:dialogTheme">@style/AppDialog</item>
+    </style>
+    <style name="AppDialog" parent="@android:style/Theme.Material.Dialog.Alert">
+        <item name="android:colorAccent">#B69CFF</item>
+        <item name="android:windowAnimationStyle">@style/DialogMotion</item>
+    </style>
+    <!-- Dialog motion: short fade and scale; the bottom sheet keeps its own anim. -->
+    <style name="DialogMotion">
+        <item name="android:windowEnterAnimation">@anim/dialog_in</item>
+        <item name="android:windowExitAnimation">@anim/dialog_out</item>
     </style>
     <style name="DrawerRow">
         <item name="android:layout_width">match_parent</item>

@@ -78,6 +78,28 @@ def main():
     android._probe_cache = None
     android._missing_tools.clear()
 
+    # --- Section E: theme tokens meet their contrast targets -------------------------------
+    def _lum(c):
+        vals = [(c >> s & 255) / 255 for s in (16, 8, 0)]
+        f = lambda v: v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4
+        return 0.2126 * f(vals[0]) + 0.7152 * f(vals[1]) + 0.0722 * f(vals[2])
+
+    def _ratio(a, b):
+        la, lb = _lum(a), _lum(b)
+        hi, lo = max(la, lb), min(la, lb)
+        return (hi + 0.05) / (lo + 0.05)
+
+    dark_pairs = {"text/bg": (0xE6E6E6, 0x15171E), "text/surface": (0xE6E6E6, 0x1D2029),
+                  "text/user": (0xE6E6E6, 0x262A36), "dim/bg": (0x9AA0AE, 0x15171E),
+                  "accent/bg": (0x8FE3A0, 0x15171E), "error/bg": (0xF28B82, 0x15171E),
+                  "link/bg": (0x8AB4F8, 0x15171E)}
+    light_pairs = {"text/bg": (0x1A1A1A, 0xFAFAF8), "text/user": (0x1A1A1A, 0xE5E3DF),
+                   "dim/bg": (0x5F6672, 0xFAFAF8), "accent/bg": (0x1E7A38, 0xFAFAF8),
+                   "error/bg": (0xB3261E, 0xFAFAF8), "link/bg": (0x1A5FB8, 0xFAFAF8)}
+    for name, (fg, bg) in {**{f"dark {k}": v for k, v in dark_pairs.items()},
+                           **{f"light {k}": v for k, v in light_pairs.items()}}.items():
+        check(f"contrast {name} >= 4.5", _ratio(fg, bg) >= 4.5)
+
     print("host_tests " + ("PASS" if failures == 0 else f"FAIL ({failures})"))
     return 0 if failures == 0 else 1
 

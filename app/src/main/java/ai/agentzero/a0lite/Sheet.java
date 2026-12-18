@@ -42,7 +42,7 @@ public class Sheet {
         LinearLayout root = new LinearLayout(context);
         root.setOrientation(LinearLayout.VERTICAL);
         GradientDrawable panel = new GradientDrawable();
-        panel.setColor(MainActivity.CARD_BG);
+        panel.setColor(Theme.SURFACE);
         panel.setCornerRadius(radius);
         root.setBackground(panel);
         int side = dp(context, 8); // the compact-card padding: 8dp horizontal, 4dp vertical
@@ -52,7 +52,7 @@ public class Sheet {
         title.setText(model.title);
         title.setTextSize(13);
         title.setTypeface(Typeface.DEFAULT_BOLD);
-        title.setTextColor(MainActivity.MUTED_COLOR);
+        title.setTextColor(Theme.DIM);
         title.setMinHeight(dp(context, 40));
         title.setGravity(Gravity.CENTER_VERTICAL);
         title.setPadding(dp(context, 12), dp(context, 8), dp(context, 12), dp(context, 4));
@@ -69,7 +69,7 @@ public class Sheet {
             line.setMinimumHeight(dp(context, 48)); // the tap target
             line.setPadding(dp(context, 12), 0, dp(context, 12), 0);
             GradientDrawable ripple = new GradientDrawable();
-            ripple.setColor(MainActivity.CARD_OUT_BG);
+            ripple.setColor(Theme.SURFACE_WELL);
             ripple.setCornerRadius(dp(context, 8));
             line.setBackground(ripple);
 
@@ -79,13 +79,13 @@ public class Sheet {
             TextView label = new TextView(context);
             label.setText(row.label);
             label.setTextSize(15);
-            label.setTextColor(MainActivity.TEXT_COLOR);
+            label.setTextColor(Theme.TEXT);
             label.setSingleLine(true);
             text.addView(label);
             TextView sub = new TextView(context);
             sub.setText(row.sublabel);
             sub.setTextSize(11);
-            sub.setTextColor(MainActivity.MUTED_COLOR);
+            sub.setTextColor(Theme.DIM);
             sub.setMaxLines(2);
             sub.setPadding(0, dp(context, 1), 0, 0);
             text.addView(sub);
@@ -95,7 +95,7 @@ public class Sheet {
 
             ImageView check = new ImageView(context);
             check.setImageResource(R.drawable.ic_check);
-            check.setColorFilter(MainActivity.OK_COLOR);
+            check.setColorFilter(Theme.ACCENT);
             check.setContentDescription(row.label + " selected");
             check.setVisibility(isCurrent ? View.VISIBLE : View.GONE);
             LinearLayout.LayoutParams checkSize = new LinearLayout.LayoutParams(
@@ -119,7 +119,7 @@ public class Sheet {
             TextView dim = new TextView(context);
             dim.setText(note);
             dim.setTextSize(11);
-            dim.setTextColor(MainActivity.MUTED_COLOR);
+            dim.setTextColor(Theme.DIM);
             dim.setPadding(dp(context, 12), dp(context, 4), dp(context, 12), dp(context, 2));
             root.addView(dim);
         }
@@ -127,7 +127,7 @@ public class Sheet {
         TextView cancel = new TextView(context);
         cancel.setText("Cancel");
         cancel.setTextSize(13);
-        cancel.setTextColor(MainActivity.MUTED_COLOR);
+        cancel.setTextColor(Theme.DIM);
         cancel.setGravity(Gravity.CENTER);
         cancel.setMinHeight(dp(context, 48));
         cancel.setPadding(dp(context, 12), 0, dp(context, 12), 0);

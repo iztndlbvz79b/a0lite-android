@@ -59,19 +59,20 @@ import org.json.JSONObject;
 
 public class MainActivity extends Activity {
 
-    // The palette of docs/ui-style.md (designed in Figma, file "a0lite Android — v0.13 UI").
-    static final int BG0 = 0xFF0B0E14;          // the screen
-    static final int CARD_BG = 0xFF11151C;      // cards, chips, pills
-    static final int CARD_OUT_BG = 0xFF161C26;  // the output well inside a card, code blocks
-    static final int STROKE = 0xFF232B38;       // card borders, dividers
-    static final int TEXT_COLOR = 0xFFD8DEE9;   // normal output
-    static final int MUTED_COLOR = 0xFF8A94A6;  // status lines, hints, dim
-    static final int ERROR_COLOR = 0xFFF87171;  // errors and failed exits only
-    static final int ECHO_COLOR = 0xFF7AA2F7;   // what the user said, echoed
-    static final int OK_COLOR = 0xFF4ADE80;     // success, the active tab, actions
-    static final int WARN_COLOR = 0xFFF9E2AF;   // thinking level, plan, timeouts
-    static final int THINK_COLOR = 0xFFC4B5FD;  // the model's reasoning
-    static final int TAB_COLOR = 0xFF89B4FA;    // links and copy affordances
+    // The palette is the theme tokens of Theme.java (section E): dark default, light and
+    // pure black switchable in Settings. These shorthands exist for the many call sites.
+    private static int BG0() { return Theme.BG; }
+    private static int CARD_BG() { return Theme.SURFACE; }
+    private static int CARD_OUT_BG() { return Theme.SURFACE_WELL; }
+    private static int STROKE() { return Theme.BORDER; }
+    private static int TEXT_COLOR() { return Theme.TEXT; }
+    private static int MUTED_COLOR() { return Theme.DIM; }
+    private static int ERROR_COLOR() { return Theme.ERROR; }
+    private static int ECHO_COLOR() { return Theme.LINK; }
+    private static int OK_COLOR() { return Theme.ACCENT; }
+    private static int WARN_COLOR() { return Theme.WARN; }
+    private static int THINK_COLOR() { return Theme.THINK; }
+    private static int TAB_COLOR() { return Theme.LINK; }
 
     private static final String WELCOME = "A0 Lite is ready. Configure a provider with /provider if this is your first run.";
 
@@ -127,7 +128,7 @@ public class MainActivity extends Activity {
     private boolean instructionsDirty;
     private boolean loadingInstructions; // true while the editor is filled from disk, not typed in
 
-    private static final int[] FONT_SIZES = {13, 15, 17}; // sp, small to large; remembered
+    private static final int[] FONT_SIZES = {14, 16, 18}; // sp, small to large; 16sp body default
     private static final String PREFS = "ui";
     private static final String PREF_FONT = "font_size";
     private static final String PREF_THINKING = "thinking";
@@ -148,7 +149,7 @@ public class MainActivity extends Activity {
             }
             long seconds = (System.currentTimeMillis() - thinkingSince) / 1000;
             workIndicator.setText("Thinking… " + seconds + "s");
-            leadingIcon(workIndicator, R.drawable.ic_thinking, THINK_COLOR, 13);
+            leadingIcon(workIndicator, R.drawable.ic_thinking, THINK_COLOR(), 13);
             ticker.postDelayed(this, 1000);
         }
     };
@@ -164,7 +165,11 @@ public class MainActivity extends Activity {
         if (savedInstanceState != null) {
             pendingSkillName = savedInstanceState.getString("pendingSkillName", "");
         }
+        Theme.refresh(this); // before any view paints: the tokens every color reads
         setContentView(R.layout.activity_main);
+        getWindow().setStatusBarColor(Theme.BG);
+        getWindow().setNavigationBarColor(Theme.BG);
+        findViewById(android.R.id.content).setBackgroundColor(Theme.BG);
         CrashReporter.configure(BuildConfig.CRASH_REPO, BuildConfig.CRASH_TOKEN);
         CrashReporter.install();
         checkUncleanExit();
@@ -172,12 +177,12 @@ public class MainActivity extends Activity {
         input = findViewById(R.id.input);
         scroll = findViewById(R.id.scroll);
         jumpLatest = findViewById(R.id.jump_latest);
-        leadingIcon(jumpLatest, R.drawable.ic_arrow_down, MUTED_COLOR, 11);
+        leadingIcon(jumpLatest, R.drawable.ic_arrow_down, MUTED_COLOR(), 11);
         workIndicator = findViewById(R.id.work_indicator);
         chipThinking = findViewById(R.id.chip_thinking);
         chipMode = findViewById(R.id.chip_mode);
         GradientDrawable chipShape = new GradientDrawable(); // the design's 16dp-radius chips
-        chipShape.setColor(CARD_BG);
+        chipShape.setColor(CARD_BG());
         chipShape.setCornerRadius(dip(16));
         chipThinking.setBackground(chipShape);
         chipMode.setBackground(chipShape);
@@ -187,11 +192,12 @@ public class MainActivity extends Activity {
         findViewById(R.id.attach).setOnClickListener(v -> attachMenu());
         applySendMode(); // a rotation mid-turn must not leave a green Send that would stop the turn
         markdown = new Md();
+        paintChrome();
 
         SharedPreferences prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         fontIndex = Math.max(0, Math.min(FONT_SIZES.length - 1, prefs.getInt(PREF_FONT, 1)));
         chipThinking.setText(labelOf(prefs.getString(PREF_THINKING, "default")));
-        leadingIcon(chipThinking, R.drawable.ic_thinking_bolt, THINK_COLOR, 12);
+        leadingIcon(chipThinking, R.drawable.ic_thinking_bolt, THINK_COLOR(), 12);
         applyModeChip(prefs.getString(PREF_MODE, "build"));
         scroll.setOnScrollChangeListener((v, x, y, oldX, oldY) -> updateBottom());
         jumpLatest.setOnClickListener(v -> {
@@ -266,6 +272,88 @@ public class MainActivity extends Activity {
 
     // --- Font size --------------------------------------------------------------------------------
 
+    /**
+     * Every color of the static chrome comes from the theme tokens here, so a theme change
+     * (Dark / Light / System / Pure black) is a recreate away. Shapes stay in the XML.
+     */
+    private void paintChrome() {
+        int[][] colored = {
+                {R.id.top_bar, BG0()}, {R.id.divider_top, STROKE()}, {R.id.divider_bottom, STROKE()},
+                {R.id.page_chat, BG0()}, {R.id.page_skills, BG0()}, {R.id.page_instructions, BG0()},
+                {R.id.attach_scroll, BG0()},
+        };
+        for (int[] pair : colored) {
+            View v = findViewById(pair[0]);
+            if (v != null) {
+                v.setBackgroundColor(pair[1]);
+            }
+        }
+        for (int id : new int[]{R.id.tab_skills, R.id.tab_instructions}) {
+            TextView tab = findViewById(id);
+            if (tab != null) {
+                tab.setTextColor(MUTED_COLOR());
+                tab.setBackgroundColor(CARD_BG());
+            }
+        }
+        tabs[0].setTextColor(OK_COLOR());
+        tabs[0].setBackgroundColor(CARD_BG());
+        ((TextView) findViewById(R.id.font_toggle)).setTextColor(MUTED_COLOR());
+        ((TextView) findViewById(R.id.new_chat)).setTextColor(OK_COLOR());
+        GradientDrawable pill = new GradientDrawable();
+        pill.setColor(CARD_BG());
+        pill.setCornerRadius(dip(18));
+        jumpLatest.setBackground(pill);
+        jumpLatest.setTextColor(TAB_COLOR());
+        GradientDrawable chip = new GradientDrawable();
+        chip.setColor(CARD_BG());
+        chip.setCornerRadius(dip(16));
+        chipThinking.setBackground(chip);
+        chipMode.setBackground(chip);
+        chipThinking.setTextColor(WARN_COLOR());
+        chipMode.setTextColor(OK_COLOR());
+        workIndicator.setTextColor(MUTED_COLOR());
+        input.setTextColor(TEXT_COLOR());
+        input.setHintTextColor(MUTED_COLOR());
+        GradientDrawable field = new GradientDrawable();
+        field.setColor(CARD_BG());
+        field.setCornerRadius(dip(12));
+        input.setBackground(field);
+        ImageView attach = findViewById(R.id.attach);
+        attach.setColorFilter(MUTED_COLOR());
+        GradientDrawable attachBg = new GradientDrawable();
+        attachBg.setColor(CARD_BG());
+        attachBg.setCornerRadius(dip(20));
+        attach.setBackground(attachBg);
+        applySendMode();
+        skillAddPaint();
+        paintInstructionsPage();
+        applyFontSize(); // chat blocks repaint with the new tokens
+    }
+
+    private void skillAddPaint() {
+        Button add = findViewById(R.id.skill_add);
+        if (add != null) {
+            add.setTextColor(OK_COLOR());
+        }
+        for (int id : new int[]{R.id.instructions_save, R.id.instructions_reset}) {
+            Button b = findViewById(id);
+            if (b != null) {
+                b.setTextColor(OK_COLOR());
+            }
+        }
+        if (instructionsCount != null) {
+            instructionsCount.setTextColor(MUTED_COLOR());
+        }
+        if (instructions != null) {
+            instructions.setTextColor(TEXT_COLOR());
+            instructions.setHintTextColor(MUTED_COLOR());
+        }
+    }
+
+    private void paintInstructionsPage() {
+        skillAddPaint();
+    }
+
     private void applyFontSize() {
         for (int i = 0; i < chatList.getChildCount(); i++) {
             applyFontSizeTo(chatList.getChildAt(i));
@@ -281,11 +369,39 @@ public class MainActivity extends Activity {
     }
 
     private void cycleFontSize() {
-        fontIndex = (fontIndex + 1) % FONT_SIZES.length;
-        applyFontSize();
-        getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putInt(PREF_FONT, fontIndex).apply();
-        Toast.makeText(this, "Font size: " + (fontIndex == 0 ? "small" : fontIndex == 1 ? "medium" : "large"),
-                Toast.LENGTH_SHORT).show();
+        SharedPreferences prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        String theme = prefs.getString(Theme.PREF_THEME, "dark");
+        boolean pure = prefs.getBoolean(Theme.PREF_PURE_BLACK, false);
+        java.util.List<SheetModel.Row> rows = new java.util.ArrayList<>();
+        String[] fontNames = {"Font: small", "Font: medium", "Font: large"};
+        for (int i = 0; i < FONT_SIZES.length; i++) {
+            rows.add(new SheetModel.Row("font" + i, fontNames[i],
+                    i == fontIndex ? "current" : ""));
+        }
+        rows.add(new SheetModel.Row("theme_dark", "Dark" + ("dark".equals(theme) ? " (current)" : ""),
+                "The default look"));
+        rows.add(new SheetModel.Row("theme_light", "Light" + ("light".equals(theme) ? " (current)" : ""),
+                "Bright rooms"));
+        rows.add(new SheetModel.Row("theme_system", "System" + ("system".equals(theme) ? " (current)" : ""),
+                "Follows the phone's day/night"));
+        rows.add(new SheetModel.Row("pure_black", "Pure black: " + (pure ? "on" : "off"),
+                "True black background in dark, for OLED"));
+        SheetModel.Model model = new SheetModel.Model("Font and theme", rows.toArray(new SheetModel.Row[0]),
+                "", new String[0]);
+        Sheet.show(this, model, model.currentId, (d, which) -> {
+            String id = model.rows[which].id;
+            if (id.startsWith("font")) {
+                fontIndex = Integer.parseInt(id.substring(4));
+                prefs.edit().putInt(PREF_FONT, fontIndex).apply();
+                applyFontSize();
+            } else if ("pure_black".equals(id)) {
+                prefs.edit().putBoolean(Theme.PREF_PURE_BLACK, !pure).apply();
+                recreate();
+            } else if (id.startsWith("theme_")) {
+                prefs.edit().putString(Theme.PREF_THEME, id.substring(6)).apply();
+                recreate();
+            }
+        });
     }
 
     // --- Thinking level and mode ------------------------------------------------------------------
@@ -335,7 +451,7 @@ public class MainActivity extends Activity {
     private void applyThinking(String level) {
         getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(PREF_THINKING, level).apply();
         chipThinking.setText(labelOf(level));
-        leadingIcon(chipThinking, R.drawable.ic_thinking_bolt, THINK_COLOR, 12);
+        leadingIcon(chipThinking, R.drawable.ic_thinking_bolt, THINK_COLOR(), 12);
         if (!ready) {
             return;
         }
@@ -413,9 +529,9 @@ public class MainActivity extends Activity {
     private void applyModeChip(String mode) {
         boolean plan = "plan".equals(mode);
         chipMode.setText(plan ? "Plan" : "Build");
-        chipMode.setTextColor(plan ? WARN_COLOR : OK_COLOR);
+        chipMode.setTextColor(plan ? WARN_COLOR() : OK_COLOR());
         leadingIcon(chipMode, plan ? R.drawable.ic_plan : R.drawable.ic_build,
-                plan ? WARN_COLOR : OK_COLOR, 12);
+                plan ? WARN_COLOR() : OK_COLOR(), 12);
     }
 
     private static final java.util.regex.Pattern NUMBERED =
@@ -555,8 +671,8 @@ public class MainActivity extends Activity {
         for (int i = 0; i < 3; i++) {
             boolean on = i == which;
             pages[i].setVisibility(on ? View.VISIBLE : View.GONE);
-            tabs[i].setTextColor(on ? OK_COLOR : MUTED_COLOR);
-            tabs[i].setBackgroundColor(on ? CARD_BG : Color.TRANSPARENT);
+            tabs[i].setTextColor(on ? OK_COLOR() : MUTED_COLOR());
+            tabs[i].setBackgroundColor(on ? CARD_BG() : Color.TRANSPARENT);
             tabs[i].setTypeface(null, on ? Typeface.BOLD : Typeface.NORMAL);
         }
         if (which == 1) {
@@ -605,7 +721,7 @@ public class MainActivity extends Activity {
     private TextView hintRow(String text) {
         TextView view = new TextView(this);
         view.setText(text);
-        view.setTextColor(MUTED_COLOR);
+        view.setTextColor(MUTED_COLOR());
         view.setTextSize(13);
         view.setTypeface(Typeface.MONOSPACE);
         view.setPadding(8, 16, 8, 16);
@@ -622,7 +738,7 @@ public class MainActivity extends Activity {
 
         TextView title = new TextView(this);
         title.setText((enabled ? "" : "[disabled] ") + name);
-        title.setTextColor(enabled ? OK_COLOR : MUTED_COLOR);
+        title.setTextColor(enabled ? OK_COLOR() : MUTED_COLOR());
         title.setTextSize(14);
         title.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
         row.addView(title);
@@ -631,7 +747,7 @@ public class MainActivity extends Activity {
         if (!description.isEmpty()) {
             TextView desc = new TextView(this);
             desc.setText(description);
-            desc.setTextColor(MUTED_COLOR);
+            desc.setTextColor(MUTED_COLOR());
             desc.setTextSize(12);
             desc.setTypeface(Typeface.MONOSPACE);
             desc.setMaxLines(2);
@@ -655,16 +771,16 @@ public class MainActivity extends Activity {
     /** The rounded card backdrop the design gives cards, chips and pills. */
     private GradientDrawable cardBackdrop() {
         GradientDrawable drawable = new GradientDrawable();
-        drawable.setColor(CARD_BG);
+        drawable.setColor(CARD_BG());
         drawable.setCornerRadius(dip(6)); // the compact card's radius
-        drawable.setStroke(dip(1), STROKE);
+        drawable.setStroke(dip(1), STROKE());
         return drawable;
     }
 
     private Button skillButton(String label, View.OnClickListener onClick) {
         Button button = new Button(this, null, 0);
         button.setText(label);
-        button.setTextColor(TEXT_COLOR);
+        button.setTextColor(TEXT_COLOR());
         button.setTextSize(12);
         button.setTypeface(Typeface.MONOSPACE);
         button.setBackgroundResource(android.R.drawable.btn_default_small);
@@ -710,7 +826,7 @@ public class MainActivity extends Activity {
         TextView view = new TextView(this);
         view.setText(text);
         view.setTextIsSelectable(true);
-        view.setTextColor(TEXT_COLOR);
+        view.setTextColor(TEXT_COLOR());
         view.setTextSize(12);
         view.setTypeface(Typeface.MONOSPACE);
         view.setPadding(24, 24, 24, 24);
@@ -741,23 +857,23 @@ public class MainActivity extends Activity {
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(48, 24, 48, 0);
         TextView error = new TextView(this);
-        error.setTextColor(ERROR_COLOR);
+        error.setTextColor(ERROR_COLOR());
         error.setTextSize(12);
         error.setTypeface(Typeface.MONOSPACE);
         EditText name = new EditText(this);
         name.setHint("Folder name (letters, digits, dots, dashes)");
-        name.setTextColor(TEXT_COLOR);
-        name.setHintTextColor(MUTED_COLOR);
+        name.setTextColor(TEXT_COLOR());
+        name.setHintTextColor(MUTED_COLOR());
         EditText content = new EditText(this);
         content.setHint("SKILL.md: starts with '---', has 'name:' and 'description:'");
-        content.setTextColor(TEXT_COLOR);
-        content.setHintTextColor(MUTED_COLOR);
+        content.setTextColor(TEXT_COLOR());
+        content.setHintTextColor(MUTED_COLOR());
         content.setMinLines(4);
         content.setGravity(Gravity.TOP);
         content.setTypeface(Typeface.MONOSPACE);
         Button pick = new Button(this, null, 0);
         pick.setText("Pick a SKILL.md file...");
-        pick.setTextColor(TAB_COLOR);
+        pick.setTextColor(TAB_COLOR());
         pick.setOnClickListener(v -> {
             pendingSkillName = name.getText().toString();
             Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
@@ -961,12 +1077,12 @@ public class MainActivity extends Activity {
             sendButton.setText("STOP");
             sendButton.setContentDescription("Stop the running task");
             sendButton.setBackgroundTintList(android.content.res.ColorStateList.valueOf(0xFF3A1515));
-            sendButton.setTextColor(ERROR_COLOR);
+            sendButton.setTextColor(ERROR_COLOR());
         } else {
             sendButton.setText("Send");
             sendButton.setContentDescription("Send the message");
             sendButton.setBackgroundTintList(android.content.res.ColorStateList.valueOf(0xFF12331F));
-            sendButton.setTextColor(OK_COLOR);
+            sendButton.setTextColor(OK_COLOR());
         }
     }
 
@@ -1327,7 +1443,7 @@ public class MainActivity extends Activity {
     private void startThinking() {
         thinkingSince = System.currentTimeMillis();
         workIndicator.setText("Thinking… 0s");
-        leadingIcon(workIndicator, R.drawable.ic_thinking, THINK_COLOR, 13);
+        leadingIcon(workIndicator, R.drawable.ic_thinking, THINK_COLOR(), 13);
         ticker.removeCallbacks(tick);
         ticker.post(tick);
     }
@@ -1354,7 +1470,7 @@ public class MainActivity extends Activity {
             if (mdBlock != null) {
                 mdBlock.append(extra);
             } else {
-                addBlock(textView(extra, TEXT_COLOR, true, false), null, false);
+                addBlock(textView(extra, TEXT_COLOR(), true, false), null, false);
             }
             scrollAfter();
             return;
@@ -1402,7 +1518,7 @@ public class MainActivity extends Activity {
             if (mdBlock != null) {
                 mdBlock.append(rest);
             } else {
-                addBlock(textView(rest.toString(), TEXT_COLOR, true, false), null, false);
+                addBlock(textView(rest.toString(), TEXT_COLOR(), true, false), null, false);
             }
         }
         scroll.post(() -> {
@@ -1422,11 +1538,11 @@ public class MainActivity extends Activity {
             case K_TOOL -> paintCard(segment, segment[4], segment[3], segment[2]);
             case K_THINK -> paintCard(segment, segment[4], "ok", text); // the reasoning rides as the output
             case K_ACTION -> addBlock(planButtonView(), segment, false);
-            case K_STATUS, K_NOTE, K_MODE -> addBlock(textView(text, MUTED_COLOR, false, true), segment, false);
-            case K_ERROR -> addBlock(textView(text, ERROR_COLOR, true, false), segment, false);
-            case K_ECHO -> addBlock(textView(text, ECHO_COLOR, true, false), segment, true);
-            case K_MASKED -> addBlock(textView(text, MUTED_COLOR, true, false), segment, true);
-            default -> addBlock(textView(text, TEXT_COLOR, true, false), segment, false);
+            case K_STATUS, K_NOTE, K_MODE -> addBlock(textView(text, MUTED_COLOR(), false, true), segment, false);
+            case K_ERROR -> addBlock(textView(text, ERROR_COLOR(), true, false), segment, false);
+            case K_ECHO -> addBlock(textView(text, ECHO_COLOR(), true, false), segment, true);
+            case K_MASKED -> addBlock(textView(text, MUTED_COLOR(), true, false), segment, true);
+            default -> addBlock(textView(text, TEXT_COLOR(), true, false), segment, false);
         }
         scrollAfter();
     }
@@ -1435,7 +1551,7 @@ public class MainActivity extends Activity {
      * fenced block that arrives in pieces still renders as one. */
     private void paintMd(final String[] segment, final String text) {
         if (mdBlock == null) {
-                TextView view = textView("", TEXT_COLOR, true, false);
+                TextView view = textView("", TEXT_COLOR(), true, false);
             mdBlock = view;
             addBlock(view, segment, false);
         }
@@ -1455,6 +1571,7 @@ public class MainActivity extends Activity {
         } else {
             view.setTextSize(TypedValue.COMPLEX_UNIT_SP, FONT_SIZES[fontIndex]);
         }
+        view.setLineSpacing(0f, 1.4f); // the agreed ~1.4 line spacing for chat text
         view.setTextIsSelectable(selectable);
         if (selectable) {
             // selectable alone installs ArrowKeyMovementMethod, which never dispatches
@@ -1501,14 +1618,14 @@ public class MainActivity extends Activity {
             head.setGravity(Gravity.CENTER_VERTICAL);
             head.setMinimumHeight(dip(38)); // the whole header row is still the fold tap target
             head.setPadding(0, dip(3), 0, dip(3));
-            arrow = tintedIcon(R.drawable.ic_chevron_right, MUTED_COLOR, 14);
-            title = monoText(13, TEXT_COLOR);
+            arrow = tintedIcon(R.drawable.ic_chevron_right, MUTED_COLOR(), 14);
+            title = monoText(13, TEXT_COLOR());
             title.setSingleLine(true);
             title.setEllipsize(android.text.TextUtils.TruncateAt.END);
             LinearLayout.LayoutParams titleParams = new LinearLayout.LayoutParams(
                     0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
             titleParams.setMargins(dip(6), 0, dip(6), 0);
-            outcome = monoText(12, MUTED_COLOR);
+            outcome = monoText(12, MUTED_COLOR());
             head.addView(arrow);
             head.addView(title, titleParams);
             head.addView(outcome);
@@ -1534,15 +1651,15 @@ public class MainActivity extends Activity {
             body.setOrientation(LinearLayout.VERTICAL);
             body.setPadding(0, dip(4), 0, 0);
             View divider = new View(MainActivity.this);
-            divider.setBackgroundColor(STROKE);
+            divider.setBackgroundColor(STROKE());
             body.addView(divider, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dip(1)));
-            outputView = monoText(12, TEXT_COLOR);
+            outputView = monoText(12, TEXT_COLOR());
             outputView.setBackground(wellBackdrop());
             outputView.setPadding(dip(8), dip(6), dip(8), dip(6));
             outputView.setTextIsSelectable(true);
             body.addView(outputView, new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-            moreView = monoText(12, TAB_COLOR);
+            moreView = monoText(12, TAB_COLOR());
             moreView.setPadding(0, dip(6), 0, 0);
             moreView.setOnClickListener(v -> {
                 st.fullOutput = !st.fullOutput;
@@ -1550,7 +1667,7 @@ public class MainActivity extends Activity {
             });
             body.addView(moreView, new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-            exitView = monoText(12, MUTED_COLOR);
+            exitView = monoText(12, MUTED_COLOR());
             exitView.setPadding(0, dip(6), 0, 0);
             body.addView(exitView, new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -1564,7 +1681,7 @@ public class MainActivity extends Activity {
                     : "down".equals(st.headerArrow()) ? R.drawable.ic_chevron_down
                     : R.drawable.ic_chevron_right;
             arrow.setImageResource(arrowIcon);
-            int arrowTint = st.thinking() || st.running() ? THINK_COLOR : MUTED_COLOR;
+            int arrowTint = st.thinking() || st.running() ? THINK_COLOR() : MUTED_COLOR();
             arrow.setImageTintList(android.content.res.ColorStateList.valueOf(arrowTint));
             title.setText(st.headerTitle());
             String outcomeText = st.headerOutcome();
@@ -1573,20 +1690,20 @@ public class MainActivity extends Activity {
                     || outcomeText.contains("timed out");
             boolean wait = outcomeText.contains("running") || outcomeText.contains("background")
                     || outcomeText.contains("stopped");
-            outcome.setTextColor(bad ? ERROR_COLOR : wait ? WARN_COLOR : OK_COLOR);
-            title.setTextColor(st.thinking() ? THINK_COLOR : TEXT_COLOR);
+            outcome.setTextColor(bad ? ERROR_COLOR() : wait ? WARN_COLOR() : OK_COLOR());
+            title.setTextColor(st.thinking() ? THINK_COLOR() : TEXT_COLOR());
             boolean open = st.bodyVisible();
             body.setVisibility(open ? View.VISIBLE : View.GONE);
             outputView.setText(st.thinking() ? st.thinkingText() : st.visibleOutput());
-            outputView.setTextColor(st.thinking() ? THINK_COLOR : TEXT_COLOR);
+            outputView.setTextColor(st.thinking() ? THINK_COLOR() : TEXT_COLOR());
             int more = st.moreLines();
             moreView.setText("show " + more + " more lines");
-            leadingIcon(moreView, R.drawable.ic_chevron_down, TAB_COLOR, 11);
+            leadingIcon(moreView, R.drawable.ic_chevron_down, TAB_COLOR(), 11);
             moreView.setVisibility(!st.thinking() && open && more > 0 ? View.VISIBLE : View.GONE);
             String exit = st.exitLine();
             exitView.setText(exit == null ? "" : exit);
             exitView.setVisibility(exit == null ? View.GONE : View.VISIBLE);
-            exitView.setTextColor("ok".equals(st.state) ? MUTED_COLOR : ERROR_COLOR);
+            exitView.setTextColor("ok".equals(st.state) ? MUTED_COLOR() : ERROR_COLOR());
             boolean withButtons = !st.thinking() && open && !st.running();
             cmdCopy.setVisibility(withButtons ? View.VISIBLE : View.GONE); // copy icons only when open
             outCopy.setVisibility(withButtons ? View.VISIBLE : View.GONE);
@@ -1604,7 +1721,7 @@ public class MainActivity extends Activity {
     /** A well inside a card: where the output or the reasoning sits. */
     private GradientDrawable wellBackdrop() {
         GradientDrawable drawable = new GradientDrawable();
-        drawable.setColor(CARD_OUT_BG);
+        drawable.setColor(CARD_OUT_BG());
         drawable.setCornerRadius(dip(6));
         return drawable;
     }
@@ -1633,7 +1750,7 @@ public class MainActivity extends Activity {
     private ImageView headerIcon(int drawable, String description) {
         ImageView view = new ImageView(this);
         view.setImageResource(drawable);
-        view.setImageTintList(android.content.res.ColorStateList.valueOf(MUTED_COLOR));
+        view.setImageTintList(android.content.res.ColorStateList.valueOf(MUTED_COLOR()));
         view.setImportantForAccessibility(ImageView.IMPORTANT_FOR_ACCESSIBILITY_YES);
         view.setContentDescription(description);
         view.setPadding(dip(8), dip(8), dip(8), dip(8)); // 24dp icon inside a 40dp box
@@ -1782,7 +1899,7 @@ public class MainActivity extends Activity {
 
             @Override
             public void updateDrawState(android.text.TextPaint ds) {
-                ds.setColor(OK_COLOR);
+                ds.setColor(OK_COLOR());
                 ds.setUnderlineText(false);
             }
         }, 0, span.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
@@ -2290,11 +2407,11 @@ public class MainActivity extends Activity {
                 });
                 chip.addView(thumb, new LinearLayout.LayoutParams(dip(40), dip(40)));
             } else {
-                TextView tag = monoText(10, MUTED_COLOR);
+                TextView tag = monoText(10, MUTED_COLOR());
                 tag.setText(att.image ? "IMG" : "TXT");
                 chip.addView(tag);
             }
-            TextView label = monoText(11, TEXT_COLOR);
+            TextView label = monoText(11, TEXT_COLOR());
             label.setSingleLine(true);
             label.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
             label.setMaxWidth(dip(140));
@@ -2303,7 +2420,7 @@ public class MainActivity extends Activity {
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             labelParams.setMargins(dip(6), 0, dip(6), 0);
             chip.addView(label, labelParams);
-            TextView remove = monoText(12, MUTED_COLOR);
+            TextView remove = monoText(12, MUTED_COLOR());
             remove.setText("X");
             remove.setPadding(dip(10), dip(4), dip(10), dip(4)); // 48dp-class tap target with the padding
             remove.setOnClickListener(v -> {
@@ -2465,9 +2582,9 @@ public class MainActivity extends Activity {
             head.setOrientation(LinearLayout.HORIZONTAL);
             head.setGravity(Gravity.CENTER_VERTICAL);
             head.setMinimumHeight(dip(38));
-            TextView tag = monoText(10, OK_COLOR);
+            TextView tag = monoText(10, OK_COLOR());
             tag.setText(name.matches("(?i).*\\.(png|jpe?g|gif|webp)") ? "IMG" : "FILE");
-            TextView title = monoText(12, TEXT_COLOR);
+            TextView title = monoText(12, TEXT_COLOR());
             title.setSingleLine(true);
             title.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
             title.setText(name + (deleted ? "" : "  " + human(size)));
@@ -2479,13 +2596,13 @@ public class MainActivity extends Activity {
             card.addView(head);
 
             if (deleted) {
-                TextView gone = monoText(11, MUTED_COLOR);
+                TextView gone = monoText(11, MUTED_COLOR());
                 gone.setText("file no longer exists");
                 card.addView(gone, margins(0, dip(4), 0, 0));
                 return card;
             }
             if (file == null || !file.isFile()) {
-                TextView gone = monoText(11, MUTED_COLOR);
+                TextView gone = monoText(11, MUTED_COLOR());
                 gone.setText("not in the workspace anymore");
                 card.addView(gone, margins(0, dip(4), 0, 0));
                 return card;
@@ -2504,13 +2621,13 @@ public class MainActivity extends Activity {
             } else if (!secret && size <= 8192 && looksText(file)) {
                 String preview = previewOf(file);
                 if (!preview.isEmpty()) {
-                    TextView text = monoText(11, MUTED_COLOR);
+                    TextView text = monoText(11, MUTED_COLOR());
                     text.setText(preview);
                     card.addView(text, margins(0, dip(6), 0, 0));
                 }
             }
             if (secret) {
-                TextView warn = monoText(11, WARN_COLOR);
+                TextView warn = monoText(11, WARN_COLOR());
                 warn.setText("May contain a key: preview hidden");
                 card.addView(warn, margins(0, dip(4), 0, 0));
             }

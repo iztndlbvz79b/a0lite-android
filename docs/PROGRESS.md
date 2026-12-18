@@ -49,6 +49,21 @@ section I. Never commit directly to main.
     sub-agent -> self-review checklist; no adb device -> phone checklist).
   - Host tests: probe output/section/guard/learn pinned in tools/host_tests.py (PASS).
 
+- **E Theme**:
+  - Theme.java: tokens defined once (dark default #15171E family per spec, light #FAFAF8
+    family, pure-black switch sets bg #000000), Dark/Light/System + Pure black in the Aa
+    sheet (the Settings screen arrives with D and will absorb it); status/navigation bar
+    from tokens; recreate() re-applies.
+  - Every hard-coded color removed from activity_main.xml (0 left) and MainActivity/Sheet
+    read Theme tokens; the chrome (top bar, tabs, chips, input, send, jump pill, pages) is
+    painted by paintChrome() from tokens.
+  - Body 16sp default (FONT_SIZES {14,16,18}), chat line spacing 1.4, sans for chat text
+    (monospace only for code/terminal/cards).
+  - Contrast computed and pinned in tools/host_tests.py: dark text 14.3:1 on bg, 13.0:1 on
+    cards, 11.5:1 on user block; dim 6.8:1; accent 11.7:1; error 7.5:1; link 8.5:1. Light:
+    text 16.7:1; dim 5.5:1; accent 5.2:1; error 6.3:1; link 6.0:1. All over the 4.5:1 body
+    and 3:1 icon targets. 1dp borders are decorative (1.2-1.4:1) and said so.
+
 ## Half-done
 
 (none — every section below this line is either done or not started)

@@ -2,15 +2,12 @@
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:orientation="vertical"
-    android:background="#0B0E14">
-
+    android:orientation="vertical">
     <LinearLayout
+        android:id="@+id/top_bar"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:orientation="horizontal"
-        android:background="#0B0E14">
-
+        android:orientation="horizontal">
         <TextView
             android:id="@+id/tab_chat"
             android:layout_width="0dp"
@@ -25,11 +22,8 @@
             android:text="Chat"
             android:textSize="13sp"
             android:fontFamily="monospace"
-            android:textStyle="bold"
-            android:textColor="#4ADE80"
-            android:background="#11151C" 
+            android:textStyle="bold" 
             android:minHeight="48dp"/>
-
         <TextView
             android:id="@+id/tab_skills"
             android:layout_width="0dp"
@@ -44,10 +38,8 @@
             android:text="Skills"
             android:textSize="13sp"
             android:fontFamily="monospace"
-            android:textStyle="bold"
-            android:textColor="#8A94A6" 
+            android:textStyle="bold" 
             android:minHeight="48dp"/>
-
         <TextView
             android:id="@+id/tab_instructions"
             android:layout_width="0dp"
@@ -62,10 +54,8 @@
             android:text="Instruct."
             android:textSize="13sp"
             android:fontFamily="monospace"
-            android:textStyle="bold"
-            android:textColor="#8A94A6" 
+            android:textStyle="bold" 
             android:minHeight="48dp"/>
-
         <TextView
             android:id="@+id/font_toggle"
             android:layout_width="wrap_content"
@@ -76,10 +66,8 @@
             android:text="Aa"
             android:textSize="15sp"
             android:fontFamily="monospace"
-            android:textStyle="bold"
-            android:textColor="#8A94A6" 
+            android:textStyle="bold" 
             android:minHeight="48dp"/>
-
         <TextView
             android:id="@+id/new_chat"
             android:layout_width="wrap_content"
@@ -90,35 +78,29 @@
             android:text="+"
             android:textSize="20sp"
             android:fontFamily="monospace"
-            android:textStyle="bold"
-            android:textColor="#4ADE80" 
+            android:textStyle="bold" 
             android:minHeight="48dp"/>
     </LinearLayout>
-
     <View
+        android:id="@+id/divider_top"
         android:layout_width="match_parent"
-        android:layout_height="1dp"
-        android:background="#232B38" />
-
+        android:layout_height="1dp" />
     <LinearLayout
         android:id="@+id/page_chat"
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1"
         android:orientation="vertical">
-
         <FrameLayout
             android:layout_width="match_parent"
             android:layout_height="0dp"
             android:layout_weight="1">
-
         <ScrollView
             android:id="@+id/scroll"
             android:layout_width="match_parent"
             android:layout_height="match_parent"
             android:fillViewport="true"
             android:scrollbars="vertical">
-
             <!-- The chat as blocks: one view per segment, cards are real sub-views that
                  fold by visibility, so a toggle can never duplicate text. -->
             <LinearLayout
@@ -132,7 +114,6 @@
                 android:paddingBottom="6dp" />
         </ScrollView>
     </FrameLayout>
-
     <!-- Jump to the latest: in the flow above the chips row, so it never covers the chat. -->
     <TextView
         android:id="@+id/jump_latest"
@@ -142,7 +123,6 @@
         android:layout_marginLeft="10dp"
         android:layout_marginRight="10dp"
         android:layout_marginBottom="2dp"
-        android:background="#11151C"
         android:paddingLeft="10dp"
         android:paddingTop="6dp"
         android:paddingRight="10dp"
@@ -150,53 +130,42 @@
         android:text="Latest"
         android:textSize="11sp"
         android:fontFamily="monospace"
-        android:textColor="#7AA2F7"
         android:visibility="gone" />
-
     <View
+        android:id="@+id/divider_bottom"
         android:layout_width="match_parent"
-        android:layout_height="1dp"
-        android:background="#232B38" />
-
+        android:layout_height="1dp" />
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="horizontal"
-        android:background="#0B0E14"
         android:paddingLeft="8dp"
         android:paddingTop="6dp"
         android:paddingRight="8dp"
         android:paddingBottom="0dp">
-
         <TextView
             android:id="@+id/chip_thinking"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:background="#11151C"
             android:paddingLeft="10dp"
             android:paddingTop="7dp"
             android:paddingRight="10dp"
             android:paddingBottom="7dp"
             android:text="Default"
             android:textSize="12sp"
-            android:fontFamily="monospace"
-            android:textColor="#F9E2AF" />
-
+            android:fontFamily="monospace" />
         <TextView
             android:id="@+id/chip_mode"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginLeft="8dp"
-            android:background="#11151C"
             android:paddingLeft="10dp"
             android:paddingTop="7dp"
             android:paddingRight="10dp"
             android:paddingBottom="7dp"
             android:text="Build"
             android:textSize="12sp"
-            android:fontFamily="monospace"
-            android:textColor="#4ADE80" />
-
+            android:fontFamily="monospace" />
         <TextView
             android:id="@+id/work_indicator"
             android:layout_width="0dp"
@@ -207,48 +176,37 @@
             android:ellipsize="start"
             android:text=""
             android:textSize="12sp"
-            android:fontFamily="monospace"
-            android:textColor="#8A94A6" />
+            android:fontFamily="monospace" />
     </LinearLayout>
-
     <HorizontalScrollView
         android:id="@+id/attach_scroll"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:scrollbars="none"
-        android:background="#0B0E14"
         android:paddingStart="8dp"
         android:paddingEnd="8dp"
         android:visibility="gone">
-
         <LinearLayout
             android:id="@+id/attach_chips"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:orientation="horizontal" />
     </HorizontalScrollView>
-
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="horizontal"
-        android:background="#0B0E14"
         android:padding="8dp">
-
         <EditText
             android:id="@+id/input"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
             android:hint="Type a message or /command"
-            android:textColorHint="#8A94A6"
-            android:textColor="#D8DEE9"
-            android:background="#11151C"
             android:padding="12dp"
             android:inputType="text"
             android:maxLines="4"
             android:fontFamily="monospace" />
-
         <ImageView
             android:id="@+id/attach"
             android:layout_width="40dp"
@@ -257,11 +215,8 @@
             android:layout_marginStart="8dp"
             android:padding="8dp"
             android:src="@drawable/ic_attach"
-            android:tint="#8A94A6"
-            android:background="#11151C"
             android:contentDescription="Attach a photo, camera shot or file"
             android:importantForAccessibility="yes" />
-
         <Button
             android:id="@+id/send"
             android:layout_width="wrap_content"
@@ -269,12 +224,9 @@
             android:layout_marginStart="8dp"
             android:minWidth="48dp"
             android:minHeight="48dp"
-            android:text="Send"
-            android:backgroundTint="#12331F"
-            android:textColor="#4ADE80" />
+            android:text="Send" />
     </LinearLayout>
     </LinearLayout>
-
     <LinearLayout
         android:id="@+id/page_skills"
         android:layout_width="match_parent"
@@ -282,30 +234,24 @@
         android:orientation="vertical"
         android:padding="8dp"
         android:visibility="gone">
-
         <ScrollView
             android:layout_width="match_parent"
             android:layout_height="0dp"
             android:layout_weight="1"
             android:fillViewport="true"
             android:scrollbars="vertical">
-
             <LinearLayout
                 android:id="@+id/skill_list"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:orientation="vertical" />
         </ScrollView>
-
         <Button
             android:id="@+id/skill_add"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:text="Add skill"
-            android:backgroundTint="#12331F"
-            android:textColor="#4ADE80" />
+            android:text="Add skill" />
     </LinearLayout>
-
     <LinearLayout
         android:id="@+id/page_instructions"
         android:layout_width="match_parent"
@@ -313,16 +259,13 @@
         android:orientation="vertical"
         android:padding="8dp"
         android:visibility="gone">
-
         <TextView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:paddingBottom="6dp"
             android:text="Your instructions for the agent. They apply from the next message you send."
             android:textSize="12sp"
-            android:fontFamily="monospace"
-            android:textColor="#8A94A6" />
-
+            android:fontFamily="monospace" />
         <EditText
             android:id="@+id/instructions"
             android:layout_width="match_parent"
@@ -330,14 +273,10 @@
             android:layout_weight="1"
             android:gravity="top"
             android:hint="Write how the agent should behave..."
-            android:textColorHint="#8A94A6"
-            android:textColor="#D8DEE9"
-            android:background="#11151C"
             android:padding="10dp"
             android:inputType="textMultiLine|textNoSuggestions"
             android:minLines="6"
             android:fontFamily="monospace" />
-
         <TextView
             android:id="@+id/instructions_count"
             android:layout_width="match_parent"
@@ -345,31 +284,23 @@
             android:paddingTop="4dp"
             android:text="0 characters"
             android:textSize="12sp"
-            android:fontFamily="monospace"
-            android:textColor="#8A94A6" />
-
+            android:fontFamily="monospace" />
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:orientation="horizontal">
-
             <Button
                 android:id="@+id/instructions_save"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
-                android:text="Save"
-                android:backgroundTint="#12331F"
-                android:textColor="#4ADE80" />
-
+                android:text="Save" />
             <Button
                 android:id="@+id/instructions_reset"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
-                android:text="Reset to default"
-                android:backgroundTint="#11151C"
-                android:textColor="#8A94A6" />
+                android:text="Reset to default" />
         </LinearLayout>
     </LinearLayout>
 </LinearLayout>

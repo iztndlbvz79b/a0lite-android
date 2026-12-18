@@ -3592,6 +3592,11 @@ public class MainActivity extends Activity {
         }
         ToolCard card = cards.get(id);
         if (card == null) { // its segment was dropped with the view: show the result as text
+            // a trace, not the whole output: keep the head, never flood the chat
+            if (outputText != null && outputText.length() > 2000) {
+                outputText = outputText.substring(0, 2000)
+                        + "\n…(output cut, " + (outputText.length() - 2000) + " more chars)…";
+            }
             append(outputText, K_TEXT, null, null, null);
             return;
         }

@@ -57,6 +57,18 @@ def schedule_on_loop(fn) -> bool:
 _STEP = "\u2b22"  # the hexagon a tool call row begins with: what progress writes when a call ends
 _STATUS = ("\u2714", "\u25a0", "\u25b2", "\u2016")  # how a response ended: Done, Interrupted, Failed, Paused
 
+# a tool-call row may carry a parallel-call bracket in front of the hexagon: a backspace
+# and a box-drawing glyph (progress.bracket), possibly painted (plain when not a tty)
+_ROW_LEAD = re.compile(r"^(?:\x1b\[[0-9;]*m|\x08|[│┌└─\s])*")
+
+
+def _is_call_row(line: str) -> bool:
+    """Whether a printed line is a tool-call row: only the hexagon, after the bracket lead.
+
+    The visible content must START with the hexagon - a message that merely contains it
+    (mid-text) is not affected, the same condition the old startswith check had."""
+    return _ROW_LEAD.sub("", line).startswith(_STEP)
+
 
 @wrap("core.ui.write", order=-100)
 def android_write(call, proceed) -> None:
@@ -76,7 +88,7 @@ def android_write(call, proceed) -> None:
     if mark == "md":  # a piece of the reply, as the markdown it was written as
         bridge.write_md(text)
         return
-    if any(line.lstrip().startswith(_STEP) for line in text.splitlines()):
+    if any(_is_call_row(line) for line in text.splitlines()):
         return  # a tool-call row: the app draws the call as a card from the tool events instead
     if text.lstrip().startswith(_STATUS):  # how the response ended
         bridge.write_status(text)

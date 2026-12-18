@@ -430,9 +430,26 @@ def part12():
         core_config.save({"provider": "", "model": ""})
 
 
+def part13():
+    """Tool-call row detection (v0.17.10): parallel-call bracket rows are call rows;
+    ordinary text that merely contains the hexagon is not."""
+    import extensions.android as android
+
+    hexa = "⬢"
+    check("13 plain call row", android._is_call_row(hexa + " bash ls -la"), "")
+    check("13 bracketed parallel row (backspace + glyph)",
+          android._is_call_row("│" + hexa + " bash make"), "")
+    check("13 bracket corner glyphs", android._is_call_row("┌" + hexa + " x")
+          and android._is_call_row("└" + hexa + " x"), "")
+    check("13 painted lead tolerated", android._is_call_row("[90m│" + hexa + " x"), "")
+    check("13 mid-text hexagon is NOT a row", not android._is_call_row("the marker " + hexa + " appeared"), "")
+    check("13 leading text is NOT a row", not android._is_call_row("see: " + hexa + " demo"), "")
+    check("13 normal output untouched", not android._is_call_row("total 42") and not android._is_call_row(""), "")
+
+
 PARTS = [(1, part1), (2, part2), (3, part3), (4, part4), (5, part5),
          (6, part6), (7, part7), (8, part8), (9, part9), (10, part10), (11, part11),
-         (12, part12)]
+         (12, part12), (13, part13)]
 
 
 def main():

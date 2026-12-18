@@ -226,3 +226,17 @@ v0.17.3 (versionCode 22) — OK buttons on the pickers:
 - Fix: three calls corrected to agent_ext.idle()/agent_ext.note().
 - New part12 in tools/test_android_surfaces.py runs the LIVE path on a real loop
   with note/idle recorded; asserts ok, the right commands, and config persistence.
+
+## v0.17.10 (29) - raw command rows no longer leak into chat
+- Root cause: the tool-call-row guard (android.py write path) used lstrip().startswith
+  on the hexagon, but parallel-call rows carry a "\b"+box-glyph bracket lead
+  (progress.bracket, agent.py tools.group for 2+ calls in one reply) that lstrip does
+  not strip, so the row fell through bridge.write as ordinary chat text.
+- Fix: _is_call_row strips a leading bracket/ANSI/space lead then checks the hexagon;
+  false-positive profile unchanged (visible content must START with the hexagon).
+- cardEnd no-card fallback (segment dropped with the view) now caps the text shown in
+  chat at 2,000 chars with a cut note; the card path still holds up to 20,000.
+- New part13 in tools/test_android_surfaces.py covers the row detector, including the
+  mid-text-hexagon false-positive cases.
+- Pre-existing, NOT touched: peek() under-rows (bracket + raw output) still reach
+  bridge.write; the hexagon guard never covered them.

@@ -118,21 +118,18 @@
                     android:layout_height="wrap_content"
                     android:layout_marginTop="4dp"
                     android:textSize="12sp" />
-            </LinearLayout>
-        </FrameLayout>
+                        </LinearLayout>
 
-        <!-- Jump to the latest: a 40dp circle centered above the input pill (item 38). -->
-        <FrameLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content">
-
+            <!-- Jump to the latest: a 40dp circle floating over the chat (item 38);
+                 an overlay now, so it never steals viewport height. -->
             <ImageView
                 android:id="@+id/jump_latest"
                 android:layout_width="40dp"
                 android:layout_height="40dp"
-                android:layout_gravity="center_horizontal"
-                android:layout_marginBottom="4dp"
+                android:layout_gravity="bottom|center_horizontal"
+                android:layout_marginBottom="8dp"
                 android:padding="10dp"
+                android:elevation="4dp"
                 android:src="@drawable/ic_arrow_down"
                 android:contentDescription="Scroll to the latest message"
                 android:visibility="gone"

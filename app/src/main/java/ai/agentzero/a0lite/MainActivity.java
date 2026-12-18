@@ -909,6 +909,7 @@ public class MainActivity extends Activity {
         blockOf.clear();
         cards.clear();
         mdBlock = null;
+        openGroup = null; // the old chat's activity grouping dies with its views
         chatList.removeAllViews();
         planOffered = false;
         stopThinking();
@@ -3136,7 +3137,11 @@ public class MainActivity extends Activity {
                 if (view == mdBlock) {
                     mdBlock = null;
                             }
-                chatList.removeView(view);
+                if (view instanceof ToolCard && ((ToolCard) view).group != null) {
+                    ((ToolCard) view).group.evict(dead, (ToolCard) view); // the group row goes
+                } else {
+                    chatList.removeView(view);
+                }
             }
         }
         paint(segment);
@@ -3149,6 +3154,7 @@ public class MainActivity extends Activity {
         markdown = new Md();
         mdBlock = null;
         replaying = true; // restored rows join silently: no entrance animation over a whole transcript
+        openGroup = null; // the replay rebuilds its own grouping from the kept segments
         try {
             synchronized (SEGMENTS) {
                 for (String[] segment : SEGMENTS) {
@@ -3427,6 +3433,13 @@ public class MainActivity extends Activity {
 
     /** A block joins the list: every block is its own line, a gap opens before a new turn. */
     private void addBlock(View view, String[] segment, boolean turnGap) {
+        if (view instanceof ToolCard && segment != null
+                && (K_TOOL.equals(segment[1]) || K_THINK.equals(segment[1]))) {
+            // thinking and tool activity joins one collapsible card per response (view-level only)
+            addToActivityGroup((ToolCard) view, segment);
+            return;
+        }
+        openGroup = null; // a message, status or note closes the current activity group
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         params.setMargins(0, dip(turnGap ? 10 : 4), 0, 0); // 4dp between blocks, 10dp between turns
@@ -3439,6 +3452,146 @@ public class MainActivity extends Activity {
             Motion.enter(view, 8, Motion.ENTRANCE); // a new message fades and slides in
         }
     }
+
+    /** A thinking or tool card joins the response's activity group: a new one after a break
+     * in the activity run, the existing one otherwise. The group itself animates in once. */
+    private void addToActivityGroup(ToolCard card, String[] segment) {
+        if (openGroup == null || openGroup.getParent() == null) { // null parent: evicted away
+            openGroup = new ActivityGroup();
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            params.setMargins(0, dip(4), 0, 0);
+            openGroup.setLayoutParams(params);
+            chatList.addView(openGroup);
+            if (!replaying) {
+                Motion.enter(openGroup, 8, Motion.ENTRANCE);
+            }
+        }
+        openGroup.add(card, segment);
+        blockOf.put(segment, card); // eviction still finds the member through its segment
+    }
+
+    /** One assistant response's activity: its thinking and tool cards grouped under a single
+     * collapsible header. View-level grouping only: every member is a normal ToolCard with its
+     * own id in `cards`, so live updates, Stop, replay and history stay exactly as they were.
+     * Collapsed by default; a failed member opens the group (the error must stay visible). */
+    private class ActivityGroup extends LinearLayout {
+        final LinearLayout rows; // the member cards, hidden while the group is collapsed
+        final TextView head;
+        final ImageView arrow;
+        boolean open; // the group's fold; default collapsed
+        final java.util.ArrayList<String[]> members = new ArrayList<>(); // eviction bookkeeping
+
+        ActivityGroup() {
+            super(MainActivity.this);
+            setOrientation(LinearLayout.VERTICAL);
+            setBackground(cardBackdrop());
+            setPadding(dip(8), dip(3), dip(8), dip(4)); // same compact card metrics as a ToolCard
+            LinearLayout headRow = new LinearLayout(MainActivity.this);
+            headRow.setOrientation(LinearLayout.HORIZONTAL);
+            headRow.setGravity(Gravity.CENTER_VERTICAL);
+            headRow.setMinimumHeight(dip(31)); // 3+31+4 = 38dp closed, like a tool card
+            headRow.setPadding(0, dip(2), 0, dip(2));
+            headRow.setOnClickListener(v -> toggle());
+            headRow.setContentDescription("Tool activity; tap to expand or collapse");
+            arrow = tintedIcon(R.drawable.ic_chevron_right, MUTED_COLOR(), 14);
+            LinearLayout.LayoutParams ap = new LinearLayout.LayoutParams(dip(16), dip(16));
+            headRow.addView(arrow, ap);
+            head = monoText(13, MUTED_COLOR());
+            head.setSingleLine(true);
+            head.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            LinearLayout.LayoutParams hp = new LinearLayout.LayoutParams(0,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            hp.setMargins(dip(6), 0, 0, 0);
+            headRow.addView(head, hp);
+            addView(headRow);
+            rows = new LinearLayout(MainActivity.this);
+            rows.setOrientation(LinearLayout.VERTICAL);
+            addView(rows);
+            applyAll();
+        }
+
+        void toggle() {
+            open = !open;
+            applyAll();
+        }
+
+        void add(ToolCard card, String[] segment) {
+            members.add(segment);
+            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            p.setMargins(0, dip(rows.getChildCount() == 0 ? 0 : 2), 0, 0);
+            card.setLayoutParams(p);
+            rows.addView(card);
+            card.group = this;
+            if ("fail".equals(card.st.state) || card.st.timedOut()) {
+                open = true; // a failure opens the group, like a failed tool card stays open
+            }
+            applyAll();
+        }
+
+        /** A member segment was evicted from the kept window: drop its row, drop the group
+         * when the last member goes, so the list never shows an empty shell. */
+        void evict(String[] dead, ToolCard card) {
+            members.remove(dead);
+            rows.removeView(card);
+            ViewGroup parent = (ViewGroup) getParent();
+            if (members.isEmpty()) {
+                openGroup = null;
+                if (parent != null) {
+                    parent.removeView(this);
+                }
+            } else {
+                applyAll();
+            }
+        }
+
+        /** The one place group views change from state: header counts, chevron, fold. */
+        void applyAll() {
+            int run = 0, bad = 0, think = 0, tools = 0;
+            for (int i = 0; i < rows.getChildCount(); i++) {
+                ToolCard c = (ToolCard) rows.getChildAt(i);
+                if (c.st.thinking()) {
+                    think++;
+                    continue;
+                }
+                tools++;
+                if (c.st.running() || "bg".equals(c.st.state)) {
+                    run++;
+                }
+                if ("fail".equals(c.st.state) || c.st.timedOut()) {
+                    bad++;
+                }
+            }
+            StringBuilder text;
+            if (tools == 0) {
+                text = new StringBuilder("Activity · ").append(think)
+                        .append(think == 1 ? " thinking block" : " thinking blocks");
+            } else {
+                text = new StringBuilder("Activity · ").append(tools)
+                        .append(tools == 1 ? " tool call" : " tool calls");
+                if (think > 0) {
+                    text.append(" · ").append(think).append(" thinking");
+                }
+            }
+            if (run > 0) {
+                text.append(" · ").append(run).append(" running");
+            }
+            head.setText(text);
+            head.setTextColor(run > 0 ? WARN_COLOR() : bad > 0 ? ERROR_COLOR() : MUTED_COLOR());
+            arrow.setImageResource(open ? R.drawable.ic_chevron_down : R.drawable.ic_chevron_right);
+            boolean wasOpen = rows.getVisibility() == View.VISIBLE;
+            rows.setVisibility(open ? View.VISIBLE : View.GONE);
+            if (open && !wasOpen && !replaying && Motion.enabled(MainActivity.this)) {
+                rows.setAlpha(0f); // the same brief fold fade the tool cards use
+                rows.animate().alpha(1f).setDuration(Motion.SMALL).start();
+            } else if (!open) {
+                rows.setAlpha(1f);
+            }
+        }
+    }
+
+    private ActivityGroup openGroup; // the group consecutive tool/think cards currently join
 
     // --- Tool cards: real views -------------------------------------------------------------------
 
@@ -3453,6 +3606,7 @@ public class MainActivity extends Activity {
         final TextView title, outcome, outputView, moreView, exitView;
         final LinearLayout body;
         String[] segment; // the segment this card paints, so its end state is replayed
+        ActivityGroup group; // the response-activity group this card lives in, if any
 
         ToolCard(String id, String tool, String command, String output, String state) {
             super(MainActivity.this);
@@ -3525,11 +3679,11 @@ public class MainActivity extends Activity {
 
         /** The one place views change from state: fold by visibility, text by setText. */
         void applyAll() {
-            int arrowIcon = st.running() ? R.drawable.ic_thinking
+            int arrowIcon = st.running() ? R.drawable.ic_hourglass // not ic_thinking: one thinking indicator only
                     : "down".equals(st.headerArrow()) ? R.drawable.ic_chevron_down
                     : R.drawable.ic_chevron_right;
             arrow.setImageResource(arrowIcon);
-            int arrowTint = st.thinking() || st.running() ? THINK_COLOR() : MUTED_COLOR();
+            int arrowTint = st.thinking() ? THINK_COLOR() : st.running() ? WARN_COLOR() : MUTED_COLOR();
             arrow.setImageTintList(android.content.res.ColorStateList.valueOf(arrowTint));
             title.setText(st.headerTitle());
             String outcomeText = st.headerOutcome();
@@ -3563,6 +3717,9 @@ public class MainActivity extends Activity {
             boolean withButtons = !st.thinking() && open && !st.running();
             cmdCopy.setVisibility(withButtons ? View.VISIBLE : View.GONE); // copy icons only when open
             outCopy.setVisibility(withButtons ? View.VISIBLE : View.GONE);
+            if (group != null) {
+                group.applyAll(); // the header counts follow the member's live state
+            }
         }
 
         void applyFontSize() {

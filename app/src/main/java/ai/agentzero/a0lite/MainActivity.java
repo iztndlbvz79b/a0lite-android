@@ -1684,7 +1684,7 @@ public class MainActivity extends Activity {
     private GradientDrawable cardBackdrop() {
         GradientDrawable drawable = new GradientDrawable();
         drawable.setColor(CARD_BG());
-        drawable.setCornerRadius(dip(6)); // the compact card's radius
+        drawable.setCornerRadius(dip(8)); // the compact card's radius (item 56)
         drawable.setStroke(dip(1), STROKE());
         return drawable;
     }
@@ -2721,8 +2721,8 @@ public class MainActivity extends Activity {
             LinearLayout head = new LinearLayout(MainActivity.this);
             head.setOrientation(LinearLayout.HORIZONTAL);
             head.setGravity(Gravity.CENTER_VERTICAL);
-            head.setMinimumHeight(dip(38)); // the whole header row is still the fold tap target
-            head.setPadding(0, dip(3), 0, dip(3));
+            head.setMinimumHeight(dip(31)); // closed card lands at 3+31+4 = 38dp (item 56)
+            head.setPadding(0, dip(2), 0, dip(2));
             arrow = tintedIcon(R.drawable.ic_chevron_right, MUTED_COLOR(), 14);
             title = monoText(13, TEXT_COLOR());
             title.setSingleLine(true);

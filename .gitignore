@@ -8,3 +8,4 @@ captures/
 .cxx/
 *.apk.idsig
 __pycache__/
+crash.properties

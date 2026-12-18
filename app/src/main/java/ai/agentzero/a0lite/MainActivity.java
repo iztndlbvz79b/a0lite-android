@@ -28,6 +28,8 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_main);
+        CrashReporter.configure(BuildConfig.CRASH_REPO, BuildConfig.CRASH_TOKEN);
+        CrashReporter.install();
         output = findViewById(R.id.output);
         input = findViewById(R.id.input);
         scroll = findViewById(R.id.scroll);
@@ -65,7 +67,14 @@ public class MainActivity extends Activity {
     private class Bridge {
         // Called from Python on its own thread; all UI updates hop to the UI thread.
         public void write(final String text, final boolean error) {
+            CrashReporter.log(text);
             runOnUiThread(() -> append(text, error));
+        }
+
+        // A fatal Python error: reported to the crash endpoint as well as shown.
+        public void report(final String title, final String body) {
+            CrashReporter.report(title, body);
+            runOnUiThread(() -> append(title + "\n", true));
         }
 
         public void ready() {

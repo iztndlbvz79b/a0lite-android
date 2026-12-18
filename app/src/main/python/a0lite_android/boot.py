@@ -28,6 +28,13 @@ def start(files_dir: str, sink) -> None:
         sink.ready()
         asyncio.run(kernel.run([]))
         bridge.write("Session ended.\n")
-    except BaseException as e:  # anything that dies is shown where the user can see it
+    except KeyboardInterrupt:
+        pass
+    except BaseException as e:  # anything that dies is shown and also sent as a crash report
+        detail = f"{e!r}\n{traceback.format_exc()}"
         bridge.write(f"a0lite stopped: {e!r}\n{traceback.format_exc()}\n", error=True)
+        try:
+            sink.report("[crash] a0lite failed to boot or run", detail)
+        except Exception:
+            pass
         raise

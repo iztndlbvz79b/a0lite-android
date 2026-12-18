@@ -1,6 +1,15 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("com.chaquo.python")
+}
+
+// Crash reporting endpoint, from a gitignored file so no token is committed.
+// A build without crash.properties simply has reporting disabled (empty token).
+val crashProps = Properties().apply {
+    val f = rootProject.file("crash.properties")
+    if (f.exists()) f.inputStream().use { load(it) }
 }
 
 android {
@@ -11,11 +20,17 @@ android {
         applicationId = "ai.agentzero.a0lite"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.10.0"
+        versionCode = 2
+        versionName = "0.10.1"
+        buildConfigField("String", "CRASH_TOKEN", "\"${crashProps.getProperty("crashToken") ?: ""}\"")
+        buildConfigField("String", "CRASH_REPO", "\"${crashProps.getProperty("crashRepo") ?: ""}\"")
         ndk {
             abiFilters += listOf("arm64-v8a", "x86_64")
         }
+    }
+
+    buildFeatures {
+        buildConfig = true
     }
 
     compileOptions {

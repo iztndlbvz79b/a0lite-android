@@ -66,6 +66,14 @@ a0lite-android/
 - `/help` — list all commands
 - Everything else: just talk to the agent. It reads, writes, and runs commands through the on-device terminal tool.
 
+## Crash reporting
+
+- **Debug builds include a built-in crash reporter**: uncaught Java exceptions and fatal Python errors are automatically filed as GitHub issues on this repository, labeled `crash` (see the issue tracker for live reports).
+- Each report includes the stack trace, device info (Android version, model, ABI, app version) and the last ~80 lines of agent output, so crashes can be diagnosed and fixed quickly.
+- Rate limited to 5 reports per session, 1 per minute, with duplicate suppression.
+- **Privacy:** only crash data and agent output go out, and only to this repo's issue tracker. To build without reporting, delete `crash.properties` before running `gradlew` — the token lives only in that gitignored file (it is compiled into the APK of builds made with it present).
+- Crashes reported in the UI are also shown on screen.
+
 ## Limitations
 
 - The terminal tool runs Android's **toybox** (`ls`, `cat`, `grep`, ...) — far more limited than a desktop shell; many familiar tools are missing or reduced.

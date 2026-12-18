@@ -1288,13 +1288,18 @@ public class MainActivity extends Activity {
         });
     }
 
-    /** Save the chosen (or typed) model id, off the UI thread. */
+    /** Save the chosen (or typed) model id, off the UI thread, and say so in the chat. */
     private void applyModel(String modelId) {
         runBg(() -> {
+            String said = "{}";
             try {
-                boot.callAttr("model_set", modelId);
+                said = boot.callAttr("model_set", modelId).toString();
             } catch (Exception ignored) {
             }
+            final boolean ok = said.contains("\"ok\": true");
+            final String message = ok ? "Model set: " + modelId : "Could not set the model: " + said;
+            final String kind = ok ? K_ECHO : K_ERROR;
+            runUi(() -> append(message, kind, null, null, null));
         });
     }
 
@@ -1313,13 +1318,14 @@ public class MainActivity extends Activity {
         box.addView(search);
         android.widget.ListView list = new android.widget.ListView(this);
         list.setDivider(null);
+        list.setChoiceMode(android.widget.AbsListView.CHOICE_MODE_SINGLE);
         java.util.List<String[]> shown = new java.util.ArrayList<>(rows);
         java.util.List<String> labels = new java.util.ArrayList<>();
         for (String[] r : shown) {
             labels.add(r[0] + (r[0].equals(currentTag) ? "  •" : "") + (r[1].isEmpty() ? "" : "\n" + r[1]));
         }
         android.widget.ArrayAdapter<String> adapter = new android.widget.ArrayAdapter<>(this,
-                android.R.layout.simple_list_item_1, labels) {
+                android.R.layout.simple_list_item_single_choice, labels) {
             @Override
             public android.view.View getView(int position, android.view.View convertView, android.view.ViewGroup parent) {
                 android.view.View v = super.getView(position, convertView, parent);
@@ -1330,7 +1336,18 @@ public class MainActivity extends Activity {
             }
         };
         list.setAdapter(adapter);
-        list.setOnItemClickListener((p, v, pos, id) -> onPick.accept(shown.get(pos)[2]));
+        int currentAt = -1;
+        for (int i = 0; i < rows.size(); i++) {
+            if (rows.get(i)[0].equals(currentTag)) {
+                currentAt = i;
+            }
+        }
+        final int[] picked = {currentAt};
+        if (currentAt >= 0) {
+            list.setItemChecked(currentAt, true);
+        }
+        // a row is SELECTED first; OK confirms it - nothing is applied by merely tapping
+        list.setOnItemClickListener((p, v, pos, id) -> picked[0] = pos);
         search.addTextChangedListener(new android.text.TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) { }
             @Override public void onTextChanged(CharSequence s, int a, int b, int c) { }
@@ -1353,13 +1370,18 @@ public class MainActivity extends Activity {
                 .setView(box)
                 .setNegativeButton("Cancel", null);
         if (onTyped != null) {
-            builder = builder.setPositiveButton("Use typed value", (d, w) -> {
+            builder = builder.setNeutralButton("Use typed value", (d, w) -> {
                 String typedValue = search.getText().toString().trim();
                 if (!typedValue.isEmpty()) {
                     onTyped.accept(typedValue);
                 }
             });
         }
+        builder.setPositiveButton("OK", (d, w) -> {
+            if (picked[0] >= 0 && picked[0] < shown.size()) {
+                onPick.accept(shown.get(picked[0])[2]);
+            }
+        });
         builder.show();
     }
 
@@ -1467,6 +1489,8 @@ public class MainActivity extends Activity {
                                 runUi(() -> {
                                     if (!applySaid.contains("\"ok\": true")) {
                                         append("Could not save the provider: " + applySaid, K_ERROR, null, null, null);
+                                    } else {
+                                        append("Provider saved: " + theName + " - now pick a model.", K_ECHO, null, null, null);
                                     }
                                     providerModels(theName);
                                 });

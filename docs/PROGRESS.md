@@ -200,3 +200,10 @@ v0.17.2 (versionCode 21) — provider & model moved out of the chat:
 - Verified on host: providers_list returns 27 providers, provider_apply/model_set save (the
   fcntl error without extensions.android loaded is a Windows-host-only artifact; the device
   loads the wrap at boot). All six suites pass; build exit=0.
+
+v0.17.3 (versionCode 22) — OK buttons on the pickers:
+- filterListDialog: rows are radio-choice; tapping a row only SELECTS it (the current one is
+  pre-checked and marked "(current)"); an OK button confirms the selection, Cancel backs out,
+  and "Use typed value" (models only) sits as the neutral button. Saving a provider or model
+  appends a confirmation line in the chat ("Provider saved: X", "Model set: Y").
+- Verified: build exit=0.

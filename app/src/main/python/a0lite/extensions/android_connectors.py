@@ -18,6 +18,11 @@ from a0lite_android import bridge
 from core.extensions import after, before
 from extensions.android import _debug_log, get_mode, schedule_on_loop
 
+try:
+    from a0lite_android import oauth
+except ImportError:  # host layout: both source roots are on sys.path
+    import oauth
+
 PERMISSION_TIMEOUT = 120.0  # seconds the app may take to answer an Allow prompt
 _DESC_CAP = 400  # characters of a connector tool's description that reach the request
 
@@ -213,6 +218,7 @@ def _run_connector(name: str, call):
             raise  # Stop: tools.run turns it into the INTERRUPTED result
         except Exception as e:
             return Result(f"[tool error: {_short(str(e))}]", False)
+        _register_secrets()  # a mid-call token refresh rotates the redaction list too
         if meta.get("error") and not meta.get("ok"):
             return Result(f"[{connector}/{tool} error: {meta['error']}]", False)
         return Result(wrap(connector, tool, text), True)
@@ -269,6 +275,7 @@ def connectors_view() -> dict:
         entries = list(s.entries)
     for entry in entries:
         cache = (s._tools.get(entry["id"]) or {}).get("tools") or []
+        auth = entry.get("auth") or {}
         host = ""
         try:
             from urllib.parse import urlsplit
@@ -280,19 +287,27 @@ def connectors_view() -> dict:
         tools = [{"name": str(tool.get("name") or ""),
                   "enabled": bool((entry.get("tools") or {}).get(tool.get("name"), True))}
                  for tool in cache if tool.get("name")]
-        out.append({
+        row = {
             "id": entry["id"],
             "name": entry["name"],
             "host": host,
+            "url": entry.get("url") or "",
             "enabled": bool(entry.get("enabled")),
             "status": entry.get("status") or "ok",
             "error": entry.get("error") or "",
-            "auth": (entry.get("auth") or {}).get("kind") or "none",
-            "header_name": (entry.get("auth") or {}).get("headerName") or "",
+            "auth": auth.get("kind") or "none",
+            "header_name": auth.get("headerName") or "",
+            "scopes": [str(scope) for scope in (auth.get("scopes") or [])],
             "tool_count": len(cache),
             "tokens": s.estimate_tool_tokens(mine),
             "tools": tools,
-        })
+        }
+        if row["auth"] == "oauth":
+            try:
+                row["oauth_status"] = oauth.status(entry["id"])
+            except Exception:
+                row["oauth_status"] = "none"
+        out.append(row)
     return {
         "connectors": out,
         "max_enabled": 8,
@@ -355,6 +370,11 @@ def connectors_test(url, auth_kind, secret, header_name) -> dict:
                         (str(header_name).strip() if header_name else None))
 
 
+def connectors_test_stored(cid) -> dict:
+    """The same probe for a saved connector, with its stored credentials."""
+    return store().test_entry(str(cid))
+
+
 def connectors_refresh(cid) -> dict:
     entry = store().refresh(str(cid))
     return {"ok": entry.get("status") == "ok", "error": entry.get("error") or ""}
@@ -366,6 +386,164 @@ def _clean_secret(secret) -> object:
         return None
     said = str(secret).strip()
     return said or None
+
+
+# --- The connector library and OAuth logins -----------------------------------------------------
+
+def _catalog() -> list:
+    """The connector catalog (a0lite_android/catalog.py); empty while it is not there."""
+    try:
+        from a0lite_android import catalog
+    except ImportError:
+        try:
+            import catalog
+        except ImportError:
+            return []
+    entries = getattr(catalog, "CONNECTORS", None)
+    return [e for e in (entries or []) if isinstance(e, dict) and e.get("id")]
+
+
+def connectors_library() -> dict:
+    """The catalog of installable connectors, as the Library screen shows them."""
+    out = []
+    for item in _catalog():
+        out.append({
+            "id": str(item.get("id")),
+            "name": str(item.get("name") or item.get("id")),
+            "publisher": str(item.get("publisher") or ""),
+            "description": str(item.get("description") or ""),
+            "endpoint": str(item.get("endpoint") or ""),
+            "auth": str(item.get("auth") or "none"),
+            "scopes": [str(s) for s in (item.get("scopes") or [])],
+            "categories": [str(c) for c in (item.get("categories") or [])],
+            "featured": bool(item.get("featured")),
+            "popular": bool(item.get("popular")),
+            "version": str(item.get("version") or ""),
+        })
+    return {"ok": True, "library": out}
+
+
+def connectors_library_detail(cid) -> dict:
+    """One catalog entry, for the detail sheet shown before Install."""
+    for item in _catalog():
+        if str(item.get("id")) == str(cid):
+            return {"ok": True, "entry": {
+                "id": str(item.get("id")),
+                "name": str(item.get("name") or ""),
+                "publisher": str(item.get("publisher") or ""),
+                "description": str(item.get("description") or ""),
+                "endpoint": str(item.get("endpoint") or ""),
+                "auth": str(item.get("auth") or "none"),
+                "scopes": [str(s) for s in (item.get("scopes") or [])],
+                "categories": [str(c) for c in (item.get("categories") or [])],
+                "docs": str(item.get("docs") or ""),
+                "version": str(item.get("version") or ""),
+                "added": str(item.get("added") or ""),
+            }}
+    return {"ok": False, "error": "unknown catalog connector"}
+
+
+def connectors_install(cid, name=None, url=None, api_key=None, header_name=None) -> dict:
+    """Install a catalog entry: OAuth entries wait for their login, key secrets go
+    to the Keystore store only, plain ones connect at once."""
+    s = store()
+    cat = next((c for c in _catalog() if str(c.get("id")) == str(cid)), None)
+    if cat is None:
+        return {"ok": False, "error": "unknown catalog connector"}
+    conn_name = str(name or cat.get("name") or cid).strip()
+    conn_url = str(url or cat.get("endpoint") or "").strip()
+    auth = str(cat.get("auth") or "none").lower()
+    try:
+        if auth == "oauth":
+            entry = s.add(conn_name, conn_url, "oauth", None, None,
+                          scopes=[str(x) for x in (cat.get("scopes") or [])],
+                          client_id=(str(cat["clientId"]) if cat.get("clientId") else None))
+            needs_oauth = True
+        elif auth == "bearer":
+            if not api_key:
+                return {"ok": False, "error": "api key required"}
+            entry = s.add(conn_name, conn_url, "bearer", _clean_secret(api_key), None)
+            needs_oauth = False
+        elif auth == "api-key":
+            if not api_key:
+                return {"ok": False, "error": "api key required"}
+            entry = s.add(conn_name, conn_url, "header", _clean_secret(api_key),
+                          str(header_name or "X-Api-Key"))
+            needs_oauth = False
+        else:
+            entry = s.add(conn_name, conn_url, "none", None, None)
+            needs_oauth = False
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc)}
+    _register_secrets()
+    status = entry.get("status") or "ok"
+    try:  # best effort: a failed first connect shows on the screen, not here
+        status = s.refresh(entry["id"]).get("status") or status
+    except Exception:
+        pass
+    return {"ok": True, "id": entry["id"], "status": status, "needs_oauth": needs_oauth}
+
+
+def connectors_oauth_start(cid) -> dict:
+    """Begin the OAuth login for an installed connector: the URL the app must open."""
+    s = store()
+    try:
+        entry = s._find(str(cid))
+    except Exception:
+        return {"error": "unknown connector"}
+    auth = entry.get("auth") or {}
+    result = oauth.start(str(cid), entry.get("url") or "",
+                         [str(x) for x in (auth.get("scopes") or [])],
+                         client_id=(str(auth["clientId"]) if auth.get("clientId") else None))
+    if result.get("error"):
+        return {"error": str(result["error"])}
+    return {"authorization_url": result["authorization_url"],
+            "state": result.get("state") or ""}
+
+
+def connectors_oauth_callback(uri) -> dict:
+    """The app received the a0lite://oauth/callback redirect: finish the login,
+    refresh the connector's tools and re-register the redaction list."""
+    state = ""
+    try:
+        from urllib.parse import parse_qs, urlsplit
+
+        state = (parse_qs(urlsplit(str(uri or "")).query).get("state") or [""])[0]
+    except Exception:
+        state = ""
+    if not state:
+        return {"ok": False, "error": "missing state"}
+    result = oauth.complete(str(uri), state)
+    if not result.get("ok"):
+        return {"ok": False, "error": str(result.get("error") or "oauth login failed")}
+    cid = str(result.get("connector_id") or "")
+    name = str(result.get("name") or "")
+    tool_count = 0
+    try:
+        entry = store().refresh(cid)
+        name = name or str(entry.get("name") or "")
+    except Exception:
+        pass
+    try:
+        tool_count = len((store()._tools.get(cid) or {}).get("tools") or [])
+    except Exception:
+        pass
+    _register_secrets()
+    return {"ok": True, "name": name, "tool_count": tool_count}
+
+
+def connectors_oauth_status(cid) -> dict:
+    """The OAuth state of one connector, for the Connectors screen."""
+    s = store()
+    try:
+        kind = ((s._find(str(cid)).get("auth")) or {}).get("kind") or "none"
+    except Exception:
+        kind = "none"
+    try:
+        state = oauth.status(str(cid))
+    except Exception:
+        state = "none"
+    return {"status": state, "kind": kind}
 
 
 # --- Lifecycle -----------------------------------------------------------------------------------

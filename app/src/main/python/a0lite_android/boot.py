@@ -409,6 +409,16 @@ def connectors_test(url, auth_kind, secret, header_name) -> str:
         return '{"ok": false, "error": "%s"}' % str(e).replace('"', "'")
 
 
+def connectors_test_stored(cid) -> str:
+    """The same probe for a saved connector, with its stored credentials."""
+    try:
+        from extensions import android_connectors as ac
+
+        return json.dumps(ac.connectors_test_stored(str(cid)))
+    except Exception as e:
+        return '{"ok": false, "error": "%s"}' % str(e).replace('"', "'")
+
+
 def connectors_refresh(cid) -> str:
     """tools/list again: new tools appear, gone ones leave, failures mark the connector."""
     try:
@@ -430,6 +440,68 @@ def connectors_answer(request_id, decision) -> str:
         from extensions import android_connectors as ac
 
         return str(ac.answer_permission(str(request_id), str(decision)))
+    except Exception as e:
+        return '{"ok": false, "error": "%s"}' % str(e).replace('"', "'")
+
+
+# --- The Connector Library: the built-in catalog the app's Connectors screen browses ------------------
+
+def connectors_library() -> str:
+    """The catalog of remote MCP servers the app can install in one tap, as JSON."""
+    try:
+        from extensions import android_connectors as ac
+
+        return json.dumps(ac.connectors_library())
+    except Exception as e:
+        return '{"connectors": [], "error": "%s"}' % str(e).replace('"', "'")
+
+
+def connectors_library_detail(cid) -> str:
+    """One catalog entry: description, auth, scopes, docs and setup fields."""
+    try:
+        from extensions import android_connectors as ac
+
+        return json.dumps(ac.connectors_library_detail(str(cid)))
+    except Exception as e:
+        return '{"connector": null, "error": "%s"}' % str(e).replace('"', "'")
+
+
+def connectors_install(cid, name=None, url=None, api_key=None, header_name=None) -> str:
+    """Add a catalog connector to the user's list; only the id is needed for oauth ones."""
+    try:
+        from extensions import android_connectors as ac
+
+        return json.dumps(ac.connectors_install(str(cid), name, url, api_key, header_name))
+    except Exception as e:
+        return '{"ok": false, "error": "%s"}' % str(e).replace('"', "'")
+
+
+def connectors_oauth_start(cid) -> str:
+    """Begin the catalog server's OAuth flow: returns the URL the app opens in a browser."""
+    try:
+        from extensions import android_connectors as ac
+
+        return json.dumps(ac.connectors_oauth_start(str(cid)))
+    except Exception as e:
+        return '{"ok": false, "error": "%s"}' % str(e).replace('"', "'")
+
+
+def connectors_oauth_callback(uri) -> str:
+    """The browser redirect lands here: the app passes the full callback URI."""
+    try:
+        from extensions import android_connectors as ac
+
+        return json.dumps(ac.connectors_oauth_callback(str(uri)))
+    except Exception as e:
+        return '{"ok": false, "error": "%s"}' % str(e).replace('"', "'")
+
+
+def connectors_oauth_status(cid) -> str:
+    """Whether the OAuth flow for this catalog connector finished and with what result."""
+    try:
+        from extensions import android_connectors as ac
+
+        return json.dumps(ac.connectors_oauth_status(str(cid)))
     except Exception as e:
         return '{"ok": false, "error": "%s"}' % str(e).replace('"', "'")
 
@@ -713,7 +785,9 @@ JAVA_SURFACE = ("submit", "start", "reattach", "chat_busy", "new_chat", "set_thi
                 "history_clear", "history_autosave", "history_interrupted", "history_options",
                 "set_tool_timeout", "connectors_list", "connectors_add", "connectors_update",
                 "connectors_delete", "connectors_set_enabled", "connectors_tool_enabled",
-                "connectors_test", "connectors_refresh", "connectors_answer",
+                "connectors_test", "connectors_test_stored", "connectors_refresh", "connectors_answer",
+                "connectors_library", "connectors_library_detail", "connectors_install",
+                "connectors_oauth_start", "connectors_oauth_callback", "connectors_oauth_status",
                 "tools_overview", "tools_set_enabled", "tools_search_config",
                 "tools_search_key", "memory_files", "memory_read", "memory_write",
                 "memory_delete", "memory_clear",

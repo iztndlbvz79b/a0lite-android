@@ -616,6 +616,79 @@
                 android:orientation="vertical"
                 android:padding="12dp" />
         </ScrollView>
+
+        <Button
+            android:id="@+id/connector_browse"
+            android:layout_width="match_parent"
+            android:layout_height="48dp"
+            android:text="Browse library"
+            android:textSize="14sp" />
+    </LinearLayout>
+
+    <!-- The Connector Library: the catalog of installable servers (section C). Colors
+         are painted by MainActivity.paintChrome() from the theme tokens. -->
+    <LinearLayout
+        android:id="@+id/page_library"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:orientation="vertical"
+        android:padding="8dp"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="48dp"
+            android:orientation="horizontal"
+            android:gravity="center_vertical">
+
+            <ImageView
+                android:id="@+id/back_library"
+                style="@style/BackArrow"
+                android:contentDescription="Back to the connectors" />
+
+            <TextView
+                style="@style/PageTitle"
+                android:text="Connector library" />
+        </LinearLayout>
+
+        <EditText
+            android:id="@+id/library_search"
+            android:layout_width="match_parent"
+            android:layout_height="44dp"
+            android:hint="Search the library"
+            android:inputType="text"
+            android:singleLine="true"
+            android:textSize="14sp" />
+
+        <HorizontalScrollView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:scrollbars="none">
+
+            <LinearLayout
+                android:id="@+id/library_chips"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal"
+                android:paddingTop="4dp"
+                android:paddingBottom="4dp" />
+        </HorizontalScrollView>
+
+        <ScrollView
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:fillViewport="true"
+            android:scrollbars="vertical">
+
+            <LinearLayout
+                android:id="@+id/library_list"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:paddingLeft="4dp"
+                android:paddingRight="4dp" />
+        </ScrollView>
     </LinearLayout>
 
     <!-- The Tools screen (stage K): the standard agent tools and their switches. -->

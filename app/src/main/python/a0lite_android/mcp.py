@@ -31,6 +31,17 @@ class McpRpcError(McpError):
     """The server answered the request with a JSON-RPC error."""
 
 
+class OAuthRequired(McpError):
+    """HTTP 401 with a WWW-Authenticate challenge: OAuth discovery may recover.
+
+    resource_metadata carries the RFC 9728 URL the challenge names, when it did;
+    the message stays short and never echoes header values."""
+
+    def __init__(self, resource_metadata=None):
+        super().__init__("HTTP 401: authentication required (OAuth)")
+        self.resource_metadata = resource_metadata
+
+
 class _SessionExpired(McpError):
     """The server lost the session: re-initialize once, retry the call once."""
 
@@ -66,6 +77,24 @@ def check_url(url):
     if parts.scheme == "http" and not _is_local_host(parts.hostname):
         raise ValueError("https required")
     return url
+
+
+def _challenge_param(header, name):
+    """One parameter of a WWW-Authenticate challenge header, or None.
+
+    Commas inside quoted values do not split; the scheme token has no '=' and
+    never matches."""
+    for part in re.split(r',(?=(?:[^"]*"[^"]*")*[^"]*$)', str(header or "")):
+        if "=" not in part:
+            continue
+        key, _, value = part.partition("=")
+        if key.strip().lower() != str(name).lower():
+            continue
+        value = value.strip()
+        if len(value) >= 2 and value.startswith('"') and value.endswith('"'):
+            value = value[1:-1]
+        return value
+    return None
 
 
 def _looks_expired(text):
@@ -309,8 +338,9 @@ class McpClient:
         """Turn an HTTP error status into the right exception (always raises)."""
         text = raw[:4096].decode("utf-8", "replace")
         if code == 401:
-            if headers is not None and headers.get("WWW-Authenticate"):
-                raise McpError("HTTP 401: authentication required (OAuth)")
+            www = headers.get("WWW-Authenticate") if headers is not None else None
+            if www:
+                raise OAuthRequired(_challenge_param(www, "resource_metadata"))
             raise McpError("HTTP 401")
         if code == 403:
             raise McpError("HTTP 403")

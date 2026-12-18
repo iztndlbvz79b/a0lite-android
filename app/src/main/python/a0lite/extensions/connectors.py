@@ -18,6 +18,14 @@ try:
 except ImportError:  # host layout: both source roots are on sys.path
     import mcp
 
+try:
+    from a0lite_android import oauth
+except ImportError:  # host layout: both source roots are on sys.path
+    try:
+        import oauth
+    except ImportError:  # OAuth unavailable: the store still works for the other kinds
+        oauth = None
+
 MAX_ENABLED = 8
 MAX_EXPOSED = 64
 QUALIFIED_CAP = 64
@@ -75,6 +83,32 @@ def _auth_headers(kind, secret, header_name):
     return {}
 
 
+def _is_oauth_kind(entry):
+    return (((entry or {}).get("auth") or {}).get("kind") or "none") == "oauth"
+
+
+def _oauth_auth_error(text):
+    """An error that means the stored OAuth tokens are missing or were refused."""
+    low = str(text or "").lower()
+    return "authorization expired" in low or "authentication required" in low
+
+
+def _auth_exception(exc):
+    """Auth failure by exception type, before any error text is considered."""
+    for cls in (getattr(mcp, "OAuthRequired", None),
+                getattr(oauth, "AuthExpired", None) if oauth is not None else None):
+        if cls is not None and isinstance(exc, cls):
+            return True
+    return False
+
+
+def _auth_failure(exc, error):
+    """An HTTP 401, an OAuth exception, or an explicit expired-authorization error."""
+    return (_auth_exception(exc)
+            or str(error or "").lower().startswith("http 401")
+            or "authorization expired" in str(error or "").lower())
+
+
 class ConnectorStore:
     """The connector list plus the secrets-backed auth and the exposed tool view."""
 
@@ -88,6 +122,11 @@ class ConnectorStore:
         self.truncated = False   # set by exposed_tools() when more than MAX_EXPOSED were found
         self._lock = threading.RLock()
         self._load()
+        if oauth is not None:
+            try:
+                oauth.configure(self.secrets, self)
+            except Exception:
+                pass
 
     # -- persistence ------------------------------------------------------
 
@@ -121,13 +160,16 @@ class ConnectorStore:
 
     # -- CRUD --------------------------------------------------------------
 
-    def add(self, name, url, auth_kind="none", secret=None, header_name=None):
-        """Add a connector; the secret (if any) goes to the secrets backend only."""
+    def add(self, name, url, auth_kind="none", secret=None, header_name=None,
+            scopes=None, client_id=None):
+        """Add a connector; the secret (if any) goes to the secrets backend only.
+
+        OAuth takes no secret here: its tokens arrive through the login flow."""
         name = _clean_name(name)
         mcp.check_url(url)  # ValueError("https required") for public plain http
         kind = (auth_kind or "none").lower()
-        if kind not in ("none", "bearer", "header"):
-            raise ValueError("auth kind must be none, bearer or header")
+        if kind not in ("none", "bearer", "header", "oauth"):
+            raise ValueError("auth kind must be none, bearer, header or oauth")
         if kind == "header" and not header_name:
             raise ValueError("header auth needs a header name")
         with self._lock:
@@ -144,16 +186,36 @@ class ConnectorStore:
             }
             if kind == "header":
                 entry["auth"]["headerName"] = str(header_name)
-            if secret:
+            if kind == "oauth":
+                entry["auth"]["scopes"] = [str(s) for s in (scopes or [])]
+                if client_id:
+                    entry["auth"]["clientId"] = str(client_id)
+            if secret and kind != "oauth":
                 self.secrets.put(self._secret_key(cid, kind), str(secret))
             self.entries.append(entry)
             self._save()
             return dict(entry)
 
     def update(self, connector_id, **fields):
+        # peek first: a switch away from oauth revokes the live token before any
+        # wipe, and the network I/O stays out of the store lock
         with self._lock:
             entry = self._find(connector_id)
-            unknown = set(fields) - {"name", "url", "auth_kind", "header_name", "secret", "enabled"}
+            prev_kind = (entry["auth"] or {}).get("kind") or "none"
+            if "auth_kind" in fields:  # same falsy-to-none rule the mutation uses
+                kind = str(fields["auth_kind"] or "none").lower()
+            else:
+                kind = prev_kind
+            switching_away = prev_kind == "oauth" and kind != "oauth"
+        if switching_away and oauth is not None:
+            try:
+                oauth.revoke(entry["id"])  # best effort: the token stays live otherwise
+            except Exception:
+                pass
+        with self._lock:
+            entry = self._find(connector_id)
+            unknown = set(fields) - {"name", "url", "auth_kind", "header_name", "secret",
+                                     "enabled", "scopes", "client_id"}
             if unknown:
                 raise ValueError("unknown fields: %s" % ", ".join(sorted(unknown)))
             if "name" in fields:
@@ -163,21 +225,42 @@ class ConnectorStore:
                 entry["url"] = fields["url"]
             if "auth_kind" in fields:
                 kind = str(fields["auth_kind"] or "none").lower()
-                if kind not in ("none", "bearer", "header"):
-                    raise ValueError("auth kind must be none, bearer or header")
-                header_name = fields.get("header_name") or (entry["auth"] or {}).get("headerName")
+                if kind not in ("none", "bearer", "header", "oauth"):
+                    raise ValueError("auth kind must be none, bearer, header or oauth")
+                prev = entry["auth"] or {}
+                prev_kind = prev.get("kind") or "none"
+                header_name = fields.get("header_name") or prev.get("headerName")
                 if kind == "header" and not header_name:
                     raise ValueError("header auth needs a header name")
-                for key in [k for k in self.secrets.keys() if str(k).startswith(entry["id"] + "/")]:
-                    self.secrets.delete(key)
-                entry["auth"] = {"kind": kind}
-                if kind == "header":
-                    entry["auth"]["headerName"] = str(header_name)
+                if kind != prev_kind:
+                    # an actual switch: the old kind's credentials die with it
+                    for key in [k for k in self.secrets.keys() if str(k).startswith(entry["id"] + "/")]:
+                        self.secrets.delete(key)
+                    if prev_kind == "oauth" and oauth is not None:
+                        try:  # logins that never finished die too
+                            oauth.drop_pending(entry["id"])
+                        except Exception:
+                            pass
+                    old_scopes = prev.get("scopes") or []
+                    entry["auth"] = {"kind": kind}
+                    if kind == "header":
+                        entry["auth"]["headerName"] = str(header_name)
+                    if kind == "oauth":
+                        entry["auth"]["scopes"] = [str(s) for s in (fields.get("scopes") or old_scopes)]
+                elif kind == "header" and "header_name" in fields:
+                    entry["auth"]["headerName"] = str(fields["header_name"])
             elif "header_name" in fields and (entry["auth"] or {}).get("kind") == "header":
                 entry["auth"]["headerName"] = str(fields["header_name"])
+            if "scopes" in fields and (entry["auth"] or {}).get("kind") == "oauth":
+                entry["auth"]["scopes"] = [str(s) for s in (fields.get("scopes") or [])]
+            if "client_id" in fields and (entry["auth"] or {}).get("kind") == "oauth":
+                if fields.get("client_id"):
+                    entry["auth"]["clientId"] = str(fields["client_id"])
+                else:
+                    entry["auth"].pop("clientId", None)
             if fields.get("secret") is not None:
                 kind = (entry["auth"] or {}).get("kind") or "none"
-                if kind != "none":
+                if kind in ("bearer", "header"):
                     self.secrets.put(self._secret_key(entry["id"], kind), str(fields["secret"]))
             if "enabled" in fields:
                 self._set_enabled_locked(entry, fields["enabled"])
@@ -187,9 +270,21 @@ class ConnectorStore:
     def delete(self, connector_id):
         with self._lock:
             entry = self._find(connector_id)
+        if oauth is not None:
+            try:  # network I/O outside the store lock, and before the wipe: the
+                oauth.revoke(entry["id"])  # revocation needs the token it revokes
+            except Exception:
+                pass
+        with self._lock:
+            entry = self._find(connector_id)  # raises if a parallel call removed it
             self.entries.remove(entry)
             for key in [k for k in self.secrets.keys() if str(k).startswith(entry["id"] + "/")]:
                 self.secrets.delete(key)
+            if oauth is not None:
+                try:
+                    oauth.drop_pending(entry["id"])  # logins that never finished die too
+                except Exception:
+                    pass
             self._tools.pop(entry["id"], None)
             self._save()
 
@@ -226,7 +321,10 @@ class ConnectorStore:
                 timeout = 60.0
         kind = (entry.get("auth") or {}).get("kind") or "none"
         headers = {}
-        if kind != "none":
+        if kind == "oauth":
+            if oauth is not None:  # raises when no usable tokens exist; the caller records it
+                headers = oauth.headers_for(entry["id"])
+        elif kind != "none":
             value = self.secrets.get(self._secret_key(entry["id"], kind))
             if value:
                 headers = _auth_headers(kind, value, (entry["auth"] or {}).get("headerName"))
@@ -244,10 +342,16 @@ class ConnectorStore:
             finally:
                 client.close()
         except Exception as exc:
+            error = _short(str(exc) or exc.__class__.__name__)
+            failure = _auth_failure(exc, error)
             with self._lock:
                 entry = self._find(connector_id)
-                entry["status"] = "error"
-                entry["error"] = _short(str(exc) or exc.__class__.__name__)
+                if _is_oauth_kind(entry) and failure:
+                    entry["status"] = "expired"  # a login, not a retry, fixes this
+                    entry["error"] = "authorization expired - reauthorize"
+                else:
+                    entry["status"] = "error"
+                    entry["error"] = _short(str(exc) or exc.__class__.__name__)
                 self._save()
                 return dict(entry)
         cache = {"server": {}, "tools": []}
@@ -267,6 +371,46 @@ class ConnectorStore:
             entry["failures"] = 0
             self._save()
             return dict(entry)
+
+    def test_entry(self, connector_id):
+        """One-shot probe of a saved entry, using its stored credentials."""
+        try:
+            entry = dict(self._find(connector_id))
+        except KeyError as exc:
+            return {"ok": False, "error": _short(str(exc))}
+        url = entry.get("url")
+        try:
+            mcp.check_url(url)
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
+        kind = (entry.get("auth") or {}).get("kind") or "none"
+        headers = {}
+        if kind == "oauth" and oauth is not None:
+            try:
+                headers = oauth.headers_for(entry["id"])
+            except Exception as exc:
+                return {"ok": False, "error": _short(str(exc) or exc.__class__.__name__)}
+        elif kind != "none":
+            secret = self.secrets.get(self._secret_key(entry["id"], kind))
+            if isinstance(secret, bytes):
+                secret = secret.decode("utf-8", "replace")
+            headers = _auth_headers(kind, secret, (entry.get("auth") or {}).get("headerName"))
+        try:
+            client = mcp.McpClient(url, headers=headers or None, timeout=10.0)
+            try:
+                info = client.initialize()
+                tools = client.list_tools()
+            finally:
+                client.close()
+        except Exception as exc:
+            return {"ok": False, "error": _short(str(exc) or exc.__class__.__name__)}
+        server_info = info.get("serverInfo") if isinstance(info, dict) else {}
+        return {
+            "ok": True,
+            "server_name": str((server_info or {}).get("name") or ""),
+            "version": str((server_info or {}).get("version") or ""),
+            "tool_count": len(tools),
+        }
 
     def test(self, url, auth_kind="none", secret=None, header_name=None):
         """One-shot probe: {ok, server_name, version, tool_count} or {ok: False, error}."""
@@ -397,26 +541,43 @@ class ConnectorStore:
         if not (entry.get("tools") or {}).get(tool_name, True):
             meta["error"] = "tool disabled"
             return ("tool disabled: %s" % qualified_name, meta)
-        try:
-            client = self._client_for(entry)
+        kind = (entry.get("auth") or {}).get("kind") or "none"
+        retried = False
+        while True:
             try:
-                client.initialize()
-                text = client.call_tool(tool_name, args or {})
-            finally:
-                client.close()
-        except Exception as exc:
-            error = _short(str(exc) or exc.__class__.__name__)
-            with self._lock:
-                entry = next((e for e in self.entries if e.get("id") == connector_id), entry)
-                if entry is not None:
-                    entry["failures"] = int(entry.get("failures") or 0) + 1
-                    if entry["failures"] >= 3:
-                        entry["status"] = "error"
-                        entry["error"] = error
-                    self._save()
-            meta["error"] = error
-            meta["took"] = round(time.time() - started, 3)
-            return ("tool error: " + error, meta)
+                client = self._client_for(entry)
+                try:
+                    client.initialize()
+                    text = client.call_tool(tool_name, args or {})
+                finally:
+                    client.close()
+                break
+            except Exception as exc:
+                error = _short(str(exc) or exc.__class__.__name__)
+                failure = _auth_failure(exc, error)
+                if (kind == "oauth" and not retried and oauth is not None and failure):
+                    retried = True  # one token refresh, one retry, before this counts as failure
+                    try:
+                        # stale=True: the server refused the token we presented, so the
+                        # grant runs even while the local expiry still looks fresh
+                        oauth.force_refresh(entry["id"], stale=True)
+                        continue
+                    except Exception:
+                        pass
+                with self._lock:
+                    entry = next((e for e in self.entries if e.get("id") == connector_id), entry)
+                    if entry is not None:
+                        entry["failures"] = int(entry.get("failures") or 0) + 1
+                        if entry["failures"] >= 3:
+                            entry["status"] = "error"
+                            entry["error"] = error
+                        elif _is_oauth_kind(entry) and failure:
+                            entry["status"] = "expired"  # a login, not a retry, fixes this
+                            entry["error"] = "authorization expired - reauthorize"
+                        self._save()
+                meta["error"] = error
+                meta["took"] = round(time.time() - started, 3)
+                return ("tool error: " + error, meta)
         with self._lock:
             entry = next((e for e in self.entries if e.get("id") == connector_id), entry)
             if entry is not None and entry.get("failures"):

@@ -120,7 +120,16 @@ public class MainActivity extends Activity {
     private TextView aboutText;
     private LinearLayout connectorList;
     private LinearLayout toolsList;
-    private View[] overlayPages = new View[6]; // skills, instructions, connectors, settings, about, tools
+    private View[] overlayPages = new View[7]; // skills, instructions, connectors, settings, about, tools, library
+    private LinearLayout libraryList;
+    private LinearLayout libraryChips;
+    private EditText librarySearch;
+    private String libraryJson = "";   // the catalog payload as last fetched, "" = not loaded
+    private String installedJson = ""; // connectors_list as of the library's last fetch
+    private String libraryCategory = "All"; // the selected chip
+    private String libraryDetailId = "";    // the expanded library card, "" = none
+    private final java.util.HashMap<String, JSONObject> libraryById = new java.util.HashMap<>();
+    private static volatile String pendingOauthId = ""; // survives rotation, like turnBusy
     private static volatile boolean turnBusy; // static: survives rotation; Python re-asserts it anyway
     private TextView chipThinking;
     private TextView chipMode;
@@ -246,6 +255,10 @@ public class MainActivity extends Activity {
         overlayPages[4] = findViewById(R.id.page_about);
         toolsList = findViewById(R.id.tools_list);
         overlayPages[5] = findViewById(R.id.page_tools);
+        libraryList = findViewById(R.id.library_list);
+        libraryChips = findViewById(R.id.library_chips);
+        librarySearch = findViewById(R.id.library_search);
+        overlayPages[6] = findViewById(R.id.page_library);
         findViewById(R.id.menu_button).setOnClickListener(v -> openDrawer(true));
         drawerScrim.setOnClickListener(v -> openDrawer(false));
         findViewById(R.id.drawer_new_chat).setOnClickListener(v -> {
@@ -257,9 +270,10 @@ public class MainActivity extends Activity {
         findViewById(R.id.nav_connectors).setOnClickListener(v -> showPage(2));
         findViewById(R.id.nav_settings).setOnClickListener(v -> showPage(3));
         findViewById(R.id.connector_add).setOnClickListener(v -> connectorForm(null, "", null));
+        findViewById(R.id.connector_browse).setOnClickListener(v -> showPage(6));
         findViewById(R.id.nav_about).setOnClickListener(v -> showPage(4));
         int[] backs = {R.id.back_skills, R.id.back_instructions, R.id.back_connectors,
-                R.id.back_settings, R.id.back_about, R.id.back_tools};
+                R.id.back_settings, R.id.back_about, R.id.back_tools, R.id.back_library};
         for (int id : backs) {
             final int which = id == R.id.back_skills ? 0 : id == R.id.back_instructions ? 1
                     : id == R.id.back_connectors ? 2 : id == R.id.back_settings ? 3 : 4;
@@ -278,6 +292,19 @@ public class MainActivity extends Activity {
             }
 
             public void afterTextChanged(Editable s2) {
+            }
+        });
+
+        // The library search filters client-side: the catalog is already on the phone.
+        librarySearch.addTextChangedListener(new TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int a, int b, int c) {
+            }
+
+            public void onTextChanged(CharSequence s, int a, int b, int c) {
+                renderLibrary();
+            }
+
+            public void afterTextChanged(Editable s) {
             }
         });
 
@@ -335,7 +362,8 @@ public class MainActivity extends Activity {
                 {R.id.top_bar, BG0()}, {R.id.divider_top, STROKE()},
                 {R.id.page_skills, BG0()}, {R.id.page_instructions, BG0()},
                 {R.id.page_settings, BG0()}, {R.id.page_about, BG0()},
-                {R.id.page_connectors, BG0()}, {R.id.attach_scroll, BG0()},
+                {R.id.page_connectors, BG0()}, {R.id.page_library, BG0()},
+                {R.id.attach_scroll, BG0()},
                 {R.id.drawer, SURFACE()}, {R.id.drawer_scrim, 0x66000000},
         };
         for (int[] pair : colored) {
@@ -475,6 +503,10 @@ public class MainActivity extends Activity {
         if (instructions != null) {
             instructions.setTextColor(TEXT_COLOR());
             instructions.setHintTextColor(MUTED_COLOR());
+        }
+        if (librarySearch != null) {
+            librarySearch.setTextColor(TEXT_COLOR());
+            librarySearch.setHintTextColor(MUTED_COLOR());
         }
     }
 
@@ -1011,6 +1043,8 @@ public class MainActivity extends Activity {
             buildAbout();
         } else if (which == 5) {
             refreshTools();
+        } else if (which == 6) {
+            refreshLibrary();
         }
     }
 
@@ -2005,8 +2039,8 @@ public class MainActivity extends Activity {
         }
         TextView stdio = new TextView(this);
         stdio.setText("Remote servers only (a URL). Local stdio servers cannot run on Android. "
-                + "Resources and prompts of a server are not offered; OAuth is not supported yet: "
-                + "use a bearer token if the server offers one.");
+                + "Resources and prompts of a server are not offered. The library below lists "
+                + "servers that can be added in a few taps.");
         stdio.setTextColor(MUTED_COLOR());
         stdio.setTextSize(12);
         stdio.setPadding(0, dip(12), 0, dip(4));
@@ -2091,6 +2125,12 @@ public class MainActivity extends Activity {
                 } catch (Exception ignored) {
                 }
                 if (mine != null) {
+                    try { // the fresh list may not carry it yet; the tapped entry's value still shows
+                        if (mine.optString("oauth_status", "").isEmpty()) {
+                            mine.put("oauth_status", c.optString("oauth_status", ""));
+                        }
+                    } catch (Exception ignored) {
+                    }
                     showConnectorDetail(id, name, mine);
                 }
             });
@@ -2102,6 +2142,38 @@ public class MainActivity extends Activity {
         box.setOrientation(android.widget.LinearLayout.VERTICAL);
         int pad = dip(8);
         box.setPadding(pad, 0, pad, 0);
+        if ("error".equals(c.optString("status", "ok")) && !c.optString("error", "").isEmpty()) {
+            TextView errorLine = new TextView(this);
+            errorLine.setText(c.optString("error"));
+            errorLine.setTextColor(ERROR_COLOR());
+            errorLine.setTextSize(12);
+            box.addView(errorLine);
+        }
+        if ("oauth".equals(c.optString("auth"))) {
+            LinearLayout authRow = new LinearLayout(this);
+            authRow.setOrientation(LinearLayout.HORIZONTAL);
+            authRow.setGravity(android.view.Gravity.CENTER_VERTICAL);
+            TextView authState = new TextView(this);
+            authState.setText("Authorization: " + oauthStatusText(c.optString("oauth_status", "")));
+            authState.setTextColor(TEXT_COLOR());
+            authState.setTextSize(14);
+            authState.setSingleLine(true);
+            authState.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            authState.setLayoutParams(new LinearLayout.LayoutParams(0,
+                    LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+            authRow.addView(authState);
+            Button reauthorize = skillButton("Reauthorize", v -> {
+                setBusy((Button) v, "Opening...");
+                oauthStart(id, name);
+            });
+            reauthorize.setContentDescription("Reauthorize " + name);
+            authRow.addView(reauthorize);
+            box.addView(authRow);
+        }
+        Button test = skillButton("Test connection", v -> testConnector(name, c.optString("url"),
+                c.optString("auth", "none"), c.optString("header_name", ""), id, (Button) v));
+        test.setContentDescription("Test the connection to " + name);
+        box.addView(test);
         JSONArray tools = c.optJSONArray("tools") == null ? new JSONArray() : c.optJSONArray("tools");
         for (int i = 0; i < tools.length(); i++) {
             try {
@@ -2163,15 +2235,27 @@ public class MainActivity extends Activity {
         secretField.setInputType(android.text.InputType.TYPE_CLASS_TEXT
                 | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
         String[] auth = new String[]{c == null ? "none" : c.optString("auth", "none")};
+        boolean oauthEntry = "oauth".equals(auth[0]);
         android.widget.Button authPick = new android.widget.Button(this);
         authPick.setText(authLabel(auth[0]));
         authPick.setTextColor(TEXT_COLOR());
-        authPick.setOnClickListener(v -> Dialogs.newBuilder(this)
-                .setTitle("Auth")
-                .setItems(new CharSequence[]{"None", "Bearer token", "Custom header"}, (d2, w2) -> {
-                    auth[0] = w2 == 0 ? "none" : w2 == 1 ? "bearer" : "header";
-                    authPick.setText(authLabel(auth[0]));
-                }).show());
+        if (oauthEntry) {
+            // OAuth cannot be entered by hand here: it is granted through the browser.
+            // Tapping explains instead of offering kinds that would drop the grant.
+            authPick.setOnClickListener(v -> Dialogs.newBuilder(this)
+                    .setTitle("Auth")
+                    .setMessage("This connector uses OAuth. Reauthorize it from its detail "
+                            + "page; switching auth here would remove the stored authorization.")
+                    .setPositiveButton("OK", null)
+                    .show());
+        } else {
+            authPick.setOnClickListener(v -> Dialogs.newBuilder(this)
+                    .setTitle("Auth")
+                    .setItems(new CharSequence[]{"None", "Bearer token", "Custom header"}, (d2, w2) -> {
+                        auth[0] = w2 == 0 ? "none" : w2 == 1 ? "bearer" : "header";
+                        authPick.setText(authLabel(auth[0]));
+                    }).show());
+        }
         box.addView(authPick);
         TextView notice = new TextView(this);
         notice.setText("Tool inputs and outputs go to this server, and its results go to the "
@@ -2216,6 +2300,7 @@ public class MainActivity extends Activity {
                         if (new JSONObject(payload).optBoolean("ok", false)) {
                             dialog.dismiss();
                             refreshConnectors();
+                            refreshLibrary(); // a Configure opened from the library keeps it current
                         } else {
                             chatNote("Could not save the connector: "
                                     + new JSONObject(payload).optString("error", "unknown error"));
@@ -2229,7 +2314,8 @@ public class MainActivity extends Activity {
 
     private String authLabel(String kind) {
         return "bearer".equals(kind) ? "Auth: Bearer token"
-                : "header".equals(kind) ? "Auth: custom header" : "Auth: none";
+                : "header".equals(kind) ? "Auth: custom header"
+                : "oauth".equals(kind) ? "Auth: OAuth" : "Auth: none";
     }
 
     private android.widget.EditText field(android.widget.LinearLayout box, String hint, String text) {
@@ -2241,6 +2327,940 @@ public class MainActivity extends Activity {
         field.setTextSize(14);
         box.addView(field);
         return field;
+    }
+
+    // --- Connector library (section C) ------------------------------------------------------------
+
+    /** The Connector Library page: catalog and installed list, fetched off the UI thread. */
+    private void refreshLibrary() {
+        if (libraryList == null || overlayPages[6] == null
+                || overlayPages[6].getVisibility() != View.VISIBLE) {
+            return;
+        }
+        runBg(() -> {
+            String catalog = "";
+            try {
+                catalog = boot.callAttr("connectors_library").toString();
+            } catch (Exception ignored) {
+            }
+            String installed;
+            try {
+                installed = boot.callAttr("connectors_list").toString();
+            } catch (Exception e) {
+                installed = "{\"connectors\": []}";
+            }
+            final String catalogPayload = catalog;
+            final String installedPayload = installed;
+            runUi(() -> {
+                libraryJson = catalogPayload;
+                installedJson = installedPayload;
+                renderLibraryChips();
+                renderLibrary();
+            });
+        });
+    }
+
+    /** The category chip row: All plus whatever the catalog returns. */
+    private void renderLibraryChips() {
+        if (libraryChips == null) {
+            return;
+        }
+        libraryChips.removeAllViews();
+        java.util.List<String> categories = new ArrayList<>();
+        categories.add("All");
+        try {
+            JSONObject catalog = libraryJson.isEmpty() ? null : new JSONObject(libraryJson);
+            if (catalog != null) {
+                JSONArray list = catalog.optJSONArray("categories");
+                if (list != null) {
+                    for (int i = 0; i < list.length(); i++) {
+                        String one = list.optString(i, "");
+                        if (!one.isEmpty() && !categories.contains(one)) {
+                            categories.add(one);
+                        }
+                    }
+                } else { // the flat catalog carries categories per entry: collect them
+                    for (JSONObject entry : catalogEntries(catalog)) {
+                        for (String one : categoriesOf(entry)) {
+                            if (!categories.contains(one)) {
+                                categories.add(one);
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        if (!categories.contains(libraryCategory)) {
+            libraryCategory = "All";
+        }
+        for (final String category : categories) {
+            TextView chip = new TextView(this);
+            chip.setText(category);
+            chip.setTextSize(12);
+            boolean selected = category.equals(libraryCategory);
+            chip.setTextColor(selected ? TEXT_COLOR() : MUTED_COLOR());
+            chip.setPadding(dip(12), 0, dip(12), 0);
+            chip.setGravity(android.view.Gravity.CENTER_VERTICAL);
+            GradientDrawable pill = new GradientDrawable();
+            pill.setCornerRadius(dip(16));
+            pill.setColor(selected ? Theme.ACCENT_SOFT : CARD_BG());
+            pill.setStroke(dip(1), STROKE());
+            chip.setBackground(pill);
+            chip.setContentDescription("Show " + category + " connectors");
+            chip.setOnClickListener(v -> {
+                libraryCategory = category;
+                renderLibraryChips();
+                renderLibrary();
+            });
+            LinearLayout.LayoutParams chipSize = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, dip(32));
+            chipSize.setMargins(0, 0, dip(8), 0);
+            libraryChips.addView(chip, chipSize);
+        }
+    }
+
+    /** The library list: section headers and cards, filtered by the chip and the search box. */
+    private void renderLibrary() {
+        if (libraryList == null) {
+            return;
+        }
+        libraryList.removeAllViews();
+        libraryById.clear();
+        JSONObject catalog = null;
+        try {
+            catalog = libraryJson.isEmpty() ? null : new JSONObject(libraryJson);
+        } catch (Exception ignored) {
+        }
+        if (catalog == null) {
+            libraryList.addView(hintRow("The library could not be loaded. Open this page again."));
+            return;
+        }
+        // The installed connectors, matched by id and by name, for the badges and actions.
+        java.util.HashMap<String, JSONObject> installed = new java.util.HashMap<>();
+        try {
+            JSONArray list = new JSONObject(installedJson).optJSONArray("connectors");
+            if (list != null) {
+                for (int i = 0; i < list.length(); i++) {
+                    JSONObject one = list.getJSONObject(i);
+                    installed.put(one.optString("id"), one);
+                    installed.put(one.optString("name"), one);
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        String query = librarySearch.getText().toString().trim().toLowerCase(java.util.Locale.US);
+        // Two catalog shapes: sectioned arrays (featured/popular/recent) or the flat
+        // list with featured/popular flags. Both render as headered sections.
+        java.util.List<String> headers = new ArrayList<>();
+        java.util.List<java.util.List<JSONObject>> buckets = new ArrayList<>();
+        JSONArray flat = catalog.optJSONArray("library");
+        if (flat != null) {
+            java.util.List<JSONObject> featured = new ArrayList<>();
+            java.util.List<JSONObject> popular = new ArrayList<>();
+            java.util.List<JSONObject> rest = new ArrayList<>();
+            for (int i = 0; i < flat.length(); i++) {
+                try {
+                    JSONObject one = flat.getJSONObject(i);
+                    if (one.optBoolean("featured")) {
+                        featured.add(one);
+                    } else if (one.optBoolean("popular")) {
+                        popular.add(one);
+                    } else {
+                        rest.add(one);
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+            if (!featured.isEmpty()) {
+                headers.add("Featured");
+                buckets.add(featured);
+            }
+            if (!popular.isEmpty()) {
+                headers.add("Popular");
+                buckets.add(popular);
+            }
+            if (!rest.isEmpty()) {
+                headers.add("All connectors");
+                buckets.add(rest);
+            }
+        } else {
+            for (String section : new String[]{"featured", "popular", "recent"}) {
+                JSONArray entries = catalog.optJSONArray(section);
+                if (entries == null) {
+                    continue;
+                }
+                java.util.List<JSONObject> rows = new ArrayList<>();
+                for (int i = 0; i < entries.length(); i++) {
+                    try {
+                        rows.add(entries.getJSONObject(i));
+                    } catch (Exception ignored) {
+                    }
+                }
+                if (!rows.isEmpty()) {
+                    headers.add(sectionHeader(section));
+                    buckets.add(rows);
+                }
+            }
+        }
+        java.util.HashSet<String> seen = new java.util.HashSet<>();
+        boolean any = false;
+        for (int s = 0; s < headers.size(); s++) {
+            java.util.List<View> rows = new ArrayList<>();
+            for (JSONObject entry : buckets.get(s)) {
+                String id = entry.optString("id");
+                if (id.isEmpty() || !seen.add(id)) {
+                    continue;
+                }
+                libraryById.put(id, entry);
+                if (!libraryCategory.equals("All") && !categoriesOf(entry).contains(libraryCategory)) {
+                    continue;
+                }
+                if (!query.isEmpty() && !matchesQuery(entry, query)) {
+                    continue;
+                }
+                rows.add(libraryCell(entry, installed));
+            }
+            if (!rows.isEmpty()) {
+                TextView header = new TextView(this);
+                header.setText(headers.get(s));
+                header.setTextColor(MUTED_COLOR());
+                header.setTextSize(12);
+                header.setTypeface(Typeface.DEFAULT_BOLD);
+                header.setPadding(0, dip(10), 0, dip(4));
+                libraryList.addView(header);
+                for (View row : rows) {
+                    libraryList.addView(row);
+                }
+                any = true;
+            }
+        }
+        if (!any) {
+            libraryList.addView(hintRow(query.isEmpty()
+                    ? "The library is empty." : "No connectors match the search."));
+        }
+    }
+
+    private static String sectionHeader(String section) {
+        if ("featured".equals(section)) {
+            return "Featured";
+        }
+        if ("popular".equals(section)) {
+            return "Popular";
+        }
+        return "Recent";
+    }
+
+    private static boolean matchesQuery(JSONObject entry, String query) {
+        String hay = (entry.optString("name") + " " + entry.optString("description")
+                + " " + entry.optString("publisher")).toLowerCase(java.util.Locale.US);
+        return hay.contains(query);
+    }
+
+    /** The entry's categories, whether Python sent an array or a single string. */
+    private static java.util.List<String> categoriesOf(JSONObject entry) {
+        java.util.List<String> out = new ArrayList<>();
+        JSONArray array = entry.optJSONArray("categories");
+        if (array != null) {
+            for (int i = 0; i < array.length(); i++) {
+                String one = array.optString(i, "");
+                if (!one.isEmpty()) {
+                    out.add(one);
+                }
+            }
+        } else {
+            String one = entry.optString("categories", "");
+            if (!one.isEmpty()) {
+                out.add(one);
+            }
+        }
+        return out;
+    }
+
+    private static String joinArray(JSONArray values) {
+        if (values == null) {
+            return "";
+        }
+        StringBuilder out = new StringBuilder();
+        for (int i = 0; i < values.length(); i++) {
+            String one = values.optString(i, "");
+            if (!one.isEmpty()) {
+                if (out.length() > 0) {
+                    out.append(", ");
+                }
+                out.append(one);
+            }
+        }
+        return out.toString();
+    }
+
+    /** The badge text of an auth kind: OAuth, API key (bearer or header) or No auth. */
+    private static String authBadge(String auth) {
+        if ("oauth".equals(auth)) {
+            return "OAuth";
+        }
+        if ("none".equals(auth) || auth.isEmpty()) {
+            return "No auth";
+        }
+        return "API key";
+    }
+
+    /** The endpoint of a catalog entry: "url" when present, else the catalog's "endpoint". */
+    private static String entryUrl(JSONObject entry) {
+        String url = entry.optString("url");
+        return url.isEmpty() ? entry.optString("endpoint") : url;
+    }
+
+    private static String hostOf(String url) {
+        try {
+            String host = android.net.Uri.parse(url).getHost();
+            return host == null ? "" : host;
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    /** Every catalog entry, whether the payload is sectioned or flat. */
+    private static java.util.List<JSONObject> catalogEntries(JSONObject catalog) {
+        java.util.List<JSONObject> out = new ArrayList<>();
+        JSONArray flat = catalog.optJSONArray("library");
+        if (flat != null) {
+            for (int i = 0; i < flat.length(); i++) {
+                try {
+                    out.add(flat.getJSONObject(i));
+                } catch (Exception ignored) {
+                }
+            }
+            return out;
+        }
+        for (String section : new String[]{"featured", "popular", "recent"}) {
+            JSONArray entries = catalog.optJSONArray(section);
+            if (entries == null) {
+                continue;
+            }
+            for (int i = 0; i < entries.length(); i++) {
+                try {
+                    out.add(entries.getJSONObject(i));
+                } catch (Exception ignored) {
+                }
+            }
+        }
+        return out;
+    }
+
+    /** A cell: the card, and the expanded detail below it when this entry is open. */
+    private View libraryCell(JSONObject entry, java.util.HashMap<String, JSONObject> installed) {
+        LinearLayout cell = new LinearLayout(this);
+        cell.setOrientation(LinearLayout.VERTICAL);
+        cell.addView(libraryCard(entry, installed));
+        if (entry.optString("id").equals(libraryDetailId)) {
+            cell.addView(libraryDetail(entry, installedFor(entry, installed)));
+        }
+        return cell;
+    }
+
+    private static JSONObject installedFor(JSONObject entry, java.util.HashMap<String, JSONObject> installed) {
+        JSONObject mine = installed.get(entry.optString("id"));
+        return mine == null ? installed.get(entry.optString("name")) : mine;
+    }
+
+    /** One library card: avatar, name, description, publisher, badges, the right-hand action. */
+    private View libraryCard(JSONObject entry, java.util.HashMap<String, JSONObject> installed) {
+        String id = entry.optString("id");
+        String name = entry.optString("name");
+        String auth = entry.optString("auth", "none");
+        JSONObject mine = installedFor(entry, installed);
+        boolean isInstalled = mine != null;
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.HORIZONTAL);
+        card.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        card.setMinimumHeight(dip(64));
+        card.setBackground(cardBackdrop());
+        int pad = dip(12);
+        card.setPadding(pad, dip(8), pad, dip(8));
+        card.setClickable(true);
+        card.setFocusable(true);
+        card.setContentDescription(name + ", " + authBadge(auth)
+                + (isInstalled ? ", installed" : "") + ". Opens the details.");
+
+        // The avatar is the name's first letter on a well: never a downloaded image.
+        TextView avatar = new TextView(this);
+        avatar.setText(name.isEmpty() ? "?"
+                : name.substring(0, 1).toUpperCase(java.util.Locale.US));
+        avatar.setTextColor(TEXT_COLOR());
+        avatar.setTextSize(16);
+        avatar.setTypeface(Typeface.DEFAULT_BOLD);
+        avatar.setGravity(android.view.Gravity.CENTER);
+        GradientDrawable circle = new GradientDrawable();
+        circle.setShape(GradientDrawable.OVAL);
+        circle.setColor(SURFACE_WELL());
+        circle.setStroke(dip(1), STROKE());
+        avatar.setBackground(circle);
+        card.addView(avatar, new LinearLayout.LayoutParams(dip(40), dip(40)));
+
+        LinearLayout text = new LinearLayout(this);
+        text.setOrientation(LinearLayout.VERTICAL);
+        text.setPadding(dip(10), 0, dip(8), 0);
+        TextView title = new TextView(this);
+        title.setText(name);
+        title.setTextColor(TEXT_COLOR());
+        title.setTextSize(15);
+        title.setSingleLine(true);
+        title.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        text.addView(title);
+        String description = entry.optString("description");
+        if (!description.isEmpty()) {
+            TextView body = new TextView(this);
+            body.setText(description);
+            body.setTextColor(MUTED_COLOR());
+            body.setTextSize(12);
+            body.setMaxLines(2);
+            body.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            text.addView(body);
+        }
+        // publisher and auth badge, with the connection state tinted when installed
+        String meta = entry.optString("publisher") + " · " + authBadge(auth);
+        String status = "";
+        int statusColor = MUTED_COLOR();
+        if (isInstalled) {
+            if (!mine.optBoolean("enabled", true)) {
+                status = "Disabled";
+            } else if ("expired".equals(mine.optString("status", "ok"))
+                    || "expired".equals(mine.optString("oauth_status", ""))) {
+                status = "Authorization expired";
+                statusColor = ERROR_COLOR();
+            } else if ("error".equals(mine.optString("status", "ok"))) {
+                status = "Error";
+                statusColor = ERROR_COLOR();
+            } else {
+                status = "Connected";
+                statusColor = OK_COLOR();
+            }
+        }
+        SpannableString metaLine = new SpannableString(status.isEmpty() ? meta : meta + " · " + status);
+        if (!status.isEmpty()) {
+            metaLine.setSpan(new ForegroundColorSpan(statusColor), meta.length() + 3,
+                    metaLine.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        }
+        TextView metaView = new TextView(this);
+        metaView.setText(metaLine);
+        metaView.setTextColor(MUTED_COLOR());
+        metaView.setTextSize(11);
+        metaView.setSingleLine(true);
+        metaView.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        text.addView(metaView);
+        card.addView(text, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        Button action = skillButton(isInstalled ? "Configure" : "Connect", v -> toggleLibraryDetail(id));
+        action.setContentDescription((isInstalled ? "Configure " : "Connect ") + name);
+        card.addView(action);
+        card.setOnClickListener(v -> toggleLibraryDetail(id));
+        LinearLayout.LayoutParams cardSpan = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        cardSpan.setMargins(0, 0, 0, dip(8));
+        card.setLayoutParams(cardSpan);
+        return card;
+    }
+
+    private void toggleLibraryDetail(String id) {
+        boolean open = !libraryDetailId.equals(id);
+        libraryDetailId = open ? id : "";
+        renderLibrary();
+        if (!open) {
+            return;
+        }
+        runBg(() -> { // the docs URL and the added date live in the detail payload, not the list
+            String said;
+            try {
+                said = boot.callAttr("connectors_library_detail", id).toString();
+            } catch (Exception e) {
+                return;
+            }
+            final String payload = said;
+            runUi(() -> {
+                if (!id.equals(libraryDetailId)) {
+                    return; // the card was closed again while the fetch ran
+                }
+                try {
+                    JSONObject detail = new JSONObject(payload).optJSONObject("entry");
+                    JSONObject entry = libraryById.get(id);
+                    if (detail != null && entry != null) {
+                        for (String key : new String[]{"docs", "docs_url", "added"}) {
+                            if (entry.optString(key).isEmpty() && !detail.optString(key).isEmpty()) {
+                                entry.put(key, detail.optString(key));
+                            }
+                        }
+                        if (!entryUrl(entry).isEmpty() && entry.optString("url").isEmpty()) {
+                            entry.put("url", entryUrl(detail));
+                        }
+                        renderLibrary();
+                    }
+                } catch (Exception ignored) {
+                }
+            });
+        });
+    }
+
+    /** The expanded card: full details and the actions of one library entry. */
+    private View libraryDetail(JSONObject entry, JSONObject installed) {
+        String cid = installed == null ? entry.optString("id")
+                : installed.optString("id", entry.optString("id"));
+        String name = entry.optString("name");
+        String url = entryUrl(entry);
+        String auth = entry.optString("auth", "none");
+        String headerName = entry.optString("header_name", "");
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        GradientDrawable well = new GradientDrawable(); // the inset well inside the card
+        well.setColor(SURFACE_WELL());
+        well.setCornerRadius(dip(8));
+        well.setStroke(dip(1), STROKE());
+        card.setBackground(well);
+        int pad = dip(12);
+        card.setPadding(pad, pad, pad, pad);
+        LinearLayout.LayoutParams cardSpan = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        cardSpan.setMargins(0, dip(4), 0, dip(8));
+        card.setLayoutParams(cardSpan);
+
+        TextView title = new TextView(this);
+        title.setText(name);
+        title.setTextColor(TEXT_COLOR());
+        title.setTextSize(15);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        card.addView(title);
+        card.addView(detailLine("Publisher", entry.optString("publisher")));
+        String description = entry.optString("description");
+        if (!description.isEmpty()) {
+            TextView body = new TextView(this);
+            body.setText(description);
+            body.setTextColor(TEXT_COLOR());
+            body.setTextSize(12);
+            body.setPadding(0, dip(2), 0, 0);
+            card.addView(body);
+        }
+        String host = hostOf(url);
+        if (!host.isEmpty()) {
+            card.addView(detailLine("Endpoint", host));
+        }
+        String scopes = joinArray(entry.optJSONArray("scopes"));
+        card.addView(detailLine("Auth", authBadge(auth)
+                + (scopes.isEmpty() ? "" : " · asks for: " + scopes)));
+        String categories = joinArray(entry.optJSONArray("categories"));
+        if (!categories.isEmpty()) {
+            card.addView(detailLine("Categories", categories));
+        }
+        String docs = entry.optString("docs", entry.optString("docs_url", ""));
+        if (!docs.isEmpty()) {
+            TextView link = new TextView(this);
+            link.setText(docs);
+            link.setTextColor(ECHO_COLOR());
+            link.setTextSize(12);
+            link.setPadding(0, dip(2), 0, 0);
+            link.setContentDescription("Open the documentation of " + name);
+            link.setOnClickListener(v -> {
+                try {
+                    startActivity(new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(docs)));
+                } catch (Exception e) {
+                    chatNote("Nothing on this phone opens web links.");
+                }
+            });
+            card.addView(link);
+        }
+        String version = entry.optString("version");
+        if (!version.isEmpty()) {
+            card.addView(detailLine("Version", version));
+        }
+        card.addView(detailLine("State", installStateOf(installed)));
+
+        LinearLayout actions = new LinearLayout(this);
+        actions.setOrientation(LinearLayout.HORIZONTAL);
+        if (installed == null) {
+            actions.addView(skillButton("Connect", v -> connectLibraryEntry(entry, (Button) v)));
+        } else {
+            actions.addView(skillButton("Disconnect", v -> setConnectorEnabled(cid, false)));
+            actions.addView(skillButton("Reconnect", v -> reconnectConnector(cid, name)));
+            actions.addView(skillButton("Configure", v -> configureInstalled(entry, installed)));
+        }
+        card.addView(actions);
+        LinearLayout actions2 = new LinearLayout(this);
+        actions2.setOrientation(LinearLayout.HORIZONTAL);
+        actions2.addView(skillButton("Test connection",
+                v -> testConnector(name, url, auth, headerName,
+                        installed == null ? null : cid, (Button) v)));
+        if (installed != null) {
+            actions2.addView(skillButton("Remove", v -> Dialogs.confirm(this, "Remove connector",
+                    "Remove " + name + " and its stored token from this phone?", "Remove",
+                    () -> removeInstalled(cid, name))));
+        }
+        card.addView(actions2);
+        return card;
+    }
+
+    private TextView detailLine(String label, String value) {
+        TextView line = new TextView(this);
+        line.setText(label + ": " + value);
+        line.setTextColor(MUTED_COLOR());
+        line.setTextSize(12);
+        line.setPadding(0, dip(2), 0, 0);
+        return line;
+    }
+
+    /** The installation state of a library entry, from its saved connector if any. */
+    private static String installStateOf(JSONObject installed) {
+        if (installed == null) {
+            return "Not installed";
+        }
+        if (!installed.optBoolean("enabled", true)) {
+            return "Installed, disabled";
+        }
+        if ("expired".equals(installed.optString("status", "ok"))
+                || "expired".equals(installed.optString("oauth_status", ""))) {
+            return "Installed, authorization expired";
+        }
+        if ("error".equals(installed.optString("status", "ok"))) {
+            String error = installed.optString("error", "");
+            return error.isEmpty() ? "Installed, error" : "Installed, error: " + error;
+        }
+        return "Installed, connected";
+    }
+
+    /** Buttons go quiet and say what they are doing while their call runs. */
+    private void setBusy(Button button, String label) {
+        if (button != null) {
+            button.setEnabled(false);
+            button.setText(label);
+        }
+    }
+
+    /** The Connect action of a library entry, per auth kind (item C). */
+    private void connectLibraryEntry(JSONObject entry, Button busy) {
+        String name = entry.optString("name");
+        if (entryUrl(entry).isEmpty()) {
+            Dialogs.newBuilder(this)
+                    .setTitle("Cannot connect " + name)
+                    .setMessage("This entry does not provide a server URL.")
+                    .setPositiveButton("OK", null)
+                    .show();
+            return;
+        }
+        String auth = entry.optString("auth", "none");
+        if ("none".equals(auth) || "oauth".equals(auth)) {
+            // Install first; an OAuth entry's login starts when install says it must.
+            setBusy(busy, "Connecting...");
+            installFromLibrary(entry, "", "", busy);
+        } else {
+            askConnectorSecret(entry, busy);
+        }
+    }
+
+    /** Asks for the token or key of an api-key entry; the value is never shown again. */
+    private void askConnectorSecret(JSONObject entry, Button busy) {
+        String name = entry.optString("name");
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        int pad = dip(8);
+        box.setPadding(pad, 0, pad, 0);
+        android.widget.EditText secretField = field(box, "Token or API key (stored encrypted)", "");
+        secretField.setInputType(android.text.InputType.TYPE_CLASS_TEXT
+                | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        Dialogs.newBuilder(this)
+                .setTitle("Connect " + name)
+                .setView(box)
+                .setPositiveButton("Connect", (d, w) -> {
+                    setBusy(busy, "Connecting...");
+                    installFromLibrary(entry, secretField.getText().toString().trim(),
+                            entry.optString("header_name", ""), busy);
+                })
+                .setNegativeButton("Cancel", (d, w) -> setBusy(busy, "Connect"))
+                .show();
+    }
+
+    /** Installs a library entry with an optional secret; never speaks the secret again. */
+    private void installFromLibrary(JSONObject entry, String secret, String headerName, Button busy) {
+        String cid = entry.optString("id");
+        String name = entry.optString("name");
+        String url = entryUrl(entry);
+        runBg(() -> {
+            String said;
+            try {
+                said = boot.callAttr("connectors_install", cid, name, url,
+                        secret.isEmpty() ? null : secret,
+                        headerName.isEmpty() ? null : headerName).toString();
+            } catch (Exception e) {
+                said = "{\"ok\": false, \"error\": \"" + pythonMessage(e).replace("\"", "'") + "\"}";
+            }
+            final String payload = said;
+            runUi(() -> {
+                boolean ok = false;
+                boolean needsOauth = false;
+                String savedId = cid;
+                String error = "unknown error";
+                try {
+                    JSONObject data = new JSONObject(payload);
+                    ok = data.optBoolean("ok", false);
+                    error = data.optString("error", error);
+                    needsOauth = data.optBoolean("needs_oauth", false);
+                    if (!data.optString("id", "").isEmpty()) {
+                        savedId = data.optString("id"); // the store's id, not the catalog's
+                    }
+                } catch (Exception ignored) {
+                }
+                if (ok) {
+                    libraryDetailId = "";
+                    refreshConnectors();
+                    refreshLibrary();
+                    if (needsOauth) { // the browser round trip finishes the connect
+                        oauthStart(savedId, name);
+                    } else {
+                        android.widget.Toast.makeText(this, "Installed " + name + ".",
+                                android.widget.Toast.LENGTH_SHORT).show();
+                    }
+                } else {
+                    connectFailed(name, error, busy);
+                }
+            });
+        });
+    }
+
+    private void connectFailed(String name, String error, Button busy) {
+        setBusy(busy, "Connect");
+        Dialogs.newBuilder(this)
+                .setTitle("Could not connect " + name)
+                .setMessage(error)
+                .setPositiveButton("OK", null)
+                .show();
+    }
+
+    /** Configure a library entry's saved connector, reusing the add/edit form. */
+    private void configureInstalled(JSONObject entry, JSONObject installed) {
+        JSONObject form = installed;
+        try { // the saved view may not carry the URL: the catalog entry still does
+            form = new JSONObject(installed.toString());
+            if (form.optString("url").isEmpty()) {
+                form.put("url", entryUrl(entry));
+            }
+            if (form.optString("header_name").isEmpty()) {
+                form.put("header_name", entry.optString("header_name"));
+            }
+        } catch (Exception ignored) {
+        }
+        connectorForm(installed.optString("id", entry.optString("id")),
+                entry.optString("name"), form);
+    }
+
+    private void setConnectorEnabled(String cid, boolean on) {
+        runBg(() -> {
+            try {
+                boot.callAttr("connectors_set_enabled", cid, on);
+            } catch (Exception ignored) {
+            }
+            runUi(() -> {
+                refreshConnectors();
+                refreshLibrary();
+            });
+        });
+    }
+
+    private void reconnectConnector(String cid, String name) {
+        runBg(() -> {
+            String said;
+            try {
+                said = boot.callAttr("connectors_refresh", cid).toString();
+            } catch (Exception e) {
+                said = "{\"ok\": false, \"error\": \"" + pythonMessage(e).replace("\"", "'") + "\"}";
+            }
+            final String payload = said;
+            runUi(() -> {
+                String error = "";
+                try {
+                    JSONObject data = new JSONObject(payload);
+                    if (!data.optBoolean("ok", false)) {
+                        error = data.optString("error", "");
+                    }
+                } catch (Exception ignored) {
+                }
+                if (!error.isEmpty()) {
+                    Dialogs.newBuilder(this)
+                            .setTitle("Could not reconnect " + name)
+                            .setMessage(error)
+                            .setPositiveButton("OK", null)
+                            .show();
+                }
+                refreshConnectors();
+                refreshLibrary();
+            });
+        });
+    }
+
+    private void removeInstalled(String cid, String name) {
+        runBg(() -> {
+            try {
+                boot.callAttr("connectors_delete", cid);
+            } catch (Exception ignored) {
+            }
+            runUi(() -> {
+                if (cid.equals(libraryDetailId)) {
+                    libraryDetailId = "";
+                }
+                android.widget.Toast.makeText(this, "Removed " + name + ".",
+                        android.widget.Toast.LENGTH_SHORT).show();
+                refreshConnectors();
+                refreshLibrary();
+            });
+        });
+    }
+
+    /** initialize + tools/list against a saved connector's URL, without saving anything. */
+    /** An installed connector is tested with its stored credentials; a library row anonymously. */
+    private void testConnector(String name, String url, String auth, String headerName,
+                               String cid, Button busy) {
+        setBusy(busy, "Testing...");
+        runBg(() -> {
+            String said;
+            try {
+                if (cid != null && !cid.isEmpty()) {
+                    said = boot.callAttr("connectors_test_stored", cid).toString();
+                } else {
+                    said = boot.callAttr("connectors_test", url, auth, null,
+                            headerName.isEmpty() ? null : headerName).toString();
+                }
+            } catch (Exception e) {
+                said = "{\"ok\": false, \"error\": \"" + pythonMessage(e).replace("\"", "'") + "\"}";
+            }
+            final String payload = said;
+            runUi(() -> {
+                setBusy(busy, "Test connection");
+                String message;
+                try {
+                    JSONObject data = new JSONObject(payload);
+                    if (data.optBoolean("ok", false)) {
+                        int tools = data.optInt("tools", data.optInt("tool_count", -1));
+                        message = "Connection OK" + (tools >= 0 ? " · " + tools + " tools" : "") + ".";
+                    } else {
+                        message = "The test failed: " + data.optString("error", "unknown error");
+                    }
+                } catch (Exception e) {
+                    message = "The test failed: unknown error";
+                }
+                Dialogs.newBuilder(this)
+                        .setTitle("Test " + name)
+                        .setMessage(message)
+                        .setPositiveButton("OK", null)
+                        .show();
+            });
+        });
+    }
+
+    /** The readable form of an entry's oauth_status (connected, expired, pending or none). */
+    private static String oauthStatusText(String raw) {
+        if (raw.isEmpty() || "none".equals(raw)) {
+            return "not authorized";
+        }
+        if ("connected".equals(raw) || "authorized".equals(raw) || "ok".equals(raw)) {
+            return "Connected";
+        }
+        if ("pending".equals(raw)) {
+            return "Pending";
+        }
+        if ("expired".equals(raw)) {
+            return "Expired";
+        }
+        return raw;
+    }
+
+    /** Opens the consent page; the browser lands back in onNewIntent (a0lite://oauth/callback). */
+    private void oauthStart(String cid, String name) {
+        runBg(() -> {
+            String said;
+            try {
+                said = boot.callAttr("connectors_oauth_start", cid).toString();
+            } catch (Exception e) {
+                said = "{\"error\": \"" + pythonMessage(e).replace("\"", "'") + "\"}";
+            }
+            final String payload = said;
+            runUi(() -> {
+                try {
+                    JSONObject data = new JSONObject(payload);
+                    String authorizationUrl = data.optString("authorization_url", "");
+                    if (!authorizationUrl.isEmpty()) {
+                        pendingOauthId = cid;
+                        try {
+                            startActivity(new Intent(Intent.ACTION_VIEW,
+                                    android.net.Uri.parse(authorizationUrl)));
+                            chatNote("Opening the browser to authorize " + name + ".");
+                        } catch (Exception e) {
+                            pendingOauthId = "";
+                            chatNote("Nothing on this phone opens web links.");
+                        }
+                    } else {
+                        oauthFailure(name, data.optString("error", "unknown error"));
+                    }
+                } catch (Exception ignored) {
+                }
+            });
+        });
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        android.net.Uri data = intent == null ? null : intent.getData();
+        if (data == null || !"a0lite".equals(data.getScheme())
+                || !"oauth".equals(data.getHost()) || !"/callback".equals(data.getPath())) {
+            return;
+        }
+        if (pendingOauthId.isEmpty()) {
+            return; // no flow in flight: the pending state expires on the Python side
+        }
+        final String uri = data.toString();
+        final String flowId = pendingOauthId;
+        // not consumed here: a forged or failed callback must not eat the real flow's
+        // landing; the flag is cleared only when Python accepted the exchange
+        runBg(() -> {
+            String said;
+            try {
+                said = boot.callAttr("connectors_oauth_callback", uri).toString();
+            } catch (Exception e) {
+                said = "{\"ok\": false, \"error\": \"" + pythonMessage(e).replace("\"", "'") + "\"}";
+            }
+            final String payload = said;
+            runUi(() -> {
+                boolean ok = false;
+                String name = "";
+                String error = "unknown error";
+                int tools = -1;
+                try {
+                    JSONObject data2 = new JSONObject(payload);
+                    ok = data2.optBoolean("ok", false);
+                    error = data2.optString("error", error);
+                    name = data2.optString("name", flowId);
+                    tools = data2.optInt("tool_count", data2.optInt("tools", -1));
+                } catch (Exception ignored) {
+                }
+                if (ok) {
+                    pendingOauthId = ""; // the flow landed: a new Connect starts a new one
+                    Dialogs.newBuilder(this)
+                            .setTitle("Connected")
+                            .setMessage("Connected " + name
+                                    + (tools < 0 ? "" : " - " + tools + " tools"))
+                            .setPositiveButton("OK", null)
+                            .show();
+                } else {
+                    oauthFailure(name, error);
+                }
+                refreshConnectors();
+                refreshLibrary();
+            });
+        });
+    }
+
+    private void oauthFailure(String name, String error) {
+        Dialogs.newBuilder(this)
+                .setTitle("Authorization failed")
+                .setMessage(name.isEmpty() ? error : "Could not authorize " + name + ": " + error)
+                .setPositiveButton("OK", null)
+                .show();
     }
 
     /** The Allow card for a connector tool call (item 22); the answer resolves the Python ask. */

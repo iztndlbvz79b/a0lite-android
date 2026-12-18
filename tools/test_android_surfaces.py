@@ -479,9 +479,83 @@ def part14():
         android.thinking = real_thinking
 
 
+def part15():
+    """The built-in model instructions (v0.17.15): one permanent section of the system
+    prompt that reaches every provider. Checks: registered, first in order, in the
+    opening system message exactly once, not re-sent when unchanged (no duplicates),
+    re-attached after a resume (the archive carries no system message), and the
+    existing sections (android env, user context) still stand after it."""
+    import extensions.agent as agent_mod
+    from extensions import chat as chat_mod
+    from extensions import android_builtin
+
+    real_attach = agent_mod.attach
+    real_meta = dict(chat_mod.meta)
+
+    # a: registered, complete, static
+    parts = agent_mod.sections()
+    check("15 builtin section registered", "a0lite_instructions" in parts, list(parts))
+    text = parts.get("a0lite_instructions", "")
+    for sentinel in ("# A0 Lite — Built-in Model Instructions",
+                     "## 1. RESPONSE QUALITY", "## 2. CODING AND DEVELOPMENT",
+                     "## 3. SUB-AGENT USAGE", "## 4. DEBUGGING DISCIPLINE",
+                     "## 5. TOOL USAGE AND TRANSPARENCY", "## 6. MULTI-STEP TASKS",
+                     "## 7. COMMUNICATION", "## 8. USER REQUIREMENTS AND CONSTRAINTS",
+                     "## 9. FINAL REPORTING", "### 10.5 Android development",
+                     "### 10.10 Sandbox limitations", "## CORE PRINCIPLE",
+                     "Never substitute confidence for verification."):
+        check("15 builtin holds: " + sentinel[:28], sentinel in text, "")
+    check("15 builtin is the module text verbatim",
+          text == android_builtin.BUILTIN and len(text) > 8000, len(text))
+
+    # b: first section, so the user's own <context> instructions come after it and win
+    check("15 builtin is the first section", list(parts)[0] == "a0lite_instructions", list(parts)[:3])
+
+    # c: the system prompt carries it exactly once, with the base prompt intact
+    prompt = agent_mod.system_prompt()
+    check("15 prompt keeps the base prompt", "Agent Zero Lite" in prompt, "")
+    check("15 prompt carries the builtin exactly once",
+          prompt.count("<a0lite_instructions>") == 1 and prompt.count("</a0lite_instructions>") == 1,
+          (prompt.count("<a0lite_instructions>"), prompt.count("</a0lite_instructions>")))
+    check("15 prompt keeps the android env section", "This A0 Lite runs as an Android app." in prompt, "")
+
+    # d: the opening system message carries it; the section checksums are noted
+    attached = []
+    agent_mod.attach = lambda part: attached.append(part)
+    try:
+        chat_mod.meta.clear()
+        chat_mod.meta["id"] = "part15"  # told() only notes checksums for a live chat
+        opening = agent_mod.opening()
+        check("15 opening is the system message", opening.get("role") == "system", opening.get("role"))
+        check("15 opening carries the builtin once",
+              opening["content"].count("<a0lite_instructions>") == 1, "")
+        check("15 checksum noted for the sections",
+              "sections" in chat_mod.meta and "a0lite_instructions" in chat_mod.meta["sections"], chat_mod.meta)
+
+        # e: an unchanged chat does NOT resend the section (no duplication mid-chat)
+        agent_mod.sections  # touch to be sure the module is loaded
+        agent_mod.attach = lambda part: attached.append(part)
+        agent_mod.renew()
+        check("15 unchanged sections are not re-sent", attached == [], attached)
+
+        # f: after a resume the known checksums are gone, so renew re-attaches the builtin
+        chat_mod.meta.pop("sections")  # what android_history.history_open now does on resume
+        agent_mod.renew()
+        names = [part.get("text", "") for part in attached]
+        check("15 resume re-attaches the builtin",
+              any("<a0lite_instructions>" in t for t in names), len(names))
+        check("15 resume re-attach marks the section as changed",
+              any(agent_mod.CHANGED.format(name="a0lite_instructions") in t for t in names), "")
+    finally:
+        agent_mod.attach = real_attach
+        chat_mod.meta.clear()
+        chat_mod.meta.update(real_meta)
+
+
 PARTS = [(1, part1), (2, part2), (3, part3), (4, part4), (5, part5),
          (6, part6), (7, part7), (8, part8), (9, part9), (10, part10), (11, part11),
-         (12, part12), (13, part13), (14, part14)]
+         (12, part12), (13, part13), (14, part14),
+         (15, part15)]
 
 
 def main():

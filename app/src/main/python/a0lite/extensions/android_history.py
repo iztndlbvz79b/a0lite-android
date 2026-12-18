@@ -256,6 +256,7 @@ def history_open(cid: str, summarize: bool = False) -> str:
             agent.restart(saved_messages)  # archives the empty current chat, starts from the archive
             chat_mod.meta.update({"id": conv["id"], "created": conv.get("created", ""),
                                   "resumed": time.strftime("%Y-%m-%d %H:%M:%S")})
+            chat_mod.meta.pop("sections", None)  # the archive carries no system message: renew() must re-attach every section (the built-in instructions included) on the next turn
             chat_mod.save()
             with suppress(Exception):
                 set_thinking(conv.get("thinking") or "default")  # no provider set yet: the level stays saved

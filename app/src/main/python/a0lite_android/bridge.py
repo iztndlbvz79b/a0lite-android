@@ -87,10 +87,14 @@ def write_tool(text: str) -> None:
 
 
 def write_status(text: str) -> None:
-    """Show a status line, such as `Done ✔`, quieter than the reply around it."""
+    """Show a status line, such as `Done`, quieter than the reply around it. The core's end
+    marks (a check, a square, triangles) are pictographs: they become words here, and the
+    app's status row carries the icon instead."""
     if sink is None:
         return
     text = _clean(text)
+    # the core's end marks, as escapes so this file itself stays free of pictographs
+    text = re.sub(r"\s*[\u2714\u2713\u25a0\u25b2\u25b6\u2016]\s*", " ", text).strip()
     if text.strip():
         try:
             sink.writeStatus(redact(text))
@@ -226,4 +230,14 @@ def thinking_end(reasoning: str) -> None:
     try:
         sink.thinkingEnd(redact(_clean(reasoning or "")))
     except AttributeError:
+        pass
+
+
+def busy(on: bool) -> None:
+    """Whether an answer or a slash command runs: the app turns Send into STOP while it does."""
+    if sink is None:
+        return
+    try:
+        sink.busy(bool(on))
+    except AttributeError:  # an older sink without the stop button
         pass

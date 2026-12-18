@@ -34,8 +34,8 @@ android {
         applicationId = "ai.agentzero.a0lite"
         minSdk = 26
         targetSdk = 36
-        versionCode = 15
-        versionName = "0.14.0"
+        versionCode = 16
+        versionName = "0.15.0"
         buildConfigField("String", "CRASH_TOKEN", "\"${crashProps.getProperty("crashToken") ?: ""}\"")
         buildConfigField("String", "CRASH_REPO", "\"${crashProps.getProperty("crashRepo") ?: ""}\"")
         ndk {
@@ -82,4 +82,21 @@ chaquopy {
         // real files or the extension loader silently finds nothing on device.
         extractPackages("a0lite")
     }
+}
+
+// FileProvider (open/share/save files the agent made) is the one library the app takes:
+// androidx.core, small and UI-free.
+dependencies {
+    implementation("androidx.core:core:1.13.1")
+}
+
+// The emoji lint: a pictograph in the app's own UI strings fails the build. The icons are
+// vector drawables under res/drawable instead; the vendored a0lite core is excluded by the
+// script itself (tools/emoji_lint.py), as are pure punctuation characters.
+tasks.register<Exec>("emojiLint") {
+    workingDir(rootDir)
+    commandLine("python", "tools/emoji_lint.py", ".")
+}
+tasks.named("preBuild") {
+    dependsOn("emojiLint")
 }

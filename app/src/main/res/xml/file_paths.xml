@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- What FileProvider may share: the workspace (agent-made files, attachments) and the
+     cache (camera shots before they are downscaled). Nothing else is reachable. -->
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+    <files-path name="files" path="." />
+    <cache-path name="cache" path="." />
+</paths>

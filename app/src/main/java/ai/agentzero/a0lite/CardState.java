@@ -14,7 +14,7 @@ public class CardState {
     public final String tool;   // "terminal", another tool's name, or "thinking"
     public final String command; // what runs; null for a thinking block
     public String output = "";
-    public String state;        // run | ok | fail | bg
+    public String state;        // run | ok | fail | bg | stopped
     public double took;
     public boolean expanded;
     public boolean fullOutput;
@@ -68,9 +68,9 @@ public class CardState {
 
     public String headerArrow() {
         if (running()) {
-            return "⬡";
+            return "run"; // the view shows the thinking spinner icon
         }
-        return expanded ? "▾" : "▸";
+        return expanded ? "down" : "right"; // the view shows the matching chevron icon
     }
 
     public String headerTitle() {
@@ -82,7 +82,9 @@ public class CardState {
         return (terminal() ? "$ " : "") + shown;
     }
 
-    /** The outcome at the end of the header: "" for thinking, "✓ 0 · 1.2s" for a terminal call. */
+    /** The outcome at the end of the header, as words: "" for thinking, "0 · 1.2s" for a
+     * clean terminal call, "exit N", "failed", "timed out", "background", "stopped".
+     * The view colors it and carries the icon; no pictographs in the strings. */
     public String headerOutcome() {
         if (thinking()) {
             return "";
@@ -92,16 +94,19 @@ public class CardState {
             return "  running…";
         }
         if ("bg".equals(state)) {
-            return "  ⏳ background" + price;
+            return "  background" + price;
+        }
+        if ("stopped".equals(state)) { // the user pressed STOP while this ran: partial output kept
+            return "  stopped" + price;
         }
         if ("ok".equals(state)) {
-            return "  ✓" + (terminal() ? " " + nullToZero(exitCode()) : "") + price;
+            return "  " + (terminal() ? nullToZero(exitCode()) : "") + price;
         }
         if (timedOut()) {
-            return "  ✗ ⏱ timed out";
+            return "  timed out";
         }
         String code = exitCode();
-        return "  ✗ " + (code == null ? "failed" : "exit " + code) + price;
+        return "  " + (code == null ? "failed" : "exit " + code) + price;
     }
 
     // --- What the body shows ------------------------------------------------------------------------
@@ -153,6 +158,9 @@ public class CardState {
         if (code == null) {
             if ("ok".equals(state)) {
                 code = "0"; // the core writes no note for a clean exit
+            } else if ("stopped".equals(state)) {
+                // Killed by STOP before it could end: no exit code exists, and none is invented.
+                return "[stopped" + (took > 0 ? " · " + secondsOf(took) : "") + "]";
             } else {
                 // A command with no code in its result was killed or lost: no number to invent.
                 return "[failed" + (took > 0 ? " · " + secondsOf(took) : "") + "]";

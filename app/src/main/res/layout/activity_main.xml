@@ -147,7 +147,7 @@
         android:paddingTop="6dp"
         android:paddingRight="10dp"
         android:paddingBottom="6dp"
-        android:text="↓ Latest"
+        android:text="Latest"
         android:textSize="11sp"
         android:fontFamily="monospace"
         android:textColor="#7AA2F7"
@@ -177,7 +177,7 @@
             android:paddingTop="7dp"
             android:paddingRight="10dp"
             android:paddingBottom="7dp"
-            android:text="⚡ Default"
+            android:text="Default"
             android:textSize="12sp"
             android:fontFamily="monospace"
             android:textColor="#F9E2AF" />
@@ -211,6 +211,23 @@
             android:textColor="#8A94A6" />
     </LinearLayout>
 
+    <HorizontalScrollView
+        android:id="@+id/attach_scroll"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:scrollbars="none"
+        android:background="#0B0E14"
+        android:paddingStart="8dp"
+        android:paddingEnd="8dp"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:id="@+id/attach_chips"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal" />
+    </HorizontalScrollView>
+
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
@@ -233,10 +250,25 @@
             android:fontFamily="monospace" />
 
         <Button
+            android:id="@+id/attach"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="8dp"
+            android:minWidth="48dp"
+            android:minHeight="48dp"
+            android:text="Attach"
+            android:textSize="12sp"
+            android:fontFamily="monospace"
+            android:backgroundTint="#11151C"
+            android:textColor="#8A94A6" />
+
+        <Button
             android:id="@+id/send"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginStart="8dp"
+            android:minWidth="48dp"
+            android:minHeight="48dp"
             android:text="Send"
             android:backgroundTint="#12331F"
             android:textColor="#4ADE80" />

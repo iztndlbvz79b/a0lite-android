@@ -43,11 +43,11 @@ public class CardStateTest {
         // A success carries no [exit code N] note: the line still says exit 0, never "?".
         CardState ok = new CardState("t#2", "terminal", "true", "all fine\n", "ok");
         check("ok without note -> exit 0", "[exit 0".equals(ok.exitLine().substring(0, 7)));
-        check("ok header shows 0", ok.headerOutcome().contains("✓ 0"));
+        check("ok header shows 0", ok.headerOutcome().contains("  0"));
 
         // A failure keeps its code; a killed command reports the signal as a negative code.
         CardState fail = new CardState("t#3", "terminal", "git push", "error:Permission denied\n[exit code 128]\n", "fail");
-        check("fail shows exit 128", fail.headerOutcome().contains("✗ exit 128"));
+        check("fail shows exit 128", fail.headerOutcome().contains("exit 128"));
         check("fail starts open", fail.expanded);
         CardState killed = new CardState("t#4", "terminal", "sleep 100", "[exit code -9]\n", "fail");
         check("signal code parsed", "-9".equals(killed.exitCode()));
@@ -73,11 +73,11 @@ public class CardStateTest {
         run.toggle();
         check("running ignores toggle", run.expanded == false && run.bodyVisible());
         check("running shows …", "…".equals(run.visibleOutput()));
-        check("running arrow", "⬡".equals(run.headerArrow()));
+        check("running arrow", "run".equals(run.headerArrow()));
 
         // A timeout reads as one, not as a plain failure.
         CardState timeout = new CardState("t#7", "terminal", "yes", "[Still running after 30s...]\n", "fail");
-        check("timeout header", timeout.headerOutcome().contains("⏱ timed out"));
+        check("timeout header", timeout.headerOutcome().contains("timed out"));
 
         // Thinking: the reasoning shows; an empty one shows the placeholder, never a blank body.
         CardState think = new CardState("think#0", "thinking", null, "I should list the files first.\n", "ok");
@@ -91,7 +91,29 @@ public class CardStateTest {
 
         // A background step keeps its own mark.
         CardState bg = new CardState("t#8", "terminal", "npm run dev", "", "bg");
-        check("background header", bg.headerOutcome().contains("⏳ background"));
+        check("background header", bg.headerOutcome().contains("background"));
+
+        // A card the user stopped: closed, partial output kept, its own marks, and the same
+        // view-count invariants as any other state.
+        CardState stopped = new CardState("t#9", "terminal", "sleep 60", "starting…\n", "stopped");
+        check("stopped starts closed", !stopped.expanded && !stopped.bodyVisible());
+        check("stopped header says stopped", stopped.headerOutcome().contains("stopped"));
+        check("stopped exit line", stopped.exitLine().startsWith("[stopped"));
+        check("stopped keeps partial output", stopped.visibleOutput().contains("starting…"));
+        stopped.toggle();
+        check("stopped toggles open", stopped.bodyVisible());
+        int stoppedChildren = stopped.childCount();
+        for (int i = 0; i < 10; i++) {
+            stopped.toggle();
+        }
+        check("stopped toggle x10 keeps childCount", stopped.childCount() == stoppedChildren
+                && stopped.bodyChildCount() == 5);
+        CardState stoppedTimed = new CardState("t#10", "terminal", "sleep 60", "x", "stopped");
+        stoppedTimed.took = 3.4;
+        check("stopped exit line has seconds", stoppedTimed.exitLine().equals("[stopped · 3.4s]"));
+        CardState stoppedCode = new CardState("t#11", "terminal", "sleep 60",
+                "out\n[exit code 0]\n", "stopped");
+        check("stopped with a real code shows it", stoppedCode.exitLine().equals("[exit 0]"));
 
         System.out.println();
         if (failures > 0) {

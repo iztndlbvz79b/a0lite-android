@@ -16,6 +16,7 @@ import signal
 import stat
 import subprocess
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -497,6 +498,29 @@ class _PipeShell:
             _kill_tree(proc)
         self._pump_done = False
         self._pump = asyncio.ensure_future(self._read_out(proc))
+        self._arm_deadline()
+
+    def _arm_deadline(self) -> None:
+        """End a command that runs past the hard limit (android.command_timeout, 60s default):
+        nothing may hang forever, and a tool call that never returns stops the whole turn. A
+        command the agent sent to the background is left alone: that is the way to run longer."""
+        limit = _limits()[1]
+        if limit <= 0:
+            return
+        armed = self._proc  # the deadline answers for THIS command, not the session's next one
+
+        async def deadline():
+            await asyncio.sleep(limit)
+            proc = self._proc
+            if self._closed or self.background:
+                return
+            if proc is None or proc is not armed or proc.returncode is not None:
+                return  # this command ended already; a newer one owns the session now
+            _kill_tree(proc)
+            self.text += (f"\n[Stopped: this command ran longer than {int(limit)}s. "
+                          "For longer work the agent uses background=true.]\n")
+
+        asyncio.ensure_future(deadline())
 
     async def _read_out(self, proc) -> None:
         try:
@@ -655,6 +679,8 @@ async def android_complete(call, proceed):
         if shorter != message["content"]:
             messages[index] = {**message, "content": shorter}
             changed = True
+    if _apply_images(messages):  # the images the app staged for this turn's message
+        changed = True
     if changed:
         call.args = (messages, *args[1:])
         kwargs.pop("messages", None)
@@ -973,9 +999,274 @@ def status_extras(call) -> None:
     if _reasoning_tokens:
         from core import ui
 
-        extras.append(f"⚡{ui.number(_reasoning_tokens)}")
+        extras.append(f"reasoning {ui.number(_reasoning_tokens)}")
     level = thinking()
     if level != "default":
         extras.append(level)
     if extras:
         call.result = line + "  " + ui.paint(" · ".join(extras), "muted")
+
+
+# --- Stop: the STOP button ends the turn, its connection and its commands, now ---------------------
+#
+# Stop must land within about a second. Three things make that happen: the turn task is cancelled
+# on the session's loop (the core keeps the reply as it stands and records the tool calls it cut
+# off as interrupted, so the conversation stays consistent), every open model connection is closed
+# (a thread waiting on a socket cannot be woken; closing the socket ends its wait at once), and
+# the command that runs in the terminal is killed with its whole process group.
+
+_stop_lock = threading.Lock()
+_open_http: list = []  # model connections open right now, oldest first
+_stop_limits: tuple[float, float] | None = None  # (model_timeout, command_timeout), seconds
+
+
+def _limits() -> tuple[float, float]:
+    """The hard timeouts, in seconds: one model call, one terminal command. Set in config.json as
+    `"android": {"model_timeout": 120, "command_timeout": 60}`; these defaults end every wait."""
+    global _stop_limits
+    if _stop_limits is None:
+        model, command = 120.0, 60.0
+        try:
+            from core import config
+
+            own = config.load().get("android", {})
+            if isinstance(own, dict):
+                model = max(5.0, float(own.get("model_timeout", model)))
+                command = max(5.0, float(own.get("command_timeout", command)))
+        except Exception:  # unreadable config: the defaults still hold
+            pass
+        _stop_limits = (model, command)
+    return _stop_limits
+
+
+@wrap("extensions.llm.fetch", order=-60)
+def cap_fetch_timeout(call, proceed):
+    """Cap the socket timeout of a model connection at the model-call limit: a provider that
+    takes the connection but never answers would hold its read thread for the full 600s else."""
+    model, _ = _limits()
+    args, kwargs = call.args, call.kwargs
+    try:
+        if len(args) >= 4:
+            call.args = (*args[:3], min(float(args[3]), model))
+        else:
+            current = float(kwargs.get("timeout", 600))
+            if current > model:
+                kwargs["timeout"] = int(model)
+                call.kwargs = kwargs
+    except Exception:  # odd arguments: the call goes through as it was made
+        pass
+    return proceed()
+
+
+@wrap("extensions.llm.fetch", order=-50)
+def track_model_connection(call, proceed):
+    """Remember every model connection that is open, so Stop can close it. One that ended on
+    its own is dropped from the list: only what is really open is closed when Stop asks."""
+    response = proceed()
+    if response is not None:
+        with _stop_lock:
+            _open_http[:] = [r for r in _open_http if not getattr(r, "closed", True)]
+            _open_http.append(response)
+    return response
+
+
+def _close_model_connections() -> int:
+    """Close every open model connection; returns how many. This is what makes a streaming
+    answer or a stuck model list end at once instead of at the next packet from the provider."""
+    with _stop_lock:
+        open_now = list(_open_http)
+        _open_http.clear()
+    closed = 0
+    for response in open_now:
+        try:
+            if not getattr(response, "closed", True):
+                response.close()
+                closed += 1
+        except Exception:  # a connection that refuses to close costs nothing to ignore
+            pass
+    return closed
+
+
+def _kill_terminal_commands() -> int:
+    """Kill what runs in every terminal session, the sessions themselves kept for the next message."""
+    killed = 0
+    try:
+        from extensions import terminal
+
+        shells = list(getattr(terminal, "shells", {}).items())
+    except Exception:
+        return 0
+    for _, shell in shells:
+        proc = getattr(shell, "_proc", None)
+        if proc is not None and getattr(proc, "returncode", 1) is None:
+            _kill_tree(proc)
+            killed += 1
+    return killed
+
+
+def stop() -> str:
+    """The STOP button: end the running answer now, whatever it is doing.
+
+    Cancels the turn, closes the model connection so its read thread ends at once, and kills
+    the command that runs in the terminal with its whole process group. Safe to call when
+    nothing runs; a dim note says what was stopped when something was."""
+    from core import kernel
+
+    killed = _kill_terminal_commands()
+    closed = _close_model_connections()
+    turn = kernel.turn
+    running = turn is not None and not turn.done()
+    if running:
+        schedule_on_loop(turn.cancel)
+    parts = []
+    if closed:
+        parts.append(f"{closed} model connection{'s' if closed != 1 else ''} closed")
+    if killed:
+        parts.append(f"{killed} command{'s' if killed != 1 else ''} killed")
+    if running:
+        parts.append("the answer was cancelled")
+    note = "Stopped" + (": " + ", ".join(parts) if parts else "")
+    if running or parts:
+        bridge.note(note)
+    return note
+
+
+@wrap("core.kernel.answer", order=-50)
+async def answer_busy_signal(call, proceed):
+    """Tell the app when an answer runs, so Send can be the STOP button while it does."""
+    bridge.busy(True)
+    try:
+        return await proceed()
+    finally:
+        bridge.busy(False)
+
+
+@wrap("core.kernel.attempt", order=-50)
+async def attempt_busy_signal(call, proceed):
+    """The same signal for a slash command: `/model` and its dialogs run through attempt."""
+    bridge.busy(True)
+    try:
+        return await proceed()
+    finally:
+        bridge.busy(False)
+
+
+@wrap("extensions.llm.complete", order=-50)
+async def model_deadline(call, proceed):
+    """End a model call that outlives its limit (android.model_timeout, 120s default). Stop cuts
+    one sooner; this ends it even when nobody is watching. Not a retryable loss: the turn fails
+    with the reason, so a silent provider cannot keep the session hanging."""
+    model, _ = _limits()
+    try:
+        return await asyncio.wait_for(proceed(), model)
+    except asyncio.TimeoutError:
+        _close_model_connections()
+        raise RuntimeError(
+            f"the model gave no answer in {int(model)}s"
+            " (raise android.model_timeout in config.json to wait longer)"
+        ) from None
+
+
+# --- Attachments: the images of one message, and what the workspace holds --------------------------
+
+_staged_images: list = []  # data URLs of the images the NEXT user message carries, set by the app
+_modalities_cache: dict = {}  # provider name -> {model id: [input modalities]}, kept for the session
+
+
+def stage_images(urls) -> str:
+    """The app hands over the images of the message it is about to send (data URLs, small:
+    already downscaled and re-encoded by the app). The next model call for a user message
+    turns them into image parts; later rounds send only the text, so tokens are paid once."""
+    _staged_images.clear()
+    import json as _json
+
+    try:
+        urls = _json.loads(urls) if isinstance(urls, str) else urls
+    except Exception:
+        urls = []
+    for url in urls or []:
+        if isinstance(url, str) and url.startswith("data:image/"):
+            _staged_images.append(url)
+    return str(len(_staged_images))
+
+
+def _apply_images(messages: list) -> bool:
+    """The staged images into the newest user message, as image parts (OpenAI shape, which
+    the OpenAI-compatible providers and OpenRouter all take). One message, one turn."""
+    if not _staged_images:
+        return False
+    urls = list(_staged_images)
+    _staged_images.clear()
+    for index in range(len(messages) - 1, -1, -1):
+        message = messages[index]
+        if message.get("role") == "user" and isinstance(message.get("content"), str):
+            parts = [{"type": "text", "text": message["content"] or "(image)"}]
+            parts += [{"type": "image_url", "image_url": {"url": url}} for url in urls]
+            messages[index] = {**message, "content": parts}
+            return True
+    return False
+
+
+def model_accepts_images() -> str:
+    """Whether the current model takes image input, per the provider's model list: "yes",
+    "no", or "unknown: <why>". The list is fetched once per provider and kept for the
+    session; a model the list does not name stays unknown, and the app then warns but sends."""
+    try:
+        from extensions import llm
+
+        provider, model = llm.current()
+    except Exception as e:
+        return "unknown: " + str(e)
+    try:
+        known = _modalities_cache.get(provider.name)
+        if known is None:
+            import json as _json
+
+            response = llm.fetch(provider, "/models", timeout=25)
+            try:
+                known = {entry.get("id", ""): entry.get("architecture", {}).get("input_modalities") or []
+                         for entry in _json.load(response).get("data", [])}
+            finally:
+                with suppress(Exception):
+                    response.close()
+            _modalities_cache[provider.name] = known
+        modalities = known.get(model)
+        if modalities is None:
+            return "unknown: the model is not in the provider's list"
+        return "yes" if "image" in modalities else "no"
+    except Exception as e:
+        return "unknown: " + str(e)
+
+
+def workspace_files() -> str:
+    """A JSON list of the files the workspace holds of its own: path relative to the
+    workspace, size, mtime. The app diffs this across a turn to show what the agent created
+    or changed. Config, hidden files, caches and the app's own folders are never listed."""
+    import json as _json
+
+    root = Path.cwd()
+    skip_dirs = {".a0lite", "attachments", "node_modules", "__pycache__", ".git", ".gradle", "build"}
+    skip_names = {"config.json", "crash.properties", "a0lite.log"}
+    out = []
+    try:
+        for base, dirs, files in os.walk(root):
+            dirs[:] = [d for d in dirs if d not in skip_dirs and not d.startswith(".")]
+            for name in files:
+                if name in skip_names or name.startswith(".") or name.endswith((".log", ".tmp", "~")):
+                    continue
+                full = Path(base) / name
+                try:
+                    stat_result = full.stat()
+                    out.append({"path": str(full.relative_to(root)), "size": stat_result.st_size,
+                                "mtime": stat_result.st_mtime})
+                except OSError:
+                    continue
+    except Exception:
+        pass
+    return _json.dumps(out)
+
+
+def workspace_path() -> str:
+    """The session's workspace: where the agent's file tools start, and where the app copies
+    the files and photos it attaches (under attachments/)."""
+    return str(Path.cwd())

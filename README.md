@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/icon.png" width="96" alt="a0lite icon"></p>
+
 <h1 align="center">a0lite-android</h1>
 
 <p align="center">
@@ -106,5 +108,7 @@ a0lite-android/
 
 - Upstream project: [agent0ai/a0lite](https://github.com/agent0ai/a0lite) — a minimal, extensible terminal AI agent in pure Python. MIT licensed.
 - Python on Android made possible by [Chaquopy](https://chaquo.com/chaquopy/).
+- Icons: Material Symbols (Apache 2.0, https://fonts.google.com/icons) redrawn as minimal monoline vector drawables.
+- Launcher icon and docs/icon.png: generated from this repository vector foreground.
 
 This port is also licensed under the [MIT License](LICENSE).

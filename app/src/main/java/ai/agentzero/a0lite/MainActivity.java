@@ -6,10 +6,14 @@ import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.Editable;
@@ -27,10 +31,24 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.HorizontalScrollView;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.PopupMenu;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
+
+import androidx.core.content.FileProvider;
+
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+
+import java.util.ArrayList;
 
 import com.chaquo.python.PyObject;
 import com.chaquo.python.Python;
@@ -69,6 +87,7 @@ public class MainActivity extends Activity {
     private static final String K_STATUS = "status";
     private static final String K_MODE = "mode";    // the one dim line that names Build/Plan
     private static final String K_ACTION = "action";  // the switch-to-Build button under a plan
+    private static final String K_FILE = "file";      // a file card: agent-made or a sent attachment
 
     // The chat as segments: {text, kind, extra, state, id}, kept for the process's lifetime:
     // a rotation or a tab switch rebuilds the view, the conversation stays.
@@ -85,6 +104,8 @@ public class MainActivity extends Activity {
     private ScrollView scroll;
     private TextView jumpLatest;
     private TextView workIndicator;
+    private Button sendButton; // Send, or STOP (red) while an answer or command runs
+    private static volatile boolean turnBusy; // static: survives rotation; Python re-asserts it anyway
     private TextView chipThinking;
     private TextView chipMode;
     private PyObject boot;
@@ -126,7 +147,8 @@ public class MainActivity extends Activity {
                 return;
             }
             long seconds = (System.currentTimeMillis() - thinkingSince) / 1000;
-            workIndicator.setText("⬡ Thinking… " + seconds + "s");
+            workIndicator.setText("Thinking… " + seconds + "s");
+            leadingIcon(workIndicator, R.drawable.ic_thinking, THINK_COLOR, 13);
             ticker.postDelayed(this, 1000);
         }
     };
@@ -150,6 +172,7 @@ public class MainActivity extends Activity {
         input = findViewById(R.id.input);
         scroll = findViewById(R.id.scroll);
         jumpLatest = findViewById(R.id.jump_latest);
+        leadingIcon(jumpLatest, R.drawable.ic_arrow_down, MUTED_COLOR, 11);
         workIndicator = findViewById(R.id.work_indicator);
         chipThinking = findViewById(R.id.chip_thinking);
         chipMode = findViewById(R.id.chip_mode);
@@ -158,12 +181,17 @@ public class MainActivity extends Activity {
         chipShape.setCornerRadius(dip(16));
         chipThinking.setBackground(chipShape);
         chipMode.setBackground(chipShape);
-        Button send = findViewById(R.id.send);
+        sendButton = findViewById(R.id.send);
+        attachScroll = findViewById(R.id.attach_scroll);
+        attachChips = findViewById(R.id.attach_chips);
+        findViewById(R.id.attach).setOnClickListener(v -> attachMenu());
+        applySendMode(); // a rotation mid-turn must not leave a green Send that would stop the turn
         markdown = new Md();
 
         SharedPreferences prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         fontIndex = Math.max(0, Math.min(FONT_SIZES.length - 1, prefs.getInt(PREF_FONT, 1)));
-        chipThinking.setText("⚡ " + labelOf(prefs.getString(PREF_THINKING, "default")));
+        chipThinking.setText(labelOf(prefs.getString(PREF_THINKING, "default")));
+        leadingIcon(chipThinking, R.drawable.ic_thinking_bolt, THINK_COLOR, 12);
         applyModeChip(prefs.getString(PREF_MODE, "build"));
         scroll.setOnScrollChangeListener((v, x, y, oldX, oldY) -> updateBottom());
         jumpLatest.setOnClickListener(v -> {
@@ -210,7 +238,7 @@ public class MainActivity extends Activity {
         findViewById(R.id.instructions_reset).setOnClickListener(v -> resetInstructions());
         findViewById(R.id.skill_add).setOnClickListener(v -> addSkillDialog());
 
-        send.setOnClickListener(v -> submit());
+        sendButton.setOnClickListener(v -> submit());
         input.setOnEditorActionListener((v, actionId, event) -> {
             if (event != null && event.getAction() == KeyEvent.ACTION_DOWN
                     && event.getKeyCode() == KeyEvent.KEYCODE_ENTER) {
@@ -302,7 +330,8 @@ public class MainActivity extends Activity {
 
     private void applyThinking(String level) {
         getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(PREF_THINKING, level).apply();
-        chipThinking.setText("⚡ " + labelOf(level));
+        chipThinking.setText(labelOf(level));
+        leadingIcon(chipThinking, R.drawable.ic_thinking_bolt, THINK_COLOR, 12);
         if (!ready) {
             return;
         }
@@ -381,6 +410,8 @@ public class MainActivity extends Activity {
         boolean plan = "plan".equals(mode);
         chipMode.setText(plan ? "Plan" : "Build");
         chipMode.setTextColor(plan ? WARN_COLOR : OK_COLOR);
+        leadingIcon(chipMode, plan ? R.drawable.ic_plan : R.drawable.ic_build,
+                plan ? WARN_COLOR : OK_COLOR, 12);
     }
 
     private static final java.util.regex.Pattern NUMBERED =
@@ -468,6 +499,8 @@ public class MainActivity extends Activity {
             input.setText("");
         }
         CrashReporter.clearLog(); // the old chat's output is not context for a crash of the new one
+        clearAttachments(); // no chips carry over, and no staged images either
+        turnBefore = null;
         runBg(() -> {
             try {
                 boot.callAttr("new_chat");
@@ -762,6 +795,29 @@ public class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_PHOTO) {
+            if (resultCode == RESULT_OK && data != null && data.getData() != null) {
+                addImage(data.getData(), queryName(data.getData()));
+            }
+            return;
+        }
+        if (requestCode == REQ_CAMERA) {
+            File shot = cameraTemp;
+            cameraTemp = null;
+            if (resultCode == RESULT_OK && shot != null && shot.isFile()) {
+                addImage(shot, "camera.jpg");
+            }
+            if (shot != null) {
+                shot.delete(); // the original stays only in the downscaled copy
+            }
+            return;
+        }
+        if (requestCode == REQ_FILE) {
+            if (resultCode == RESULT_OK && data != null && data.getData() != null) {
+                addFileAtt(data.getData());
+            }
+            return;
+        }
         if (requestCode != PICK_SKILL_FILE || resultCode != RESULT_OK || data == null || data.getData() == null) {
             return;
         }
@@ -881,7 +937,73 @@ public class MainActivity extends Activity {
         append(text, K_TEXT, null, null, null);
     }
 
+    // --- Stop ---------------------------------------------------------------------------------------
+
+    /** Send becomes STOP while an answer or command runs: the input keeps what was typed. */
+    private void setTurnBusy(boolean on) {
+        turnBusy = on;
+        applySendMode();
+        if (!on) {
+            stopThinking(); // whatever the turn's end, no thinking timer may tick on
+        }
+    }
+
+    private void applySendMode() {
+        if (sendButton == null) {
+            return;
+        }
+        if (turnBusy) {
+            sendButton.setText("STOP");
+            sendButton.setContentDescription("Stop the running task");
+            sendButton.setBackgroundTintList(android.content.res.ColorStateList.valueOf(0xFF3A1515));
+            sendButton.setTextColor(ERROR_COLOR);
+        } else {
+            sendButton.setText("Send");
+            sendButton.setContentDescription("Send the message");
+            sendButton.setBackgroundTintList(android.content.res.ColorStateList.valueOf(0xFF12331F));
+            sendButton.setTextColor(OK_COLOR);
+        }
+    }
+
+    /** STOP pressed: end the turn, its connection and its commands within about a second.
+     * Running cards settle to "stopped" at once, their partial output kept; Python's
+     * cancellation records cut-off tool calls as interrupted, so the next message just works. */
+    private void requestStop() {
+        if (!ready || !turnBusy) {
+            return;
+        }
+        CrashReporter.log("(stop pressed)");
+        cardStopRunning();
+        stopThinking(); // the timer freezes now; busy(false) re-asserts the button afterwards
+        runBg(() -> {
+            try {
+                boot.callAttr("stop"); // Python emits the dim "Stopped ..." note itself
+            } catch (Exception e) {
+                String reason = pythonMessage(e);
+                runOnUi(() -> append("Stop failed: " + reason, K_ERROR, null, null, null));
+            }
+        });
+    }
+
+    /** Every card that still runs becomes "stopped": closed, partial output kept, one line. */
+    private void cardStopRunning() {
+        for (ToolCard card : cards.values()) {
+            if (card.st.running()) {
+                card.st.state = "stopped";
+                card.st.expanded = false;
+                if (card.segment != null) {
+                    card.segment[3] = "stopped"; // the replay sees the stop, whatever happened since
+                }
+                card.applyAll();
+            }
+        }
+    }
+
     private void submit() {
+        if (turnBusy) { // the button is STOP while a turn runs; what is typed stays in the input
+            requestStop();
+            return;
+        }
         String text = input.getText().toString();
         input.setText("");
         if (sessionEnded) {
@@ -897,6 +1019,48 @@ public class MainActivity extends Activity {
             CrashReporter.log("› (user message, " + text.length() + " chars)");
             append("› " + text.trim(), K_ECHO, null, null, null);
             clearAndStart();
+            return;
+        }
+        if (!pending.isEmpty()) { // the message carries attachments: markers go to the agent, chips to the chat
+            StringBuilder message = new StringBuilder(text == null || text.trim().isEmpty() ? "(see attachments)" : text);
+            ArrayList<String> images = new ArrayList<>();
+            StringBuilder listed = new StringBuilder();
+            for (Att att : pending) {
+                if (att.image && att.dataUrl != null) {
+                    images.add(att.dataUrl);
+                }
+                if (att.path != null) {
+                    message.append("\n\n[Attached file: ").append(att.path).append("]");
+                }
+                if (att.inline != null) {
+                    message.append("\n").append(att.inline).append("\n[/file]");
+                }
+                if (listed.length() > 0) {
+                    listed.append(", ");
+                }
+                listed.append(att.name);
+            }
+            CrashReporter.log("(submit with " + pending.size() + " attachment(s))");
+            pendingEcho = "› " + (text == null || text.trim().isEmpty() ? "(attachments)" : text.trim())
+                    + "  [+" + pending.size() + " attachment(s): " + listed + "]";
+            try {
+                boot.callAttr("stage_images", new JSONArray(images).toString());
+            } catch (Exception ignored) {
+            }
+            ArrayList<Att> sent = new ArrayList<>(pending);
+            synchronized (sentAttachments) {
+                sentAttachments.addAll(sent);
+            }
+            pending.clear();
+            renderAttachChips();
+            try {
+                boot.callAttr("submit", message.toString());
+            } catch (Exception e) {
+                pendingEcho = null; // no echo will consume it: the next message echoes itself
+                append("Could not deliver that: " + e.getMessage(), K_ERROR, null, null, null);
+                CrashReporter.report("[crash] submit() failed in Python",
+                        Log.getStackTraceString(e) + "\nuser input: " + redactInput(text));
+            }
             return;
         }
         try {
@@ -959,14 +1123,26 @@ public class MainActivity extends Activity {
 
         // What the user typed, echoed as its own line. ONE fragment: the marker and the text
         // together, so the turn gap lands once, not per fragment. The text itself never
-        // reaches the crash log: only that a message of that length was echoed.
+        // reaches the crash log: only that a message of that length was echoed. A message
+        // with attachments echoes as the user typed it; its files show as cards under it.
         public void writeEcho(final String text) {
+            turnBefore = workspaceSnapshot(); // what the workspace held before this turn
             CrashReporter.log("› (user message, " + text.length() + " chars)");
+            ArrayList<Att> sent;
+            synchronized (sentAttachments) {
+                sent = new ArrayList<>(sentAttachments);
+                sentAttachments.clear();
+            }
+            final String shown = pendingEcho != null ? pendingEcho : "› " + text;
+            pendingEcho = null;
             runOnUi(() -> {
                 MainActivity me = current;
                 if (me != null) {
                     me.planOffered = false; // a new turn: its plan may end with a button again
-                    me.append("› " + text, "••••".equals(text) ? K_MASKED : K_ECHO, null, null, null);
+                    me.append(shown, "••••".equals(text) ? K_MASKED : K_ECHO, null, null, null);
+                    for (Att att : sent) { // the sent attachments as cards: tap a photo to view it
+                        me.appendSentAttachment(att);
+                    }
                 }
             });
         }
@@ -982,19 +1158,24 @@ public class MainActivity extends Activity {
             });
         }
 
-        // A status line, such as "Done ✔": quieter than the reply around it.
+        // A status line, such as "Done": quieter than the reply around it. When the turn
+        // made or changed files in the workspace, cards for them follow the status line.
         public void writeStatus(final String text) {
+            final String after = workspaceSnapshot();
+            final String before = turnBefore;
+            turnBefore = null;
             CrashReporter.log(text);
             runOnUi(() -> {
                 MainActivity me = current;
                 if (me != null) {
                     me.append(text, K_STATUS, null, null, null);
+                    me.showFileChanges(before, after);
                     // Only a real plan (a numbered list in this turn's reply) offers the button;
                     // a plain answer in Plan mode ends without one.
-                    if (text != null && text.startsWith("✔") && me.planMode() && !me.planOffered
+                    if (text != null && text.startsWith("Done") && me.planMode() && !me.planOffered
                             && me.looksLikePlan()) {
                         me.planOffered = true; // a plan is on the table: offer to run it, once
-                        me.append("▶ Switch to Build and run this plan", K_ACTION, null, null, null);
+                        me.append("Switch to Build and run this plan", K_ACTION, null, null, null);
                     }
                 }
             });
@@ -1028,6 +1209,17 @@ public class MainActivity extends Activity {
                 MainActivity me = current;
                 if (me != null) {
                     me.cardEnd(id == null ? "" : id, ok == null ? "bg" : ok ? "ok" : "fail", took, output == null ? "" : output);
+                }
+            });
+        }
+
+        // Whether an answer or a slash command runs in Python: Send is the STOP button
+        // while it does, and goes back to Send the moment it ends (also when cancelled).
+        public void busy(final boolean on) {
+            runOnUi(() -> {
+                MainActivity me = current;
+                if (me != null) {
+                    me.setTurnBusy(on);
                 }
             });
         }
@@ -1089,7 +1281,7 @@ public class MainActivity extends Activity {
             runOnUi(() -> { // a reply that ended inside a code block is kept as text, shown whole
                 MainActivity me = current;
                 if (me != null) {
-                    me.stopThinking(); // no session left to think: the ⬡ ticker must not tick on
+                    me.setTurnBusy(false); // nothing runs anymore: Send comes back
                     if (me.markdown != null) {
                         String rest = me.markdown.flush(); // the open block back as markdown
                         if (!rest.isEmpty()) {
@@ -1126,7 +1318,8 @@ public class MainActivity extends Activity {
 
     private void startThinking() {
         thinkingSince = System.currentTimeMillis();
-        workIndicator.setText("⬡ Thinking… 0s");
+        workIndicator.setText("Thinking… 0s");
+        leadingIcon(workIndicator, R.drawable.ic_thinking, THINK_COLOR, 13);
         ticker.removeCallbacks(tick);
         ticker.post(tick);
     }
@@ -1217,6 +1410,7 @@ public class MainActivity extends Activity {
             }
         switch (kind) {
             case K_MD -> paintMd(segment, text);
+            case K_FILE -> addBlock(fileCardView(text), segment, false);
             case K_TOOL -> paintCard(segment, segment[4], segment[3], segment[2]);
             case K_THINK -> paintCard(segment, segment[4], "ok", text); // the reasoning rides as the output
             case K_ACTION -> addBlock(planButtonView(), segment, false);
@@ -1281,7 +1475,8 @@ public class MainActivity extends Activity {
      * is what doubled the content before. */
     private class ToolCard extends LinearLayout {
         final CardState st; // everything shown is decided here, host-tested in CardStateTest
-        final TextView arrow, title, outcome, outputView, moreView, exitView;
+        final ImageView arrow; // a tinted vector: chevron right/down, or the spinner while running
+        final TextView title, outcome, outputView, moreView, exitView;
         final LinearLayout body, buttons;
         String[] segment; // the segment this card paints, so its end state is replayed
 
@@ -1297,7 +1492,7 @@ public class MainActivity extends Activity {
             head.setGravity(Gravity.CENTER_VERTICAL);
             head.setMinimumHeight(dip(48)); // the tap target the design asks for
             head.setPadding(0, dip(6), 0, dip(6));
-            arrow = monoText(13, MUTED_COLOR);
+            arrow = tintedIcon(R.drawable.ic_chevron_right, MUTED_COLOR, 14);
             title = monoText(13, TEXT_COLOR);
             title.setSingleLine(true);
             title.setEllipsize(android.text.TextUtils.TruncateAt.END);
@@ -1344,10 +1539,12 @@ public class MainActivity extends Activity {
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
             buttons = new LinearLayout(MainActivity.this);
             buttons.setOrientation(LinearLayout.HORIZONTAL);
-            TextView cmdCopy = smallButton("⧉ Copy command");
+            TextView cmdCopy = smallButton("Copy command");
+            leadingIcon(cmdCopy, R.drawable.ic_copy, MUTED_COLOR, 11);
             cmdCopy.setOnClickListener(v ->
                     copyText("Command", (st.terminal() ? "$ " : "") + nullSafe(st.command)));
-            TextView outCopy = smallButton("⧉ Copy output");
+            TextView outCopy = smallButton("Copy output");
+            leadingIcon(outCopy, R.drawable.ic_copy, MUTED_COLOR, 11);
             outCopy.setOnClickListener(v -> copyText("Output", nullSafe(st.output)));
             buttons.addView(cmdCopy);
             buttons.addView(outCopy);
@@ -1359,20 +1556,28 @@ public class MainActivity extends Activity {
 
         /** The one place views change from state: fold by visibility, text by setText. */
         void applyAll() {
-            arrow.setText(st.headerArrow());
+            int arrowIcon = st.running() ? R.drawable.ic_thinking
+                    : "down".equals(st.headerArrow()) ? R.drawable.ic_chevron_down
+                    : R.drawable.ic_chevron_right;
+            arrow.setImageResource(arrowIcon);
+            int arrowTint = st.thinking() || st.running() ? THINK_COLOR : MUTED_COLOR;
+            arrow.setImageTintList(android.content.res.ColorStateList.valueOf(arrowTint));
             title.setText(st.headerTitle());
             String outcomeText = st.headerOutcome();
             outcome.setText(outcomeText);
-            outcome.setTextColor(outcomeText.contains("✗") ? ERROR_COLOR
-                    : outcomeText.contains("⬡") ? WARN_COLOR : OK_COLOR);
+            boolean bad = outcomeText.contains("failed") || outcomeText.contains("exit ")
+                    || outcomeText.contains("timed out");
+            boolean wait = outcomeText.contains("running") || outcomeText.contains("background")
+                    || outcomeText.contains("stopped");
+            outcome.setTextColor(bad ? ERROR_COLOR : wait ? WARN_COLOR : OK_COLOR);
             title.setTextColor(st.thinking() ? THINK_COLOR : TEXT_COLOR);
-            arrow.setTextColor(st.thinking() ? THINK_COLOR : MUTED_COLOR);
             boolean open = st.bodyVisible();
             body.setVisibility(open ? View.VISIBLE : View.GONE);
             outputView.setText(st.thinking() ? st.thinkingText() : st.visibleOutput());
             outputView.setTextColor(st.thinking() ? THINK_COLOR : TEXT_COLOR);
             int more = st.moreLines();
-            moreView.setText("▸ show " + more + " more lines");
+            moreView.setText("show " + more + " more lines");
+            leadingIcon(moreView, R.drawable.ic_chevron_down, TAB_COLOR, 11);
             moreView.setVisibility(!st.thinking() && open && more > 0 ? View.VISIBLE : View.GONE);
             String exit = st.exitLine();
             exitView.setText(exit == null ? "" : exit);
@@ -1383,7 +1588,6 @@ public class MainActivity extends Activity {
         }
 
         void applyFontSize() {
-            arrow.setTextSize(TypedValue.COMPLEX_UNIT_SP, FONT_SIZES[fontIndex] - 2);
             title.setTextSize(TypedValue.COMPLEX_UNIT_SP, FONT_SIZES[fontIndex] - 2);
             outcome.setTextSize(TypedValue.COMPLEX_UNIT_SP, Math.max(11, FONT_SIZES[fontIndex] - 3));
             outputView.setTextSize(TypedValue.COMPLEX_UNIT_SP, Math.max(11, FONT_SIZES[fontIndex] - 3));
@@ -1406,6 +1610,30 @@ public class MainActivity extends Activity {
         view.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp);
         view.setTypeface(Typeface.MONOSPACE);
         return view;
+    }
+
+    /** A small tinted vector icon: the app's only glyphs, drawn not typed. */
+    private ImageView tintedIcon(int drawable, int tint, int dp) {
+        ImageView view = new ImageView(this);
+        view.setImageResource(drawable);
+        view.setImageTintList(android.content.res.ColorStateList.valueOf(tint));
+        view.setImportantForAccessibility(ImageView.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(dip(dp), dip(dp));
+        view.setLayoutParams(params);
+        return view;
+    }
+
+    /** A TextView with a small tinted icon before its text (chips, indicators, buttons). */
+    private void leadingIcon(TextView view, int drawable, int tint, int dp) {
+        android.graphics.drawable.Drawable icon = androidx.core.content.ContextCompat
+                .getDrawable(this, drawable);
+        if (icon == null) {
+            return;
+        }
+        icon.setBounds(0, 0, dip(dp), dip(dp));
+        icon.setTint(tint);
+        view.setCompoundDrawables(icon, null, null, null);
+        view.setCompoundDrawablePadding(dip(5));
     }
 
     private TextView smallButton(String label) {
@@ -1488,13 +1716,19 @@ public class MainActivity extends Activity {
             append(outputText, K_TEXT, null, null, null);
             return;
         }
-        card.st.state = state;
-        card.st.took = took;
         card.st.output = outputText;
-        card.st.expanded = "fail".equals(state) || card.st.timedOut();
+        card.st.took = took;
+        if ("stopped".equals(card.st.state) && "fail".equals(state)) {
+            // The user stopped this card and the cut-off result arrived afterwards: it stays
+            // "stopped" (the dim Stopped note says why), closed, with what output it reached.
+            card.st.expanded = false;
+        } else {
+            card.st.state = state;
+            card.st.expanded = "fail".equals(state) || card.st.timedOut();
+        }
         if (card.segment != null) {
             card.segment[2] = outputText; // the replay sees the end state, whatever happened since
-            card.segment[3] = state;
+            card.segment[3] = card.st.state; // the EFFECTIVE state: a stopped card stays stopped
         }
         card.applyAll();
     }
@@ -1521,7 +1755,7 @@ public class MainActivity extends Activity {
     /** The button under a plan: switches to Build and runs the plan above. */
     private TextView planButtonView() {
         TextView view = new TextView(this);
-        SpannableString span = new SpannableString("▶ Switch to Build and run this plan");
+        SpannableString span = new SpannableString("Switch to Build and run this plan");
         span.setSpan(new ClickableSpan() {
             @Override
             public void onClick(View widget) {
@@ -1632,6 +1866,774 @@ public class MainActivity extends Activity {
                 markerFile().delete();
             } catch (Throwable ignored) {
             }
+        }
+    }
+
+    // --- Attachments (photos, camera, files) ----------------------------------------------------
+    //
+    // Photos are downscaled to 1568px on the long side and re-encoded as JPEG ~85: the
+    // re-encode is what strips EXIF, location included. Files are copied into
+    // <workspace>/attachments/, small UTF-8 text goes inline in the message, the rest is
+    // named to the agent so it can read it with the terminal. Contents of attachments never
+    // reach the crash report: only that an attachment of a size was sent.
+
+    private static final int REQ_PHOTO = 7002;
+    private static final int REQ_CAMERA = 7003;
+    private static final int REQ_FILE = 7004;
+    private static final int MAX_ATTACH = 5;
+    private static final long MAX_FILE_BYTES = 10L * 1024 * 1024;
+    private static final long MAX_TOTAL_BYTES = 20L * 1024 * 1024;
+
+    /** One pending attachment: a photo (downscaled, EXIF-free) or a file in the workspace. */
+    private static class Att {
+        String name;
+        String path;     // absolute path in the workspace (null when the copy failed)
+        String dataUrl;  // photo: data:image/jpeg;base64,...
+        String inline;   // small text file: its content, sent inside the message
+        boolean image;
+        Bitmap thumb;
+        long size;
+    }
+
+    private HorizontalScrollView attachScroll;
+    private LinearLayout attachChips;
+    private final ArrayList<Att> pending = new ArrayList<>();
+    private static final ArrayList<Att> sentAttachments = new ArrayList<>(); // cards under the echo
+    private static String pendingEcho; // what the echo shows when the message carries markers
+    private static String turnBefore;  // the workspace listing taken when the turn began
+    private File cameraTemp;
+    private String workspaceDir; // the session workspace, asked from Python once
+
+    private void attachMenu() {
+        if (sessionEnded) {
+            chatNote("The session has ended. Close and reopen the app to start a new one.");
+            return;
+        }
+        if (!getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean("attach_privacy", false)) {
+            new AlertDialog.Builder(this)
+                    .setTitle("Attachments")
+                    .setMessage("What you attach is sent to the model provider with your message: "
+                            + "photos and file contents leave the device. Nothing is reported to the crash log.")
+                    .setPositiveButton("Got it", (d, w) -> {
+                        getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                                .putBoolean("attach_privacy", true).apply();
+                        attachMenuReal();
+                    })
+                    .setNegativeButton("Cancel", null)
+                    .show();
+            return;
+        }
+        attachMenuReal();
+    }
+
+    private void attachMenuReal() {
+        PopupMenu menu = new PopupMenu(this, findViewById(R.id.attach));
+        menu.getMenu().add("Photo");
+        menu.getMenu().add("Camera");
+        menu.getMenu().add("File");
+        menu.setOnMenuItemClickListener(item -> {
+            String what = item.getTitle().toString();
+            if (what.equals("Photo")) {
+                pickPhoto();
+            } else if (what.equals("Camera")) {
+                shootPhoto();
+            } else {
+                pickFile();
+            }
+            return true;
+        });
+        menu.show();
+    }
+
+    private void pickPhoto() {
+        try {
+            Intent intent;
+            if (Build.VERSION.SDK_INT >= 33) {
+                intent = new Intent(android.provider.MediaStore.ACTION_PICK_IMAGES);
+                intent.setType("image/*");
+            } else {
+                intent = new Intent(Intent.ACTION_GET_CONTENT);
+                intent.setType("image/*");
+                intent.addCategory(Intent.CATEGORY_OPENABLE);
+            }
+            startActivityForResult(intent, REQ_PHOTO);
+        } catch (Exception e) {
+            chatNote("The photo picker could not open: " + e.getMessage());
+        }
+    }
+
+    private void shootPhoto() {
+        try {
+            File out = new File(getCacheDir(), "camera-" + System.currentTimeMillis() + ".jpg");
+            android.net.Uri uri = FileProvider.getUriForFile(this, getPackageName() + ".files", out);
+            Intent intent = new Intent(android.provider.MediaStore.ACTION_IMAGE_CAPTURE);
+            intent.putExtra(android.provider.MediaStore.EXTRA_OUTPUT, uri);
+            cameraTemp = out;
+            startActivityForResult(intent, REQ_CAMERA);
+        } catch (Exception e) {
+            cameraTemp = null;
+            chatNote("The camera could not open: " + e.getMessage());
+        }
+    }
+
+    private void pickFile() {
+        try {
+            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            intent.setType("*/*");
+            startActivityForResult(intent, REQ_FILE);
+        } catch (Exception e) {
+            chatNote("The file picker could not open: " + e.getMessage());
+        }
+    }
+
+    private InputStream openSource(Object source) throws Exception {
+        if (source instanceof File) {
+            return new FileInputStream((File) source);
+        }
+        return getContentResolver().openInputStream((android.net.Uri) source);
+    }
+
+    private static void closeStream(InputStream in) {
+        try {
+            if (in != null) {
+                in.close();
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** A photo arrives: downscale to 1568px, honour EXIF rotation, re-encode as JPEG ~85
+     * (the re-encode strips EXIF and location), keep a copy in the workspace attachments. */
+    private void addImage(Object source, String displayName) {
+        if (pending.size() >= MAX_ATTACH) {
+            chatNote("At most 5 attachments per message.");
+            return;
+        }
+        InputStream in = null;
+        try {
+            in = openSource(source);
+            BitmapFactory.Options bounds = new BitmapFactory.Options();
+            bounds.inJustDecodeBounds = true;
+            BitmapFactory.decodeStream(in, null, bounds);
+            closeStream(in);
+            if (bounds.outWidth <= 0) {
+                chatNote("That could not be read as an image.");
+                return;
+            }
+            int rotation = 0;
+            try {
+                in = openSource(source);
+                rotation = exifRotation(in);
+            } catch (Throwable ignored) {
+            } finally {
+                closeStream(in);
+            }
+            int sample = 1;
+            while (Math.max(bounds.outWidth, bounds.outHeight) / (sample * 2) >= 1568) {
+                sample *= 2;
+            }
+            BitmapFactory.Options opts = new BitmapFactory.Options();
+            opts.inSampleSize = sample;
+            in = openSource(source);
+            Bitmap bmp = BitmapFactory.decodeStream(in, null, opts);
+            if (bmp == null) {
+                chatNote("That could not be read as an image.");
+                return;
+            }
+            double scale = Math.min(1.0, 1568.0 / Math.max(bmp.getWidth(), bmp.getHeight()));
+            if (scale < 1.0) {
+                bmp = Bitmap.createScaledBitmap(bmp, Math.max(1, Math.round(bmp.getWidth() * (float) scale)),
+                        Math.max(1, Math.round(bmp.getHeight() * (float) scale)), true);
+            }
+            if (rotation != 0) {
+                android.graphics.Matrix matrix = new android.graphics.Matrix();
+                matrix.postRotate(rotation);
+                bmp = Bitmap.createBitmap(bmp, 0, 0, bmp.getWidth(), bmp.getHeight(), matrix, true);
+            }
+            ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+            bmp.compress(Bitmap.CompressFormat.JPEG, 85, bytes);
+            byte[] data = bytes.toByteArray();
+            Att att = new Att();
+            att.image = true;
+            att.name = displayName == null || displayName.isEmpty() ? "photo.jpg" : displayName;
+            att.dataUrl = "data:image/jpeg;base64," + android.util.Base64.encodeToString(data, android.util.Base64.NO_WRAP);
+            att.size = data.length;
+            double chipScale = Math.min(1.0, 96.0 / Math.max(bmp.getWidth(), bmp.getHeight()));
+            att.thumb = chipScale < 1.0
+                    ? Bitmap.createScaledBitmap(bmp, Math.max(1, Math.round(bmp.getWidth() * (float) chipScale)),
+                            Math.max(1, Math.round(bmp.getHeight() * (float) chipScale)), true)
+                    : bmp; // a small chip bitmap; the full screen view re-decodes the file
+            try {
+                File out = new File(attachmentsDir(), stamp() + "-" + sanitize(att.name));
+                try (FileOutputStream fout = new FileOutputStream(out)) {
+                    fout.write(data);
+                }
+                att.path = out.getAbsolutePath();
+            } catch (Exception ignored) { // the image still goes inline when the copy fails
+            }
+            addAtt(att);
+            renderAttachChips();
+        } catch (Exception e) {
+            chatNote("The image could not be attached: " + e.getMessage());
+        } finally {
+            closeStream(in);
+        }
+    }
+
+    private static int exifRotation(InputStream in) throws Exception {
+        android.media.ExifInterface exif = new android.media.ExifInterface(in);
+        int orientation = exif.getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION, 1);
+        if (orientation == 6) {
+            return 90;
+        }
+        if (orientation == 3) {
+            return 180;
+        }
+        if (orientation == 8) {
+            return 270;
+        }
+        return 0;
+    }
+
+    /** A file arrives: copied into <workspace>/attachments/; small UTF-8 text goes inline. */
+    private void addFileAtt(android.net.Uri uri) {
+        try {
+            String name = queryName(uri);
+            if (name == null || name.isEmpty()) {
+                name = "file";
+            }
+            long size = querySize(uri);
+            if (size > MAX_FILE_BYTES) {
+                chatNote("That file is " + human(size) + "; the limit is 10 MB per file.");
+                return;
+            }
+            if (pendingSize() + size > MAX_TOTAL_BYTES) {
+                chatNote("Attachments would reach " + human(pendingSize() + size) + "; the limit is 20 MB in total.");
+                return;
+            }
+            if (pending.size() >= MAX_ATTACH) {
+                chatNote("At most 5 attachments per message.");
+                return;
+            }
+            File out = new File(attachmentsDir(), stamp() + "-" + sanitize(name));
+            try (InputStream in = getContentResolver().openInputStream(uri);
+                 FileOutputStream fout = new FileOutputStream(out)) {
+                byte[] buffer = new byte[8192];
+                int n;
+                while (in != null && (n = in.read(buffer)) > 0) {
+                    fout.write(buffer, 0, n);
+                }
+            }
+            Att att = new Att();
+            att.name = name;
+            att.path = out.getAbsolutePath();
+            att.size = out.length();
+            if (att.size <= 20 * 1024 && looksText(out)) {
+                try {
+                    att.inline = new String(java.nio.file.Files.readAllBytes(out.toPath()),
+                            java.nio.charset.StandardCharsets.UTF_8);
+                } catch (Throwable ignored) {
+                }
+            }
+            addAtt(att);
+            renderAttachChips();
+        } catch (Exception e) {
+            chatNote("The file could not be attached: " + e.getMessage());
+        }
+    }
+
+    /** The chip goes on; a photo also asks Python whether the model accepts images at all. */
+    private void addAtt(Att att) {
+        pending.add(att);
+        if (att.image) {
+            runBg(() -> {
+                String verdict;
+                try {
+                    verdict = boot.callAttr("model_accepts_images").toString();
+                } catch (Exception e) {
+                    verdict = "unknown: " + pythonMessage(e);
+                }
+                if (verdict.equals("no")) {
+                    runUi(() -> {
+                        pending.remove(att);
+                        renderAttachChips();
+                        chatNote("This model doesn't accept images; pick a vision model with /model.");
+                    });
+                } else if (verdict.startsWith("unknown")) {
+                    final String note = verdict;
+                    runUi(() -> chatNote("Image support could not be checked (" + note
+                            .replaceFirst("unknown: ?", "") + "); sending it anyway."));
+                }
+            });
+        }
+    }
+
+    private long pendingSize() {
+        long total = 0;
+        for (Att att : pending) {
+            total += att.size;
+        }
+        return total;
+    }
+
+    private File attachmentsDir() {
+        if (workspaceDir == null) {
+            try {
+                workspaceDir = boot.callAttr("workspace_path").toString();
+            } catch (Exception e) {
+                workspaceDir = getFilesDir().getAbsolutePath();
+            }
+        }
+        File dir = new File(workspaceDir, "attachments");
+        if (!dir.isDirectory()) {
+            dir.mkdirs();
+        }
+        return dir;
+    }
+
+    private static String stamp() {
+        return new java.text.SimpleDateFormat("yyyyMMdd-HHmmss-SSS", java.util.Locale.US)
+                .format(new java.util.Date());
+    }
+
+    private static String sanitize(String name) {
+        String clean = name.replaceAll("[^A-Za-z0-9._ -]", "_").trim();
+        return clean.isEmpty() ? "file" : clean;
+    }
+
+    private static String human(long bytes) {
+        if (bytes >= 1024 * 1024) {
+            return String.format(java.util.Locale.US, "%.1f MB", bytes / 1048576.0);
+        }
+        return (bytes + 1023) / 1024 + " KB";
+    }
+
+    private String queryName(android.net.Uri uri) {
+        try (android.database.Cursor cursor = getContentResolver().query(uri, null, null, null, null)) {
+            if (cursor != null) {
+                int column = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME);
+                if (column >= 0 && cursor.moveToFirst()) {
+                    return cursor.getString(column);
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        String last = uri.getLastPathSegment();
+        return last == null ? null : last.substring(last.lastIndexOf('/') + 1);
+    }
+
+    private long querySize(android.net.Uri uri) {
+        try (android.database.Cursor cursor = getContentResolver().query(uri, null, null, null, null)) {
+            if (cursor != null) {
+                int column = cursor.getColumnIndex(android.provider.OpenableColumns.SIZE);
+                if (column >= 0 && cursor.moveToFirst() && !cursor.isNull(column)) {
+                    return cursor.getLong(column);
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return Long.MAX_VALUE; // unknown size counts as too big, until the copy tells the truth
+    }
+
+    private static boolean looksText(File file) {
+        try (InputStream in = new FileInputStream(file)) {
+            byte[] head = new byte[512];
+            int n = in.read(head);
+            if (n <= 0) {
+                return true;
+            }
+            for (int i = 0; i < n; i++) {
+                if (head[i] == 0) {
+                    return false;
+                }
+            }
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /** The chips above the input, rebuilt: thumbnail for photos, name and size for files. */
+    private void renderAttachChips() {
+        if (attachChips == null) {
+            return;
+        }
+        attachChips.removeAllViews();
+        attachScroll.setVisibility(pending.isEmpty() ? View.GONE : View.VISIBLE);
+        for (Att att : pending) {
+            LinearLayout chip = new LinearLayout(this);
+            chip.setOrientation(LinearLayout.HORIZONTAL);
+            chip.setGravity(Gravity.CENTER_VERTICAL);
+            chip.setPadding(dip(8), dip(4), dip(8), dip(4));
+            GradientDrawable shape = new GradientDrawable();
+            shape.setColor(0xFF11151C);
+            shape.setCornerRadius(dip(12));
+            chip.setBackground(shape);
+            if (att.image && att.thumb != null) {
+                ImageView thumb = new ImageView(this);
+                thumb.setImageBitmap(att.thumb);
+                thumb.setMaxHeight(dip(40));
+                thumb.setAdjustViewBounds(true);
+                thumb.setOnClickListener(v -> {
+                    Bitmap full = att.path == null ? att.thumb : decodeSampled(new File(att.path), 1568);
+                    viewFullScreen(full != null ? full : att.thumb);
+                });
+                chip.addView(thumb, new LinearLayout.LayoutParams(dip(40), dip(40)));
+            } else {
+                TextView tag = monoText(10, MUTED_COLOR);
+                tag.setText(att.image ? "IMG" : "TXT");
+                chip.addView(tag);
+            }
+            TextView label = monoText(11, TEXT_COLOR);
+            label.setSingleLine(true);
+            label.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
+            label.setMaxWidth(dip(140));
+            label.setText(att.name + " " + human(att.size));
+            LinearLayout.LayoutParams labelParams = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            labelParams.setMargins(dip(6), 0, dip(6), 0);
+            chip.addView(label, labelParams);
+            TextView remove = monoText(12, MUTED_COLOR);
+            remove.setText("X");
+            remove.setPadding(dip(10), dip(4), dip(10), dip(4)); // 48dp-class tap target with the padding
+            remove.setOnClickListener(v -> {
+                pending.remove(att);
+                renderAttachChips();
+            });
+            chip.addView(remove);
+            attachChips.addView(chip, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        }
+    }
+
+    private void clearAttachments() {
+        pending.clear();
+        synchronized (sentAttachments) {
+            sentAttachments.clear();
+        }
+        pendingEcho = null;
+        renderAttachChips();
+    }
+
+    /** A message with attachments went out: each becomes a card under its echo. */
+    private void appendSentAttachment(Att att) {
+        if (att == null) {
+            return;
+        }
+        org.json.JSONObject payload = new org.json.JSONObject();
+        try {
+            payload.put("p", att.path == null ? att.name : att.path);
+            payload.put("s", att.size);
+            payload.put("d", false);
+        } catch (Exception ignored) {
+        }
+        append(payload.toString(), K_FILE, null, null, null);
+    }
+
+    private void viewFullScreen(Bitmap bmp) {
+        try {
+            android.app.Dialog dialog = new android.app.Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen);
+            ImageView image = new ImageView(this);
+            image.setImageBitmap(bmp);
+            image.setAdjustViewBounds(true);
+            dialog.setContentView(image);
+            image.setOnClickListener(v -> dialog.dismiss());
+            dialog.show();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    // --- Files the agent made during a turn ------------------------------------------------------
+
+    /** The workspace listing, taken on the calling thread (a walk of a small tree). */
+    private String workspaceSnapshot() {
+        try {
+            return boot.callAttr("workspace_files").toString();
+        } catch (Exception e) {
+            return "[]";
+        }
+    }
+
+    /** What a turn changed: new or changed files become cards under the status line. */
+    private void showFileChanges(String before, String after) {
+        if (before == null || after == null) {
+            return;
+        }
+        try {
+            org.json.JSONObject was = new org.json.JSONObject(); // path -> "size:mtime"
+            org.json.JSONArray beforeList = new org.json.JSONArray(before);
+            for (int i = 0; i < beforeList.length(); i++) {
+                org.json.JSONObject file = beforeList.getJSONObject(i);
+                was.put(file.getString("path"), file.getLong("size") + ":" + file.getDouble("mtime"));
+            }
+            ArrayList<org.json.JSONObject> changed = new ArrayList<>();
+            ArrayList<String> deleted = new ArrayList<>();
+            org.json.JSONArray afterList = new org.json.JSONArray(after);
+            for (int i = 0; i < afterList.length(); i++) {
+                org.json.JSONObject file = afterList.getJSONObject(i);
+                String path = file.getString("path");
+                String mark = file.getLong("size") + ":" + file.getDouble("mtime");
+                if (!was.has(path)) {
+                    changed.add(file);
+                } else if (!was.getString(path).equals(mark)) {
+                    changed.add(file);
+                    was.remove(path);
+                } else {
+                    was.remove(path);
+                }
+            }
+            java.util.Iterator<String> keys = was.keys();
+            while (keys.hasNext()) {
+                deleted.add(keys.next());
+            }
+            if (changed.isEmpty() && deleted.isEmpty()) {
+                return;
+            }
+            int shown = 0;
+            for (org.json.JSONObject file : changed) {
+                if (shown >= 10) {
+                    append("and " + (changed.size() + deleted.size() - shown) + " more file(s) changed",
+                            K_NOTE, null, null, null);
+                    return;
+                }
+                append(filePayload(file, false), K_FILE, null, null, null);
+                shown++;
+            }
+            for (String path : deleted) {
+                if (shown >= 10) {
+                    append("and more file(s) were removed", K_NOTE, null, null, null);
+                    return;
+                }
+                org.json.JSONObject ghost = new org.json.JSONObject();
+                ghost.put("path", path);
+                append(filePayload(ghost, true), K_FILE, null, null, null);
+                shown++;
+            }
+        } catch (Exception ignored) { // a diff that cannot be read must never break the chat
+        }
+    }
+
+    private static String filePayload(org.json.JSONObject file, boolean deleted) {
+        org.json.JSONObject payload = new org.json.JSONObject();
+        try {
+            payload.put("p", file.optString("path"));
+            payload.put("s", file.optLong("size"));
+            payload.put("d", deleted);
+        } catch (Exception ignored) {
+        }
+        return payload.toString();
+    }
+
+    /** One file card: thumbnail or text preview, name and size, Open, Share, Save to Downloads. */
+    private LinearLayout fileCardView(String payload) {
+        if (workspaceDir == null) { // replayed cards after a rotation, before any attach: ask once
+            try {
+                workspaceDir = boot.callAttr("workspace_path").toString();
+            } catch (Exception ignored) {
+            }
+        }
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackground(cardBackdrop());
+        card.setPadding(dip(10), dip(8), dip(10), dip(8));
+        try {
+            org.json.JSONObject json = new org.json.JSONObject(payload);
+            String path = json.optString("p", "");
+            boolean deleted = json.optBoolean("d", false);
+            long size = json.optLong("s", 0);
+            String name = path.isEmpty() ? "file" : path.substring(path.lastIndexOf('/') + 1);
+            File file;
+            if (path.isEmpty()) {
+                file = null;
+            } else if (path.startsWith("/")) { // a sent attachment carries its absolute path
+                file = new File(path);
+            } else {
+                file = workspaceDir == null ? null : new File(workspaceDir, path);
+            }
+
+            LinearLayout head = new LinearLayout(this);
+            head.setOrientation(LinearLayout.HORIZONTAL);
+            head.setGravity(Gravity.CENTER_VERTICAL);
+            TextView tag = monoText(10, OK_COLOR);
+            tag.setText(name.matches("(?i).*\\.(png|jpe?g|gif|webp)") ? "IMG" : "FILE");
+            TextView title = monoText(12, TEXT_COLOR);
+            title.setSingleLine(true);
+            title.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
+            title.setText(name + (deleted ? "" : "  " + human(size)));
+            LinearLayout.LayoutParams titleParams = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            titleParams.setMargins(dip(8), 0, 0, 0);
+            head.addView(tag);
+            head.addView(title, titleParams);
+            card.addView(head);
+
+            if (deleted) {
+                TextView gone = monoText(11, MUTED_COLOR);
+                gone.setText("file no longer exists");
+                card.addView(gone, margins(0, dip(4), 0, 0));
+                return card;
+            }
+            if (file == null || !file.isFile()) {
+                TextView gone = monoText(11, MUTED_COLOR);
+                gone.setText("not in the workspace anymore");
+                card.addView(gone, margins(0, dip(4), 0, 0));
+                return card;
+            }
+            boolean secret = fileLooksSecret(file);
+            if (name.matches("(?i).*\\.(png|jpe?g|gif|webp)")) {
+                Bitmap thumb = decodeSampled(file, dip(120));
+                if (thumb != null) {
+                    ImageView image = new ImageView(this);
+                    image.setImageBitmap(thumb);
+                    image.setAdjustViewBounds(true);
+                    image.setMaxHeight(dip(120));
+                    image.setOnClickListener(v -> viewFullScreen(decodeSampled(file, 1568)));
+                    card.addView(image, margins(0, dip(6), 0, 0));
+                }
+            } else if (!secret && size <= 8192 && looksText(file)) {
+                String preview = previewOf(file);
+                if (!preview.isEmpty()) {
+                    TextView text = monoText(11, MUTED_COLOR);
+                    text.setText(preview);
+                    card.addView(text, margins(0, dip(6), 0, 0));
+                }
+            }
+            if (secret) {
+                TextView warn = monoText(11, WARN_COLOR);
+                warn.setText("May contain a key: preview hidden");
+                card.addView(warn, margins(0, dip(4), 0, 0));
+            }
+            LinearLayout buttons = new LinearLayout(this);
+            buttons.setOrientation(LinearLayout.HORIZONTAL);
+            String mime = mimeOf(name);
+            android.net.Uri uri = FileProvider.getUriForFile(this, getPackageName() + ".files", file);
+            TextView open = smallButton("Open");
+            open.setOnClickListener(v -> {
+                try {
+                    Intent intent = new Intent(Intent.ACTION_VIEW);
+                    intent.setDataAndType(uri, mime);
+                    intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    startActivity(intent);
+                } catch (Exception e) {
+                    chatNote("Nothing on this phone opens " + mime + " files.");
+                }
+            });
+            TextView share = smallButton("Share");
+            share.setOnClickListener(v -> {
+                try {
+                    Intent intent = new Intent(Intent.ACTION_SEND);
+                    intent.setType(mime);
+                    intent.putExtra(Intent.EXTRA_STREAM, uri);
+                    intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    startActivity(Intent.createChooser(intent, "Share " + name));
+                } catch (Exception e) {
+                    chatNote("Sharing failed: " + e.getMessage());
+                }
+            });
+            TextView save = smallButton("Save");
+            save.setOnClickListener(v -> saveToDownloads(file, mime));
+            buttons.addView(open);
+            buttons.addView(share);
+            buttons.addView(save);
+            card.addView(buttons, margins(0, dip(4), 0, 0));
+        } catch (Exception ignored) { // a card that cannot render must never break the chat
+        }
+        return card;
+    }
+
+    private static LinearLayout.LayoutParams margins(int left, int top, int right, int bottom) {
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        params.setMargins(left, top, right, bottom);
+        return params;
+    }
+
+    private static String mimeOf(String name) {
+        String extension = name.substring(name.lastIndexOf('.') + 1).toLowerCase(java.util.Locale.US);
+        String mime = android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension);
+        return mime == null ? "application/octet-stream" : mime;
+    }
+
+    private static final java.util.regex.Pattern SECRET_PATTERN = java.util.regex.Pattern.compile(
+            "(sk-[A-Za-z0-9_-]{8,})|(?i)(api[_-]?key|token|secret|password)\\s*[:=]\\s*[A-Za-z0-9._~+/=-]{8,}");
+
+    private static boolean fileLooksSecret(File file) {
+        try (InputStream in = new FileInputStream(file)) {
+            byte[] head = new byte[4096];
+            int n = in.read(head);
+            String text = new String(head, 0, Math.max(0, n), java.nio.charset.StandardCharsets.UTF_8);
+            return SECRET_PATTERN.matcher(text).find();
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private static String previewOf(File file) {
+        try {
+            String text = new String(java.nio.file.Files.readAllBytes(file.toPath()),
+                    java.nio.charset.StandardCharsets.UTF_8);
+            text = text.replace("\t", "    ");
+            if (text.length() > 400) {
+                text = text.substring(0, 400) + "…";
+            }
+            return text;
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    private Bitmap decodeSampled(File file, int targetPixels) {
+        try {
+            BitmapFactory.Options bounds = new BitmapFactory.Options();
+            bounds.inJustDecodeBounds = true;
+            BitmapFactory.decodeFile(file.getAbsolutePath(), bounds);
+            if (bounds.outWidth <= 0) {
+                return null;
+            }
+            int sample = 1;
+            while (bounds.outWidth * bounds.outHeight / (sample * sample) > targetPixels * targetPixels) {
+                sample *= 2;
+            }
+            BitmapFactory.Options opts = new BitmapFactory.Options();
+            opts.inSampleSize = sample;
+            return BitmapFactory.decodeFile(file.getAbsolutePath(), opts);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private void saveToDownloads(File file, String mime) {
+        try {
+            if (Build.VERSION.SDK_INT >= 29) {
+                android.content.ContentValues values = new android.content.ContentValues();
+                values.put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, file.getName());
+                values.put(android.provider.MediaStore.MediaColumns.MIME_TYPE, mime);
+                android.net.Uri target = getContentResolver().insert(
+                        android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+                try (InputStream in = new FileInputStream(file);
+                     OutputStream out = getContentResolver().openOutputStream(target)) {
+                    byte[] buffer = new byte[8192];
+                    int n;
+                    while ((n = in.read(buffer)) > 0) {
+                        out.write(buffer, 0, n);
+                    }
+                }
+            } else {
+                File downloads = android.os.Environment
+                        .getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS);
+                File out = new File(downloads, file.getName());
+                try (InputStream in = new FileInputStream(file); FileOutputStream fout = new FileOutputStream(out)) {
+                    byte[] buffer = new byte[8192];
+                    int n;
+                    while ((n = in.read(buffer)) > 0) {
+                        fout.write(buffer, 0, n);
+                    }
+                }
+            }
+            Toast.makeText(this, file.getName() + " saved to Downloads", Toast.LENGTH_SHORT).show();
+        } catch (Exception e) {
+            chatNote("Could not save to Downloads: " + e.getMessage());
         }
     }
 }

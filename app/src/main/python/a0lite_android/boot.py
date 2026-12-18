@@ -37,6 +37,11 @@ def _thread_exc(args) -> None:
         pass
 
 
+def reattach(sink) -> None:
+    """A new Activity after a rotation or a tab switch: what is written goes to its views now."""
+    bridge.sink = sink
+
+
 def start(files_dir: str, sink) -> None:
     """Set the environment up, load extensions, run the interactive session."""
     global _fault_log
@@ -53,6 +58,12 @@ def start(files_dir: str, sink) -> None:
     os.environ["A0LITE_HOME"] = os.path.join(files_dir, ".a0lite")
     os.environ["COLUMNS"] = "80"
     os.environ["LINES"] = "40"
+    try:  # the folders the Skills tab installs into, before skill discovery ever runs
+        from a0lite_android import manage
+
+        manage.ensure_setup()
+    except Exception:
+        pass
     home = os.path.join(files_dir, "workspace")
     os.makedirs(home, exist_ok=True)
     os.chdir(home)

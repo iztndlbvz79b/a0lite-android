@@ -1,18 +1,23 @@
 package ai.agentzero.a0lite;
 
 import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.Intent;
 import android.graphics.Color;
 import android.os.Bundle;
+import android.text.Editable;
 import android.text.SpannableString;
 import android.text.Spanned;
+import android.text.TextWatcher;
 import android.text.method.ScrollingMovementMethod;
 import android.text.style.ForegroundColorSpan;
 import android.util.Log;
+import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
-import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
@@ -20,21 +25,57 @@ import com.chaquo.python.PyObject;
 import com.chaquo.python.Python;
 import com.chaquo.python.android.AndroidPlatform;
 
+import org.json.JSONArray;
+import org.json.JSONObject;
+
 public class MainActivity extends Activity {
 
-    private static final int TEXT_COLOR = 0xFFE6E9EF;  // normal output
-    private static final int ERROR_COLOR = 0xFFF38BA8; // errors only
+    private static final int TEXT_COLOR = 0xFFE6E9EF;   // normal output
+    private static final int ERROR_COLOR = 0xFFF38BA8;  // errors only
+    private static final int ACCENT_COLOR = 0xFFA6E3A1; // what the user said, echoed
+    private static final int MUTED_COLOR = 0xFF6C7086;  // hints and descriptions
+    private static final int TAB_COLOR = 0xFF89B4FA;    // the selected tab
+
+    // The chat as segments (text + color), kept for the Activity's lifetime: a rotation
+    // or a tab switch rebuilds the view, the conversation stays. The process holds it.
+    private static final java.util.ArrayDeque<String[]> SEGMENTS = new java.util.ArrayDeque<>();
+    private static int segmentChars = 0;
+    private static final int MAX_SEGMENTS = 400;
+    private static final int MAX_SEGMENT_CHARS = 60_000;
 
     private TextView output;
     private EditText input;
     private ScrollView scroll;
     private PyObject boot;
-    private volatile boolean ready;
-    private volatile boolean sessionEnded;
+    private PyObject manage;
+
+    // Session state lives with the process, not the Activity: a rotation rebuilds the
+    // views, the Python session goes on, and the new views show what it says next.
+    private static volatile boolean ready;
+    private static volatile boolean sessionEnded;
+    private static boolean bootStarted;
+    private static MainActivity current; // the activity whose views the Python bridge paints into
+
+    private View[] pages = new View[3];
+    private TextView[] tabs = new TextView[3];
+    private int currentTab = 0;
+    private LinearLayout skillList;
+    private EditText instructions;
+    private TextView instructionsCount;
+    private boolean instructionsDirty;
+    private boolean loadingInstructions; // true while the editor is filled from disk, not typed in
+
+    private static final int PICK_SKILL_FILE = 7001;
+    private String pendingSkillName = ""; // the Add dialog the picked file belongs to
+    private AlertDialog addDialog; // that dialog, dismissed once the file installed
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        current = this; // before anything can paint: writes from now on land here
+        if (savedInstanceState != null) {
+            pendingSkillName = savedInstanceState.getString("pendingSkillName", "");
+        }
         setContentView(R.layout.activity_main);
         CrashReporter.configure(BuildConfig.CRASH_REPO, BuildConfig.CRASH_TOKEN);
         CrashReporter.install();
@@ -44,6 +85,40 @@ public class MainActivity extends Activity {
         scroll = findViewById(R.id.scroll);
         Button send = findViewById(R.id.send);
         output.setMovementMethod(new ScrollingMovementMethod());
+        replaySegments();
+
+        tabs[0] = findViewById(R.id.tab_chat);
+        tabs[1] = findViewById(R.id.tab_skills);
+        tabs[2] = findViewById(R.id.tab_instructions);
+        pages[0] = findViewById(R.id.page_chat);
+        pages[1] = findViewById(R.id.page_skills);
+        pages[2] = findViewById(R.id.page_instructions);
+        skillList = findViewById(R.id.skill_list);
+        instructions = findViewById(R.id.instructions);
+        instructionsCount = findViewById(R.id.instructions_count);
+        for (int i = 0; i < 3; i++) {
+            final int which = i;
+            tabs[i].setOnClickListener(v -> setTab(which));
+        }
+        setTab(0);
+
+        instructions.addTextChangedListener(new TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int a, int b, int c) {
+            }
+
+            public void onTextChanged(CharSequence s, int a, int b, int c) {
+                instructionsCount.setText(s.length() + " characters");
+                if (!loadingInstructions) {
+                    instructionsDirty = true;
+                }
+            }
+
+            public void afterTextChanged(Editable s) {
+            }
+        });
+        findViewById(R.id.instructions_save).setOnClickListener(v -> saveInstructions());
+        findViewById(R.id.instructions_reset).setOnClickListener(v -> resetInstructions());
+        findViewById(R.id.skill_add).setOnClickListener(v -> addSkillDialog());
 
         send.setOnClickListener(v -> submit());
         input.setOnEditorActionListener((v, actionId, event) -> {
@@ -58,9 +133,507 @@ public class MainActivity extends Activity {
         if (!Python.isStarted()) {
             Python.start(new AndroidPlatform(getApplicationContext()));
         }
-        Bridge bridge = new Bridge();
+        manage = Python.getInstance().getModule("a0lite_android.manage");
         boot = Python.getInstance().getModule("a0lite_android.boot");
-        new Thread(() -> boot.callAttr("start", getFilesDir().getAbsolutePath(), bridge), "a0lite").start();
+        Bridge bridge = new Bridge();
+        if (bootStarted) {
+            // A rotation or a recreate, not a first launch: the session keeps running,
+            // only its output is aimed at the new views. Starting it again would not.
+            boot.callAttr("reattach", bridge);
+        } else {
+            bootStarted = true;
+            new Thread(() -> boot.callAttr("start", getFilesDir().getAbsolutePath(), bridge), "a0lite").start();
+        }
+    }
+
+    // --- Tabs ------------------------------------------------------------------------------------
+
+    private void setTab(int which) {
+        currentTab = which;
+        for (int i = 0; i < 3; i++) {
+            boolean on = i == which;
+            pages[i].setVisibility(on ? View.VISIBLE : View.GONE);
+            tabs[i].setTextColor(on ? TAB_COLOR : MUTED_COLOR);
+            tabs[i].setBackgroundColor(on ? 0xFF313244 : Color.TRANSPARENT);
+            tabs[i].setTypeface(null, on ? android.graphics.Typeface.BOLD : android.graphics.Typeface.NORMAL);
+        }
+        if (which == 1) {
+            refreshSkills();
+        } else if (which == 2) {
+            if (!instructionsDirty) {
+                loadInstructions();
+            }
+        }
+    }
+
+    // --- Skills ----------------------------------------------------------------------------------
+
+    /** The installed skills, listed again after every change. Python side, off the UI thread. */
+    private void refreshSkills() {
+        skillList.removeAllViews();
+        skillList.addView(hintRow("Loading skills..."));
+        runBg(() -> {
+            final String json;
+            try {
+                json = manage.callAttr("listing").toString();
+            } catch (Exception e) {
+                runUi(() -> {
+                    skillList.removeAllViews();
+                    skillList.addView(hintRow("Skills could not be loaded: " + e.getMessage()));
+                });
+                return;
+            }
+            runUi(() -> {
+                skillList.removeAllViews();
+                try {
+                    JSONArray skills = new JSONArray(json);
+                    if (skills.length() == 0) {
+                        skillList.addView(hintRow("No skills installed. Add one with the button below: a SKILL.md with 'name:' and 'description:' front matter."));
+                    }
+                    for (int i = 0; i < skills.length(); i++) {
+                        skillList.addView(skillRow(skills.getJSONObject(i)));
+                    }
+                } catch (Exception e) {
+                    skillList.addView(hintRow("Skills could not be read: " + e.getMessage()));
+                }
+            });
+        });
+    }
+
+    private TextView hintRow(String text) {
+        TextView view = new TextView(this);
+        view.setText(text);
+        view.setTextColor(MUTED_COLOR);
+        view.setTextSize(13);
+        view.setTypeface(android.graphics.Typeface.MONOSPACE);
+        view.setPadding(8, 16, 8, 16);
+        return view;
+    }
+
+    private View skillRow(JSONObject skill) {
+        String name = skill.optString("name", "?");
+        boolean enabled = skill.optBoolean("enabled", true);
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.VERTICAL);
+        row.setPadding(8, 12, 8, 12);
+
+        TextView title = new TextView(this);
+        title.setText((enabled ? "" : "[disabled] ") + name);
+        title.setTextColor(enabled ? ACCENT_COLOR : MUTED_COLOR);
+        title.setTextSize(14);
+        title.setTypeface(android.graphics.Typeface.MONOSPACE, android.graphics.Typeface.BOLD);
+        row.addView(title);
+
+        String description = skill.optString("description", "");
+        if (!description.isEmpty()) {
+            TextView desc = new TextView(this);
+            desc.setText(description);
+            desc.setTextColor(MUTED_COLOR);
+            desc.setTextSize(12);
+            desc.setTypeface(android.graphics.Typeface.MONOSPACE);
+            desc.setMaxLines(2);
+            row.addView(desc);
+        }
+
+        LinearLayout buttons = new LinearLayout(this);
+        buttons.setOrientation(LinearLayout.HORIZONTAL);
+        buttons.addView(skillButton("View", v -> viewSkill(name)));
+        buttons.addView(skillButton(enabled ? "Disable" : "Enable", v -> toggleSkill(name, !enabled)));
+        buttons.addView(skillButton("Delete", v -> deleteSkill(name)));
+        row.addView(buttons);
+        return row;
+    }
+
+    private Button skillButton(String label, View.OnClickListener onClick) {
+        Button button = new Button(this, null, 0);
+        button.setText(label);
+        button.setTextColor(TEXT_COLOR);
+        button.setTextSize(12);
+        button.setTypeface(android.graphics.Typeface.MONOSPACE);
+        button.setBackgroundResource(android.R.drawable.btn_default_small);
+        button.setPadding(24, 8, 24, 8);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        params.setMargins(0, 8, 12, 0);
+        button.setLayoutParams(params);
+        button.setOnClickListener(onClick);
+        return button;
+    }
+
+    private void skillCall(String label, String action, Object[] args) {
+        runBg(() -> {
+            try {
+                manage.callAttr(action, args);
+                runUi(() -> {
+                    chatNote(label + " done.");
+                    refreshSkills();
+                });
+            } catch (Exception e) {
+                String reason = pythonMessage(e);
+                runUi(() -> chatNote(label + " failed: " + reason));
+            }
+        });
+    }
+
+    private void viewSkill(String name) {
+        runBg(() -> {
+            final String text;
+            try {
+                text = manage.callAttr("read", name).toString();
+            } catch (Exception e) {
+                runUi(() -> chatNote("Skill could not be read: " + pythonMessage(e)));
+                return;
+            }
+            runUi(() -> {
+                ScrollView wrap = new ScrollView(this);
+                wrap.addView(scrollableText(text));
+                new AlertDialog.Builder(this)
+                        .setTitle(name)
+                        .setView(wrap)
+                        .setPositiveButton("Close", null)
+                        .show();
+            });
+        });
+    }
+
+    private TextView scrollableText(String text) {
+        TextView view = new TextView(this);
+        view.setText(text);
+        view.setTextColor(TEXT_COLOR);
+        view.setTextSize(12);
+        view.setTypeface(android.graphics.Typeface.MONOSPACE);
+        view.setPadding(24, 24, 24, 24);
+        view.setMovementMethod(new ScrollingMovementMethod());
+        return view;
+    }
+
+    private void toggleSkill(String name, boolean on) {
+        skillCall((on ? "Enabled " : "Disabled ") + name, "toggle", new Object[]{name, on});
+    }
+
+    private void deleteSkill(String name) {
+        new AlertDialog.Builder(this)
+                .setTitle("Delete skill")
+                .setMessage("Delete '" + name + "' for good? This cannot be undone.")
+                .setPositiveButton("Delete", (d, w) ->
+                        skillCall("Deleted " + name, "delete", new Object[]{name}))
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private void addSkillDialog() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(48, 24, 48, 0);
+        TextView error = new TextView(this);
+        error.setTextColor(ERROR_COLOR);
+        error.setTextSize(12);
+        error.setTypeface(android.graphics.Typeface.MONOSPACE);
+        EditText name = new EditText(this);
+        name.setHint("Folder name (letters, digits, dots, dashes)");
+        name.setTextColor(TEXT_COLOR);
+        name.setHintTextColor(MUTED_COLOR);
+        EditText content = new EditText(this);
+        content.setHint("SKILL.md: starts with '---', has 'name:' and 'description:'");
+        content.setTextColor(TEXT_COLOR);
+        content.setHintTextColor(MUTED_COLOR);
+        content.setMinLines(4);
+        content.setGravity(Gravity.TOP);
+        content.setTypeface(android.graphics.Typeface.MONOSPACE);
+        Button pick = new Button(this, null, 0);
+        pick.setText("Pick a SKILL.md file...");
+        pick.setTextColor(TAB_COLOR);
+        pick.setOnClickListener(v -> {
+            pendingSkillName = name.getText().toString();
+            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            intent.setType("*/*");
+            startActivityForResult(intent, PICK_SKILL_FILE);
+        });
+        box.addView(error);
+        box.addView(name);
+        box.addView(pick);
+        box.addView(content);
+
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("Add skill")
+                .setView(box)
+                .setPositiveButton("Install", null) // set below: a click must not close on an error
+                .setNegativeButton("Cancel", null)
+                .create();
+        addDialog = dialog;
+        dialog.show();
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            String skillName = name.getText().toString().trim();
+            String text = content.getText().toString();
+            runBg(() -> {
+                try {
+                    final String installed = manage.callAttr("add", skillName, text).toString();
+                    runUi(() -> {
+                        chatNote("Skill '" + installed + "' installed.");
+                        dialog.dismiss();
+                        refreshSkills();
+                    });
+                } catch (Exception e) {
+                    String reason = pythonMessage(e);
+                    runUi(() -> error.setText(reason));
+                }
+            });
+        });
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != PICK_SKILL_FILE || resultCode != RESULT_OK || data == null || data.getData() == null) {
+            return;
+        }
+        runBg(() -> { // read the file here, validate and install in Python, where the rules live
+            String text;
+            try (java.io.InputStream in = getContentResolver().openInputStream(data.getData())) {
+                java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+                byte[] buffer = new byte[8192];
+                int n;
+                while (in != null && (n = in.read(buffer)) > 0) {
+                    out.write(buffer, 0, n);
+                }
+                text = out.toString("UTF-8");
+            } catch (Exception e) {
+                runUi(() -> chatNote("The picked file could not be read: " + e.getMessage()));
+                return;
+            }
+            try {
+                final String installed = manage.callAttr("add", pendingSkillName, text).toString();
+                runUi(() -> {
+                    chatNote("Skill '" + installed + "' installed from file.");
+                    dismissAddDialog();
+                    refreshSkills();
+                });
+            } catch (Exception e) {
+                String reason = pythonMessage(e);
+                runUi(() -> new AlertDialog.Builder(this)
+                        .setTitle("Skill not installed")
+                        .setMessage(reason)
+                        .setPositiveButton("OK", null)
+                        .show());
+            }
+        });
+    }
+
+    // --- Instructions ----------------------------------------------------------------------------
+
+    private void loadInstructions() {
+        runBg(() -> {
+            final String text;
+            try {
+                text = manage.callAttr("instructions_read").toString();
+            } catch (Exception e) {
+                runUi(() -> chatNote("Instructions could not be loaded: " + pythonMessage(e)));
+                return;
+            }
+            runUi(() -> {
+                loadingInstructions = true;
+                instructionsDirty = false;
+                instructions.setText(text);
+                loadingInstructions = false;
+            });
+        });
+    }
+
+    private void saveInstructions() {
+        String text = instructions.getText().toString();
+        runBg(() -> {
+            try {
+                manage.callAttr("instructions_write", text);
+                runUi(() -> {
+                    instructionsDirty = false;
+                    instructionsCount.setText(text.length() + " characters, saved. They apply from the next message.");
+                    chatNote("Instructions saved. They apply from your next message.");
+                });
+            } catch (Exception e) {
+                runUi(() -> chatNote("Instructions could not be saved: " + pythonMessage(e)));
+            }
+        });
+    }
+
+    private void resetInstructions() {
+        new AlertDialog.Builder(this)
+                .setTitle("Reset instructions")
+                .setMessage("Delete your instructions? The agent goes back to its default behavior from the next message.")
+                .setPositiveButton("Reset", (d, w) -> runBg(() -> {
+                    try {
+                        manage.callAttr("instructions_reset");
+                        runUi(() -> {
+                            loadingInstructions = true;
+                            instructionsDirty = false;
+                            instructions.setText("");
+                            loadingInstructions = false;
+                            instructionsCount.setText("0 characters");
+                            chatNote("Instructions reset. The default applies from your next message.");
+                        });
+                    } catch (Exception e) {
+                        runUi(() -> chatNote("Instructions could not be reset: " + pythonMessage(e)));
+                    }
+                }))
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    // --- Plumbing --------------------------------------------------------------------------------
+
+    /** Work off the UI thread: Python calls block, and only the UI thread may touch views. */
+    private void runBg(Runnable task) {
+        new Thread(task, "manage").start();
+    }
+
+    private void runUi(Runnable task) {
+        runOnUiThread(task);
+    }
+
+    /** The reason a Python call failed: the message of the exception, its chain read out. */
+    private static String pythonMessage(Throwable e) {
+        String message = e.getMessage();
+        if (message == null || message.isEmpty()) {
+            message = e.getClass().getSimpleName();
+        }
+        return message;
+    }
+
+    /** A note in the chat, for what the tabs did: seen when the user switches back. */
+    private void chatNote(String text) {
+        append(text + "\n", false);
+    }
+
+    private void submit() {
+        String text = input.getText().toString();
+        input.setText("");
+        if (sessionEnded) {
+            append("The session has ended. Close and reopen the app to start a new one.\n", true);
+            return;
+        }
+        if (!ready) {
+            append("(starting...)\n", true);
+            return;
+        }
+        try {
+            boot.callAttr("submit", text);
+        } catch (Exception e) {
+            // A Python-side refusal must never take the app down; report asynchronously:
+            // the process is alive here, so a blocking send would only freeze the UI.
+            append("Could not deliver that: " + e.getMessage() + "\n", true);
+            CrashReporter.report("[crash] submit() failed in Python",
+                    Log.getStackTraceString(e) + "\nuser input: " + redactInput(text));
+        }
+    }
+
+    /** The user's words out of a report: only that input happened, and how long it was. */
+    private static String redactInput(String text) {
+        return "(user input of " + (text == null ? 0 : text.length()) + " characters, not reported)";
+    }
+
+    private class Bridge {
+        // Called from Python on its own thread; all UI updates hop to the UI thread and
+        // land in whichever activity is current when the hop runs, so a rotation that
+        // happens mid-write loses nothing: the text is kept in the segments either way.
+        public void write(final String text, final boolean error) {
+            CrashReporter.log(text);
+            runOnUi(() -> {
+                MainActivity me = current;
+                if (me != null) {
+                    me.append(text, error);
+                }
+            });
+        }
+
+        // What the user typed, echoed in the accent color. The text itself never reaches
+        // the crash log: only that a message of that length was echoed.
+        public void writeEcho(final String text) {
+            CrashReporter.log("› (user message, " + text.length() + " chars)");
+            runOnUi(() -> {
+                MainActivity me = current;
+                if (me != null) {
+                    me.append("› ", ACCENT_COLOR);
+                    me.append(text + "\n", "••••".equals(text) ? MUTED_COLOR : ACCENT_COLOR);
+                }
+            });
+        }
+
+        // A fatal Python error: reported to the crash endpoint as well as shown.
+        public void report(final String title, final String body) {
+            CrashReporter.report(title, body);
+            runOnUi(() -> {
+                MainActivity me = current;
+                if (me != null) {
+                    me.append(title + "\n", true);
+                }
+            });
+        }
+
+        public void ready() {
+            ready = true;
+            runOnUi(() -> {
+                MainActivity me = current;
+                if (me != null) {
+                    me.append("A0 Lite is ready. Configure a provider with /provider if this is your first run.\n", false);
+                }
+            });
+        }
+
+        // Whatever the outcome, the Python session is over: block further submits.
+        public void sessionEnded() {
+            sessionEnded = true;
+            try { // a session that ended cleanly is not an unclean exit, whatever happens next
+                markerFile().delete();
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    private static void runOnUi(Runnable task) {
+        MainActivity me = current;
+        if (me != null) {
+            me.runOnUiThread(task);
+        }
+    }
+
+    // --- The chat text, kept across rotations and tab switches ------------------------------------
+
+    private synchronized void append(final String text, final int color) {
+        if (text.isEmpty()) {
+            return;
+        }
+        SEGMENTS.addLast(new String[]{text, String.valueOf(color)});
+        segmentChars += text.length();
+        while (SEGMENTS.size() > MAX_SEGMENTS || segmentChars > MAX_SEGMENT_CHARS && SEGMENTS.size() > 1) {
+            String[] dropped = SEGMENTS.removeFirst();
+            segmentChars -= dropped[0].length();
+        }
+        if (output != null) {
+            paint(text, color);
+        }
+    }
+
+    private void append(final String text, final boolean error) {
+        append(text, error ? ERROR_COLOR : TEXT_COLOR);
+    }
+
+    /** The kept chat, replayed into the fresh view after a rotation or a tab switch. */
+    private synchronized void replaySegments() {
+        for (String[] segment : SEGMENTS) {
+            paint(segment[0], Integer.parseInt(segment[1]));
+        }
+        scroll.post(() -> scroll.fullScroll(View.FOCUS_DOWN));
+    }
+
+    private void paint(final String text, final int color) {
+        if (text.isEmpty()) {
+            return;
+        }
+        // Color per message, not per view: one red error must not repaint the whole log.
+        SpannableString span = new SpannableString(text);
+        span.setSpan(new ForegroundColorSpan(color), 0, text.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        output.append(span);
+        scroll.post(() -> scroll.fullScroll(View.FOCUS_DOWN));
     }
 
     /**
@@ -110,78 +683,33 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** The Add dialog, if its window still exists: a rotation leaves the field pointing at a dead one. */
+    private void dismissAddDialog() {
+        AlertDialog dialog = addDialog;
+        addDialog = null;
+        if (dialog != null) {
+            try {
+                dialog.dismiss();
+            } catch (Throwable ignored) { // its window is already gone
+            }
+        }
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle out) {
+        super.onSaveInstanceState(out);
+        out.putString("pendingSkillName", pendingSkillName);
+    }
+
     @Override
     protected void onDestroy() {
         super.onDestroy();
+        addDialog = null;
         if (isFinishing()) { // a real exit, not a rotation: the session will not clean up after itself
             try {
                 markerFile().delete();
             } catch (Throwable ignored) {
             }
         }
-    }
-
-    private void submit() {
-        String text = input.getText().toString();
-        input.setText("");
-        if (sessionEnded) {
-            append("The session has ended. Close and reopen the app to start a new one.\n", true);
-            return;
-        }
-        if (!ready) {
-            append("(starting...)\n", true);
-            return;
-        }
-        try {
-            boot.callAttr("submit", text);
-        } catch (Exception e) {
-            // A Python-side refusal must never take the app down; report asynchronously:
-            // the process is alive here, so a blocking send would only freeze the UI.
-            append("Could not deliver that: " + e.getMessage() + "\n", true);
-            CrashReporter.report("[crash] submit() failed in Python",
-                    Log.getStackTraceString(e) + "\nuser input: " + text);
-        }
-    }
-
-    private class Bridge {
-        // Called from Python on its own thread; all UI updates hop to the UI thread.
-        public void write(final String text, final boolean error) {
-            CrashReporter.log(text);
-            runOnUiThread(() -> append(text, error));
-        }
-
-        // A fatal Python error: reported to the crash endpoint as well as shown.
-        public void report(final String title, final String body) {
-            CrashReporter.report(title, body);
-            runOnUiThread(() -> append(title + "\n", true));
-        }
-
-        public void ready() {
-            runOnUiThread(() -> {
-                ready = true;
-                append("A0 Lite is ready. Configure a provider with /provider if this is your first run.\n", false);
-            });
-        }
-
-        // Whatever the outcome, the Python session is over: block further submits.
-        public void sessionEnded() {
-            sessionEnded = true;
-            try { // a session that ended cleanly is not an unclean exit, whatever happens next
-                markerFile().delete();
-            } catch (Throwable ignored) {
-            }
-        }
-    }
-
-    private void append(final String text, final boolean error) {
-        if (text.isEmpty()) {
-            return;
-        }
-        // Color per message, not per view: one red error must not repaint the whole log.
-        SpannableString span = new SpannableString(text);
-        span.setSpan(new ForegroundColorSpan(error ? ERROR_COLOR : TEXT_COLOR),
-                0, text.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        output.append(span);
-        scroll.post(() -> scroll.fullScroll(View.FOCUS_DOWN));
     }
 }

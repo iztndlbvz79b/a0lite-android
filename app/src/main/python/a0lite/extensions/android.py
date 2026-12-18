@@ -6,19 +6,45 @@ draw boxes or set terminal modes: everything degrades to plain text in the app's
 a0lite in one process, and nothing outside it attaches to a session.
 """
 
-from contextlib import nullcontext
+from contextlib import nullcontext, suppress
 import asyncio
+import codecs
 import os
+import shutil
 import stat
 import tempfile
 from pathlib import Path
 
 from a0lite_android import bridge
 from core import paths
-from core.extensions import wrap
+from core.extensions import before, wrap
 
 _OPEN = object()  # a dialog nobody completed yet
 MENU_ROWS = 20  # rows of a choice menu shown at once, as the terminal does
+
+_loop: asyncio.AbstractEventLoop | None = None  # the session's loop, for the app's other threads
+
+
+@before("core.kernel.run", order=99)  # anything that runs, runs on the loop the session lives on
+def _keep_loop(call) -> None:
+    global _loop
+    _loop = asyncio.get_running_loop()
+
+
+def schedule_on_loop(fn) -> bool:
+    """Run fn on the session's loop, between its tasks: never while the agent reads state.
+
+    The app's tabs work on their own Java threads; state the agent iterates (the skills,
+    say) may only be changed here, where a change cannot land mid-iteration.
+    """
+    loop = _loop
+    if loop is None or loop.is_closed():
+        return False
+    try:
+        loop.call_soon_threadsafe(fn)
+        return True
+    except RuntimeError:  # the loop is closing: nothing iterates anymore
+        return False
 
 
 @wrap("core.ui.write", order=-100)
@@ -33,8 +59,10 @@ def android_write(call, proceed) -> None:
 
 @wrap("core.ui.read", order=-100)
 async def android_read(call, proceed) -> str:
-    """Wait for the next line typed into the app."""
-    return await bridge.read_async()
+    """Wait for the next line typed into the app, and echo it once as the user's own line."""
+    line = await bridge.read_async()
+    bridge.echo(line)
+    return line
 
 
 @wrap("extensions.input.asking", order=-100)
@@ -78,7 +106,8 @@ async def android_run(call, proceed) -> str | None:
     if box.keys_only:  # a dialog that takes any key: its label alone, any line as Enter
         bridge.write((box.label or "Press any key") + "\n")
         while True:
-            await bridge.read_async()
+            line = await bridge.read_async()
+            bridge.echo(line)
             if (result := taken()) is not _OPEN:
                 return result
             if box.on_key:
@@ -91,9 +120,10 @@ async def android_run(call, proceed) -> str | None:
         if box.text:
             prompt += f" [currently: {box.text}]"
         if box.secret:
-            prompt += "\n(what you type is shown on screen, this is a debug build)"
+            prompt += "\n(what you type is hidden here and in reports)"
         bridge.write(prompt + "\n")
         answer = await bridge.read_async()
+        bridge.echo(answer, masked=bool(box.secret))
         if (result := taken()) is not _OPEN:
             return result
         if box.text and not answer.strip():
@@ -151,6 +181,7 @@ async def android_run(call, proceed) -> str | None:
                 continue  # show it again, still waiting for a line
             answer = reader.result().strip()
             reader = None
+            bridge.echo(answer, masked=bool(box.secret))  # one echo per line the dialog took
             if pending is not None:
                 if not answer or answer.lower() in ("y", "yes"):
                     box.pick = pending
@@ -234,3 +265,225 @@ _start_hooks = _ext._after.get("core.kernel.start", [])
 _ext._after["core.kernel.start"] = [
     entry for entry in _start_hooks if getattr(entry[1], "__name__", "") != "serve"
 ]  # nothing outside the app ever attaches to a session, so serving is skipped
+
+
+# --- The terminal tool on a device without pseudo-terminals -------------------------------------
+#
+# An Android app cannot open /dev/ptmx, so `pty.fork()` dies with "out of pty devices" and
+# every terminal session would fail at once. One probe decides at the first session: with a
+# working pty the Shell of the terminal extension runs as upstream; without one, a session
+# runs each command as its own `sh -c` process through pipes, which returns output, answers
+# and exit codes but no terminal features. Timeouts stay the terminal extension's business:
+# control comes back after the same 30s/240s as with a pty, and the session (and any command
+# still in it) is ended with reset=true.
+
+MAX_PROCESSES = 4  # terminal sessions that may hold a process at once: each holds pipes and a child
+MAX_SESSIONS = 16  # sessions kept at all: older finished ones are dropped beyond this
+
+_PTY: tuple[bool, str] | None = None  # whether a pseudo-terminal opens here, and if not, the real error
+
+
+def _pty() -> tuple[bool, str]:
+    """Probe once, cached: what Shell needs (pty, termios, a pty device) or why it is missing."""
+    global _PTY
+    if _PTY is None:
+        try:
+            import pty
+            import termios  # noqa: F401  imported for the probe: Shell needs it too
+
+            master, slave = pty.openpty()
+            os.close(master)
+            os.close(slave)
+            _PTY = (True, "")
+        except Exception as e:  # ImportError (no termios) or OSError (no pty device)
+            _PTY = (False, f"{type(e).__name__}: {e}")
+    return _PTY
+
+
+def _load(shell) -> bool:
+    """Whether a session holds a real process right now: a live shell, or a running command."""
+    if shell.exited() is not None:
+        return False
+    probe = getattr(shell, "process_alive", None)
+    return probe() if probe else True
+
+
+@wrap("extensions.terminal.create_shell", order=-100)
+def android_shell(call, proceed):
+    """A session on a shell that works here: the pty one, or pipes when the device has no pty.
+
+    Sessions whose shell or command died are reaped first, so descriptors never pile up;
+    past a small cap of live processes a new session is refused with the reason.
+    """
+    from extensions import terminal
+
+    for number, shell in list(terminal.shells.items()):  # a shell that is gone only holds its number
+        if shell.exited() is not None:
+            shell.close()
+            del terminal.shells[number]
+    while len(terminal.shells) > MAX_SESSIONS:  # finished sessions beyond the cap make room, oldest first
+        numbers = sorted(n for n, s in terminal.shells.items() if not _load(s))
+        if not numbers:
+            break
+        terminal.shells.pop(numbers[0]).close()
+    if sum(_load(s) for s in terminal.shells.values()) >= MAX_PROCESSES:
+        raise RuntimeError(f"All {MAX_PROCESSES} terminal sessions hold a running command: wait for one, "
+                           "or end one with terminal reset=true (session picks the number)")
+    ok, why = _pty()
+    if ok:
+        try:
+            return proceed()
+        except Exception as e:  # the pty opened but the shell did not start: pipes still do
+            return _PipeShell(f"{type(e).__name__}: {e}")
+    return _PipeShell(why)
+
+
+def _argv(command: str) -> list[str]:
+    """What runs one command: the system shell where it lives, else cmd.exe on a test bench."""
+    for sh in ("/system/bin/sh", shutil.which("bash"), shutil.which("sh")):
+        if sh and os.path.exists(sh):
+            return [sh, "-c", command]
+    if os.name == "nt":
+        return [os.environ.get("COMSPEC", "cmd.exe"), "/d", "/s", "/c", command]
+    return ["/bin/sh", "-c", command]
+
+
+_RAW_CAP = 200_000  # characters of unread output kept: past that the middle is dropped, the tail kept
+
+
+class _PipeShell:
+    """A terminal session without a pty: every command is one `sh -c` process through pipes.
+
+    It answers everything the terminal extension asks of a Shell: output arrives in `raw`
+    as it is printed, `absorb` hands whole lines on, `busy` lasts until the process ended
+    and its output is read, `status` carries the exit code as text, and input goes to the
+    running process by `send`. One session runs its commands in turn; what runs long hands
+    control back through `follow` as with a pty, and goes on in the background.
+    """
+
+    def __init__(self, reason: str) -> None:
+        self.reason = reason  # why there is no pty: the real exception, shown once
+        self.raw = self.pending = self.text = ""
+        self.busy, self.status, self.code = False, "0", None
+        self.turn = asyncio.Lock()
+        self.started = True  # no first prompt to wait for
+        self.background = False
+        self.command, self.since = "", 0.0
+        self._proc = None  # the process of the command that runs now
+        self._start = self._pump = None  # its launch, and the task reading its output
+        self._pump_done = True
+        self._closed = False  # set by close: the session then reports itself as exited
+        self.decode = codecs.getincrementaldecoder("utf-8")("replace").decode
+
+    def process_alive(self) -> bool:
+        """Whether the command of this session still runs."""
+        return self._proc is not None and self._proc.returncode is None
+
+    def absorb(self) -> bool:
+        """Take in what arrived; a command whose output is all read and that has ended is done."""
+        came, self.raw = self.raw, ""
+        *lines, self.pending = (self.pending + came).split("\n")
+        from extensions import tools, terminal
+
+        self.text = terminal.shorten(self.text + "".join(terminal.clean(line) + "\n" for line in lines))
+        if len(self.pending) > tools.LIMIT:
+            self.pending = terminal.shorten(self.pending)  # keep the tail, where a question may wait
+        if self.busy and self._start is not None and self._start.done() and self._pump_done:
+            self.busy, self.status = False, str(self.code)  # ended: the exit code is the status
+        elif self.busy and self._start is None and self._proc is None:
+            self.busy = False  # input arrived with nothing running: there is nothing to wait for
+        return bool(came)
+
+    def run(self, command: str) -> None:
+        """Start one command as its own process; its output is pumped into `raw` as it prints."""
+        self._start = asyncio.ensure_future(self._launch(command))
+
+    async def _launch(self, command: str) -> None:
+        global _note_shown
+        if not _note_shown:
+            _note_shown = True
+            self.text += (f"[This device has no pseudo-terminal ({self.reason}): commands run through pipes, "
+                          "one process per command. Output, answers and exit codes work; full-screen programs "
+                          "and programs that read keys without Enter do not.]\n")
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *_argv(command),
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.STDOUT,
+            )
+        except Exception as e:
+            self.code, self._pump_done = 127, True
+            self.text += f"[Could not run the command: {type(e).__name__}: {e}]\n"
+            return
+        self._proc = proc
+        if self._closed:  # the session was ended while the process was being made: kill it at once
+            with suppress(Exception):
+                proc.kill()
+        self._pump_done = False
+        self._pump = asyncio.ensure_future(self._read_out(proc))
+
+    async def _read_out(self, proc) -> None:
+        try:
+            while True:
+                chunk = await proc.stdout.read(65536)
+                if not chunk:
+                    break
+                self.raw += self.decode(chunk)
+                if len(self.raw) > _RAW_CAP:  # bound the memory of a chatty process: keep the recent tail
+                    self.raw = "…[output cut]…" + self.raw[-_RAW_CAP // 2:]
+        except Exception as e:
+            self.raw += f"\n[Reading the command's output failed: {type(e).__name__}: {e}]\n"
+        finally:
+            try:
+                self.code = await proc.wait()
+            except Exception as e:
+                self.code, why = -1, f"{type(e).__name__}: {e}"
+                self.raw += f"\n[Waiting for the command to end failed: {why}]\n"
+            with suppress(Exception):
+                if proc.stdin:
+                    proc.stdin.close()
+            with suppress(Exception):
+                proc.stdout.close()
+            self._pump_done = True
+
+    def send(self, text: str) -> None:
+        """Type into the command that runs; there is nothing else input could go to.
+
+        An interrupt (`\\x03`, what a cancelled turn sends) cannot be typed into a pipe:
+        the command is killed instead, as Ctrl+C would have killed it.
+        """
+        proc = self._proc
+        if text == "\x03":
+            if proc is not None and proc.returncode is None:
+                with suppress(Exception):
+                    proc.kill()
+                self.text += "[The command was stopped.]\n"
+            return
+        if proc is None or proc.returncode is not None or proc.stdin is None:
+            self.text += "[Nothing is running to receive that: the command already ended.]\n"
+            return
+        try:
+            proc.stdin.write(text.encode())
+        except Exception as e:
+            self.text += f"[Could not send that: {type(e).__name__}: {e}]\n"
+
+    def exited(self) -> int | None:
+        """The session is gone only once it is closed: a command ending does not end it."""
+        if self._closed:
+            return self.code if self.code is not None else 0
+        return None
+
+    def close(self) -> None:
+        """End the session: the command is killed, its readers are stopped, the number is freed."""
+        self._closed = True
+        proc, self._proc = self._proc, None
+        if proc is not None and proc.returncode is None:
+            with suppress(Exception):
+                proc.kill()
+        for task in (self._start, self._pump):
+            if task is not None and not task.done():
+                task.cancel()
+
+
+_note_shown = False  # the no-pty note goes out once, with the first command of the first session

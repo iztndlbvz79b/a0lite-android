@@ -49,6 +49,23 @@ def write(text: str, error: bool = False) -> None:
         sink.write(text, error)
 
 
+def echo(text: str, masked: bool = False) -> None:
+    """Show what the user typed, as its own line in the accent color, at most once per line.
+
+    `masked` shows bullets instead of the text: answers to secret prompts (API keys) are
+    never displayed and never logged. The app keeps the text out of crash reports either way.
+    """
+    if sink is None:
+        return
+    shown = "••••" if masked else ESC.sub("", MARK.sub("", str(text))).strip()
+    if not shown:
+        return
+    try:
+        sink.writeEcho(shown)
+    except AttributeError:  # an older sink without the echo method
+        write("› " + shown)
+
+
 async def read_async() -> str:
     """Next line of user input, awaited without blocking the event loop.
 

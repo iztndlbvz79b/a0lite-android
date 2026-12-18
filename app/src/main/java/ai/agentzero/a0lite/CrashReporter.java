@@ -56,7 +56,7 @@ public final class CrashReporter {
             return;
         }
         StringBuilder fresh = new StringBuilder();
-        for (String line : text.split("\n", -1)) {
+        for (String line : redact(text).split("\n", -1)) {
             String kept = line.length() > 200 ? line.substring(0, 200) + "..." : line;
             logLines.addLast(kept);
             while (logLines.size() > 80) {
@@ -107,7 +107,7 @@ public final class CrashReporter {
         StringBuilder sb = new StringBuilder();
         sb.append(kind).append('\n');
         if (note != null && !note.isEmpty()) {
-            sb.append('\n').append(note.trim()).append('\n');
+            sb.append('\n').append(redact(note.trim())).append('\n');
         }
         if (throwable != null) {
             sb.append("\n```\n").append(android.util.Log.getStackTraceString(throwable)).append("\n```\n");
@@ -126,7 +126,30 @@ public final class CrashReporter {
 
     /** Send a plain-text report (used for fatal Python errors); async: the process stays alive. */
     public static void report(String title, String body) {
-        post(title, body + "\n\n" + deviceBlock(), false);
+        post(title, redact(body) + "\n\n" + deviceBlock(), false);
+    }
+
+    // What a secret looks like: provider API keys, Authorization headers, and any
+    // key/token/secret/password/authorization assignment. Each is replaced whole.
+    private static final java.util.regex.Pattern[] SECRETS = {
+            java.util.regex.Pattern.compile("sk-[A-Za-z0-9_-]{8,}"),
+            java.util.regex.Pattern.compile("(?i)bearer[\\s:]+[A-Za-z0-9._~+/=-]{8,}"),
+            java.util.regex.Pattern.compile("(?i)(api[\\s_-]?key|key|token|secret|password|authorization|credential)s?[\\s:=]+['\\\"]?[A-Za-z0-9._~+/=-]{8,}"),
+    };
+
+    /**
+     * Keys, tokens and secrets out of a report: skills, instructions and typed answers pass
+     * near crash reports as log context, so anything key-shaped is replaced before sending.
+     */
+    static String redact(String body) {
+        if (body == null || body.isEmpty()) {
+            return "";
+        }
+        String out = body;
+        for (java.util.regex.Pattern secret : SECRETS) {
+            out = secret.matcher(out).replaceAll("\u2022\u2022\u2022\u2022");
+        }
+        return out;
     }
 
     /**
@@ -146,12 +169,12 @@ public final class CrashReporter {
                 .append(marker == null ? "" : marker.trim()).append("\n```\n");
         if (faultDump != null && !faultDump.isBlank()) {
             sb.append("\n<details><summary>Native faulthandler dump</summary>\n\n```\n")
-              .append(faultDump.trim()).append("\n```\n</details>\n");
+              .append(redact(faultDump.trim())).append("\n```\n</details>\n");
         }
         String tail = fileLogTail();
         if (!tail.isEmpty()) {
             sb.append("\n<details><summary>Last lines the agent showed</summary>\n\n```\n")
-              .append(tail).append("\n```\n</details>\n");
+              .append(redact(tail)).append("\n```\n</details>\n");
         }
         post("[crash] previous session died without a clean exit", sb.toString(), false);
     }

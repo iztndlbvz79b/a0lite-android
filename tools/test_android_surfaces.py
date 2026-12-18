@@ -379,8 +379,60 @@ def part11():
         _os.environ.pop("FAKE_KEY", None)
 
 
+def part12():
+    """The LIVE-session path of provider_apply/model_set (the v0.17.8 device regression:
+    boot called extensions.agent.agent, which does not exist). Runs the forwarders on a
+    real loop so schedule_on_loop takes the live branch, with note/idle recorded."""
+    import extensions.android as android
+    import extensions.agent as agent_mod
+    from a0lite_android import boot
+    from core import config as core_config
+    from extensions import llm
+
+    # unmocked: the module functions boot must call exist, and no spurious attribute
+    check("12 agent module exports note/idle", callable(agent_mod.note) and callable(agent_mod.idle), "")
+    check("12 no spurious .agent attribute", not hasattr(agent_mod, "agent"), "")
+
+    loop = asyncio.new_event_loop()
+    thread = threading.Thread(target=loop.run_forever, daemon=True)
+    thread.start()
+    real_loop, real_note, real_idle = android._loop, agent_mod.note, agent_mod.idle
+    real_providers = llm.providers
+    called = []
+    agent_mod.note = lambda command, result: called.append(("note", command))
+    agent_mod.idle = lambda *a, **k: called.append(("idle",))
+
+    class FakeProvider:
+        name, title, description, url = "fakep2", "Fake2", "", "http://x"
+        ask, key = ["url"], "sk-old"
+
+    fake = FakeProvider()
+    llm.providers = lambda: {"fakep2": fake}
+    try:
+        android._loop = loop  # schedule_on_loop then takes the live branch, as on device
+        said = json.loads(boot.provider_apply("fakep2", json.dumps({"url": "http://y", "key": "sk-new2"})))
+        check("12 provider_apply ok on the live loop", said.get("ok") is True, said)
+        said = json.loads(boot.model_set("fake/model-2"))
+        check("12 model_set ok on the live loop", said.get("ok") is True, said)
+        check("12 idle and note called with the right commands",
+              ("idle",) in called and ("note", "/provider fakep2") in called
+              and ("note", "/model fake/model-2") in called, called)
+        check("12 provider and model persisted for the next start",
+              core_config.load().get("provider") == "fakep2"
+              and core_config.load().get("model") == "fake/model-2",
+              (core_config.load().get("provider"), core_config.load().get("model")))
+    finally:
+        android._loop = real_loop
+        agent_mod.note, agent_mod.idle = real_note, real_idle
+        llm.providers = real_providers
+        loop.call_soon_threadsafe(loop.stop)
+        thread.join(timeout=5)
+        core_config.save({"provider": "", "model": ""})
+
+
 PARTS = [(1, part1), (2, part2), (3, part3), (4, part4), (5, part5),
-         (6, part6), (7, part7), (8, part8), (9, part9), (10, part10), (11, part11)]
+         (6, part6), (7, part7), (8, part8), (9, part9), (10, part10), (11, part11),
+         (12, part12)]
 
 
 def main():

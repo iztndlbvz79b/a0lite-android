@@ -216,3 +216,13 @@ v0.17.3 (versionCode 22) — OK buttons on the pickers:
 - Fix: one line, box.addView(list) after setAdapter (MainActivity.java:1346).
 - Earlier fixes remain valid but secondary: OK/no-selection feedback, filter resync,
   boot-race gate, key clobber, error surfacing.
+
+## v0.17.9 (28) - extensions.agent.agent AttributeError
+- Root cause: boot.py provider_apply/model_set called agent_ext.agent.idle()/note()
+  but extensions.agent IS the module; note() and idle() are module functions
+  (extensions/agent.py:119,263). The core calls agent.note()/agent.idle() directly
+  (extensions/model.py:98,106,121). Only the live=True branch (session running)
+  hits it, which is why the host tests (no loop -> live=False) passed.
+- Fix: three calls corrected to agent_ext.idle()/agent_ext.note().
+- New part12 in tools/test_android_surfaces.py runs the LIVE path on a real loop
+  with note/idle recorded; asserts ok, the right commands, and config persistence.

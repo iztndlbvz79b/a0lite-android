@@ -616,10 +616,10 @@ def provider_apply(name, values) -> str:
             if new_key:
                 provider.key = new_key
             if live:
-                agent_ext.agent.idle()  # a turn running now would keep the old provider
+                agent_ext.idle()  # a turn running now would keep the old provider
                 if str(name) != core_config.load().get("provider"):
                     core_config.save({"provider": provider.name, "model": ""})  # the model belonged to the other provider
-                agent_ext.agent.note(f"/provider {provider.name}", f"Provider changed to {provider.name}")
+                agent_ext.note(f"/provider {provider.name}", f"Provider changed to {provider.name}")
             else:
                 core_config.save({"provider": provider.name})
             return '{"ok": true}'
@@ -685,7 +685,7 @@ def model_set(model_id) -> str:
             if live:
                 from extensions import agent as agent_ext
 
-                agent_ext.agent.note(f"/model {clean}", f"Model changed to {clean}")
+                agent_ext.note(f"/model {clean}", f"Model changed to {clean}")
             return '{"ok": true}'
         except Exception as e:
             return '{"ok": false, "error": "%s: %s"}' % (type(e).__name__, str(e).replace('"', "'"))

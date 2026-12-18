@@ -67,6 +67,7 @@ public class MainActivity extends Activity {
     private static final String K_TOOL = "tool";      // [0]=command [2]=output [3]=state [4]=id
     private static final String K_THINK = "think";    // [0]=reasoning [2]=seconds
     private static final String K_STATUS = "status";
+    private static final String K_MODE = "mode";    // the one dim line that names Build/Plan
     private static final String K_ACTION = "action";  // the switch-to-Build button under a plan
 
     // The chat as segments: {text, kind, extra, state, id}, kept for the process's lifetime:
@@ -334,15 +335,77 @@ public class MainActivity extends Activity {
                 } catch (Exception ignored) {
                 }
             });
-            chatNote(plan ? "Plan mode: the agent can only read, research and plan until you switch back to Build."
-                          : "Build mode: the agent may edit files and run commands again.");
+            // One dim line that updates in place and moves to the end: toggling never adds lines.
+            updateModeLine(plan ? "Plan mode: the agent can only read, research and plan until you switch back to Build."
+                                : "Build mode: the agent may edit files and run commands again.");
         }
+    }
+
+    /** The single mode line: the existing one is rewritten and moved to the end of the chat;
+     * only the first toggle adds a line at all. */
+    private void updateModeLine(String text) {
+        String[] found = null;
+        synchronized (SEGMENTS) {
+            for (String[] segment : SEGMENTS) {
+                if (K_MODE.equals(segment[1])) {
+                    found = segment;
+                    break;
+                }
+            }
+        }
+        if (found == null) {
+            append(text, K_MODE, null, null, null);
+            return;
+        }
+        View view = blockOf.get(found);
+        boolean stale = view == null; // its view was evicted: replace the whole line
+        synchronized (SEGMENTS) {
+            SEGMENTS.remove(found);
+            if (!stale) {
+                SEGMENTS.addLast(found);
+            }
+        }
+        if (stale) {
+            append(text, K_MODE, null, null, null);
+            return;
+        }
+        if (view instanceof TextView) {
+            ((TextView) view).setText(text);
+        }
+        chatList.removeView(view); // the view moves with the segment: live order matches the replay
+        chatList.addView(view);
+        scrollAfter();
     }
 
     private void applyModeChip(String mode) {
         boolean plan = "plan".equals(mode);
         chipMode.setText(plan ? "Plan" : "Build");
         chipMode.setTextColor(plan ? WARN_COLOR : OK_COLOR);
+    }
+
+    private static final java.util.regex.Pattern NUMBERED =
+            java.util.regex.Pattern.compile("(?m)^\\s*\\d{1,3}[.)]\\s+\\S");
+
+    /** Whether the current turn's reply is a plan: at least three numbered steps since the
+     * user's last message. A plain answer (a curl result, a sentence) offers no button. */
+    private boolean looksLikePlan() {
+        int steps = 0;
+        synchronized (SEGMENTS) {
+            for (String[] segment : SEGMENTS) { // head is the oldest: the turn's own reply counts
+                if (K_ECHO.equals(segment[1]) || K_MASKED.equals(segment[1])) {
+                    steps = 0; // a new turn begins: only what follows it can be its plan
+                    continue;
+                }
+                if (!K_MD.equals(segment[1])) {
+                    continue;
+                }
+                java.util.regex.Matcher matcher = NUMBERED.matcher(segment[0]);
+                while (matcher.find()) {
+                    steps++;
+                }
+            }
+        }
+        return steps >= 3;
     }
 
     private void requestNewChat() {
@@ -385,6 +448,7 @@ public class MainActivity extends Activity {
     }
 
     private void clearAndStart() {
+        welcomeShown = false; // the fresh chat gets its own welcome line
         synchronized (SEGMENTS) {
             SEGMENTS.clear();
             segmentChars = 0;
@@ -415,7 +479,13 @@ public class MainActivity extends Activity {
         showWelcome();
     }
 
+    private static boolean welcomeShown; // one welcome per chat: a re-ready never repeats it
+
     private void showWelcome() {
+        if (welcomeShown) {
+            return;
+        }
+        welcomeShown = true;
         append(WELCOME, K_TEXT, null, null, null);
     }
 
@@ -919,8 +989,11 @@ public class MainActivity extends Activity {
                 MainActivity me = current;
                 if (me != null) {
                     me.append(text, K_STATUS, null, null, null);
-                    if (text != null && text.startsWith("✔") && me.planMode() && !me.planOffered) {
-                        me.planOffered = true; // a plan is on the table: offer to run it
+                    // Only a real plan (a numbered list in this turn's reply) offers the button;
+                    // a plain answer in Plan mode ends without one.
+                    if (text != null && text.startsWith("✔") && me.planMode() && !me.planOffered
+                            && me.looksLikePlan()) {
+                        me.planOffered = true; // a plan is on the table: offer to run it, once
                         me.append("▶ Switch to Build and run this plan", K_ACTION, null, null, null);
                     }
                 }
@@ -969,16 +1042,21 @@ public class MainActivity extends Activity {
             });
         }
 
-        // The model's visible reasoning, as one collapsible block above its answer.
+        // The model's visible reasoning, as one collapsible block above its answer. A blank
+        // one is hidden: a dim note says why, once per session, instead of an empty block
+        // on every turn.
         public void thinkingEnd(final String reasoning) {
             runOnUi(() -> {
                 MainActivity me = current;
                 if (me != null) {
-                    long seconds = Math.max(1, (System.currentTimeMillis() - thinkingSince) / 1000);
                     me.stopThinking();
-                    // The block is appended whatever the text: a blank one says so in its body,
-                    // instead of showing an empty block.
-                    me.append(reasoning == null ? "" : reasoning, K_THINK, String.valueOf(seconds), "ok", "think#" + (thinkSeq++));
+                    String text = reasoning == null ? "" : reasoning.trim();
+                    if (text.isEmpty()) {
+                        me.noteEmptyThinkingOnce();
+                        return;
+                    }
+                    long seconds = Math.max(1, (System.currentTimeMillis() - thinkingSince) / 1000);
+                    me.append(text, K_THINK, String.valueOf(seconds), "ok", "think#" + (thinkSeq++));
                 }
             });
         }
@@ -1051,6 +1129,18 @@ public class MainActivity extends Activity {
         workIndicator.setText("⬡ Thinking… 0s");
         ticker.removeCallbacks(tick);
         ticker.post(tick);
+    }
+
+    private static boolean emptyReasoningNoted; // the "no reasoning text" line goes out once
+
+    /** A dim note that the model sent no reasoning text, once per session, in place of a block. */
+    private void noteEmptyThinkingOnce() {
+        if (emptyReasoningNoted) {
+            return;
+        }
+        emptyReasoningNoted = true;
+        append("This model returned no reasoning text; thinking blocks stay hidden until it does.",
+                K_NOTE, null, null, null);
     }
 
 
@@ -1130,7 +1220,7 @@ public class MainActivity extends Activity {
             case K_TOOL -> paintCard(segment, segment[4], segment[3], segment[2]);
             case K_THINK -> paintCard(segment, segment[4], "ok", text); // the reasoning rides as the output
             case K_ACTION -> addBlock(planButtonView(), segment, false);
-            case K_STATUS, K_NOTE -> addBlock(textView(text, MUTED_COLOR, false, true), segment, false);
+            case K_STATUS, K_NOTE, K_MODE -> addBlock(textView(text, MUTED_COLOR, false, true), segment, false);
             case K_ERROR -> addBlock(textView(text, ERROR_COLOR, true, false), segment, false);
             case K_ECHO -> addBlock(textView(text, ECHO_COLOR, true, false), segment, true);
             case K_MASKED -> addBlock(textView(text, MUTED_COLOR, true, false), segment, true);
@@ -1437,6 +1527,10 @@ public class MainActivity extends Activity {
             public void onClick(View widget) {
                 if (!planMode()) {
                     return; // already switched: the replayed button does nothing
+                }
+                if (!looksLikePlan()) { // an old replayed button under a plain answer: no plan to run
+                    chatNote("No plan found in this reply to run.");
+                    return;
                 }
                 setMode(false, true);
                 input.setText("Execute the plan above.");

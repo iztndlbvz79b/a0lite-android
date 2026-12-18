@@ -48,11 +48,21 @@ line and chips); `tab-link #89B4FA` stays reserved for in-text links only.
 
 ## States
 
-- Card running: open, arrow `⬡`, outcome "running…", output streaming.
-- Card done (exit 0): closed by default, `▸`, green `✓ 0 · t`.
-- Card failed: open, `✗ exit N` red; timed out shows `✗ ⏱ timed out`.
-- Thinking: purple header `Thinking (N s)`, body = reasoning text, or
-  "No reasoning text returned by this model" when the model sent none.
+- Card running: open, arrow `⬡`, outcome "running…", outcome text muted.
+- Card done (exit 0): closed by default, `▸`, green `✓ 0 · t`; the exit code is
+  part of the closed line. Failed: open, `✗ exit N` red; no code at all shows
+  `[failed · t]` in the body and `✗ failed` in the header — never `[exit ?]`.
+  Timed out shows `✗ ⏱ timed out`.
+- Thinking: purple header `Thinking (N s)`, body = reasoning text. A block with
+  no reasoning text is hidden entirely; a dim system note explains that once
+  per session.
+- Mode: one dim system line for Build/Plan that updates in place and moves to
+  the end on every toggle — toggling never adds chat lines (the chip is the
+  badge).
+- Plan button: only under a reply that is an actual numbered plan (≥ 3 numbered
+  steps) written in Plan mode, once per turn; green, tap target ≥ 48 dp.
+- Jump pill `↓ Latest`: 11 sp, in the flow above the chips row, right-aligned,
+  never overlaying chat text; hidden when the chat is at the bottom.
 - Show-more: `▸ show N more lines` in `tab-link` under a 10-line preview.
 
 ## Rules

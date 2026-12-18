@@ -307,20 +307,55 @@ MAX_SESSIONS = 16  # sessions kept at all: older finished ones are dropped beyon
 _PTY: tuple[bool, str] | None = None  # whether a pseudo-terminal opens here, and if not, the real error
 
 
+def _pts_facts() -> str:
+    """One line of pty diagnostics: /dev/ptmx, how many /dev/pts entries, how many open fds."""
+    try:
+        ptmx = "yes" if os.path.exists("/dev/ptmx") else "no"
+    except Exception:
+        ptmx = "?"
+    try:
+        pts = len(os.listdir("/dev/pts")) if os.path.isdir("/dev/pts") else -1
+    except Exception:
+        pts = -1
+    try:
+        fds = len(os.listdir("/proc/self/fd"))
+    except Exception:
+        fds = -1
+    return f"/dev/ptmx: {ptmx}, /dev/pts entries: {pts}, open fds: {fds}"
+
+
+def _debug_log(message: str) -> None:
+    """Low-level pty/fd diagnostics to logcat (tag a0lite-pty): never shown in the chat."""
+    try:
+        from android.util import Log  # Chaquopy's Java bridge
+
+        Log.d("a0lite-pty", message)
+    except Exception:
+        pass  # a host bench without Android: the log line is simply dropped
+
+
 def _pty() -> tuple[bool, str]:
-    """Probe once, cached: what Shell needs (pty, termios, a pty device) or why it is missing."""
+    """Probe once, cached: what Shell needs (pty, termios, a pty device) or why it is missing.
+
+    os.openpty is called directly on purpose: pty.openpty catches its real error and re-raises
+    a generic "out of pty devices", which hides the actual cause (SELinux, a missing /dev/ptmx).
+    """
     global _PTY
     if _PTY is None:
         try:
-            import pty
             import termios  # noqa: F401  imported for the probe: Shell needs it too
-
-            master, slave = pty.openpty()
+        except Exception as e:  # no termios: the pty Shell cannot work here at all
+            _PTY = (False, f"termios unavailable: {type(e).__name__}: {e}")
+            return _PTY
+        try:
+            master, slave = os.openpty()  # the real call: its errno is the truth
             os.close(master)
             os.close(slave)
             _PTY = (True, "")
-        except Exception as e:  # ImportError (no termios) or OSError (no pty device)
-            _PTY = (False, f"{type(e).__name__}: {e}")
+        except Exception as e:
+            errno = getattr(e, "errno", None)
+            _PTY = (False, f"{type(e).__name__}: {e}" + (f" (errno {errno})" if errno is not None else ""))
+        _debug_log(f"pty probe: {_PTY[1] or 'ok'}; {_pts_facts()}")
     return _PTY
 
 
@@ -434,6 +469,7 @@ class _PipeShell:
             self.pending = terminal.shorten(self.pending)  # keep the tail, where a question may wait
         if self.busy and self._start is not None and self._start.done() and self._pump_done:
             self.busy, self.status = False, str(self.code)  # ended: the exit code is the status
+            _debug_log(f"command ended ({self.status}): {_pts_facts()}")
         elif self.busy and self._start is None and self._proc is None:
             self.busy = False  # input arrived with nothing running: there is nothing to wait for
         return bool(came)
@@ -443,12 +479,7 @@ class _PipeShell:
         self._start = asyncio.ensure_future(self._launch(command))
 
     async def _launch(self, command: str) -> None:
-        global _note_shown
-        if not _note_shown:
-            _note_shown = True
-            bridge.note(f"This device has no pseudo-terminal ({self.reason}): commands run through pipes, "
-                        "one process per command. Output, answers and exit codes work; full-screen programs "
-                        "and programs that read keys without Enter do not.")
+        _debug_log(f"command launch: fds {_pts_facts()}")
         try:
             proc = await asyncio.create_subprocess_exec(
                 *_argv(command),
@@ -532,7 +563,28 @@ class _PipeShell:
                 task.cancel()
 
 
-_note_shown = False  # the no-pty note goes out once, with the first command of the first session
+@before("extensions.tools.start")
+def pty_note_before_card(call) -> None:
+    """The no-pty note goes out before the first terminal card exists, so it can never be
+    mistaken for that command's output or its error. After it, every command runs the same
+    pipe path; no pty is attempted again (the probe is cached for the whole process)."""
+    global _note_shown
+    if _note_shown:
+        return
+    args = call.args or ()
+    tool = args[1] if len(args) > 1 else ""
+    if tool and tool != "terminal":  # a note only makes sense where a shell would be used
+        return
+    _note_shown = True
+    ok, why = _pty()
+    if ok:
+        return  # a pseudo-terminal works here: nothing to announce
+    bridge.note(f"This device has no pseudo-terminal ({why}; {_pts_facts()}): commands run through pipes, "
+                "one process per command. Output, answers and exit codes work; full-screen programs "
+                "and programs that read keys without Enter do not.")
+
+
+_note_shown = False  # the no-pty note goes out once, before the first terminal card of the process
 
 
 # --- What the model is told about this device, ahead of the conversation ------------------------

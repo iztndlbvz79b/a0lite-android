@@ -51,6 +51,9 @@ public class CardStateTest {
         check("fail starts open", fail.expanded);
         CardState killed = new CardState("t#4", "terminal", "sleep 100", "[exit code -9]\n", "fail");
         check("signal code parsed", "-9".equals(killed.exitCode()));
+        CardState lost = new CardState("t#9", "terminal", "yes", "[Still running after 30s...]\n", "fail");
+        check("no code -> failed line, never ?", lost.exitLine().startsWith("[failed"));
+        check("no ? anywhere", !lost.exitLine().contains("?"));
 
         // Long output trims to 10 lines + a show-more count; fullOutput shows everything.
         StringBuilder long_out = new StringBuilder();

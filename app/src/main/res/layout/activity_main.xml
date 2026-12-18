@@ -27,7 +27,8 @@
             android:fontFamily="monospace"
             android:textStyle="bold"
             android:textColor="#4ADE80"
-            android:background="#11151C" />
+            android:background="#11151C" 
+            android:minHeight="48dp"/>
 
         <TextView
             android:id="@+id/tab_skills"
@@ -44,7 +45,8 @@
             android:textSize="13sp"
             android:fontFamily="monospace"
             android:textStyle="bold"
-            android:textColor="#8A94A6" />
+            android:textColor="#8A94A6" 
+            android:minHeight="48dp"/>
 
         <TextView
             android:id="@+id/tab_instructions"
@@ -61,7 +63,8 @@
             android:textSize="13sp"
             android:fontFamily="monospace"
             android:textStyle="bold"
-            android:textColor="#8A94A6" />
+            android:textColor="#8A94A6" 
+            android:minHeight="48dp"/>
 
         <TextView
             android:id="@+id/font_toggle"
@@ -74,7 +77,8 @@
             android:textSize="15sp"
             android:fontFamily="monospace"
             android:textStyle="bold"
-            android:textColor="#8A94A6" />
+            android:textColor="#8A94A6" 
+            android:minHeight="48dp"/>
 
         <TextView
             android:id="@+id/new_chat"
@@ -87,7 +91,8 @@
             android:textSize="20sp"
             android:fontFamily="monospace"
             android:textStyle="bold"
-            android:textColor="#4ADE80" />
+            android:textColor="#4ADE80" 
+            android:minHeight="48dp"/>
     </LinearLayout>
 
     <View
@@ -126,22 +131,27 @@
                 android:paddingRight="10dp"
                 android:paddingBottom="6dp" />
         </ScrollView>
-
-        <TextView
-            android:id="@+id/jump_latest"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_gravity="bottom|end"
-            android:layout_margin="12dp"
-            android:background="#11151C"
-            android:padding="10dp"
-            android:text="↓ Latest"
-            android:textSize="13sp"
-            android:fontFamily="monospace"
-            android:textStyle="bold"
-            android:textColor="#7AA2F7"
-            android:visibility="gone" />
     </FrameLayout>
+
+    <!-- Jump to the latest: in the flow above the chips row, so it never covers the chat. -->
+    <TextView
+        android:id="@+id/jump_latest"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="end"
+        android:layout_marginLeft="10dp"
+        android:layout_marginRight="10dp"
+        android:layout_marginBottom="2dp"
+        android:background="#11151C"
+        android:paddingLeft="10dp"
+        android:paddingTop="6dp"
+        android:paddingRight="10dp"
+        android:paddingBottom="6dp"
+        android:text="↓ Latest"
+        android:textSize="11sp"
+        android:fontFamily="monospace"
+        android:textColor="#7AA2F7"
+        android:visibility="gone" />
 
     <View
         android:layout_width="match_parent"

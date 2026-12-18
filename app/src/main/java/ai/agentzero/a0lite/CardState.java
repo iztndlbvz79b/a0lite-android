@@ -151,7 +151,12 @@ public class CardState {
         }
         String code = exitCode();
         if (code == null) {
-            code = "ok".equals(state) ? "0" : "?"; // the core writes no note for a clean exit
+            if ("ok".equals(state)) {
+                code = "0"; // the core writes no note for a clean exit
+            } else {
+                // A command with no code in its result was killed or lost: no number to invent.
+                return "[failed" + (took > 0 ? " · " + secondsOf(took) : "") + "]";
+            }
         }
         return "[exit " + code + (took > 0 ? " · " + secondsOf(took) : "") + "]";
     }

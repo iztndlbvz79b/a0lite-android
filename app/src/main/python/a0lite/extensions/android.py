@@ -777,6 +777,40 @@ def thinking() -> str:
     return found.get("effort") or "default"
 
 
+def reasoning_param(level: str):
+    """The provider-body `reasoning` value a thinking level maps to: None for default.
+
+    Pure and host-testable: the app's host tests pin this mapping, so the parameter the
+    provider is sent for each sheet row can be verified without a device.
+    """
+    level = str(level).strip().lower()
+    if level not in ("default", "low", "medium", "high", "max"):
+        raise ValueError(f"No thinking level '{level}'. They are: default, low, medium, high, max")
+    if level == "default":
+        return None  # no reasoning parameter at all: the model decides
+    # `effort: max` is a value OpenRouter itself takes; effort and reasoning.max_tokens are
+    # mutually exclusive, so "max" rides on effort alone, where the gateway gives it the
+    # biggest share of the answer budget.
+    return {"effort": "max" if level == "max" else level}
+
+
+def thinking_supported() -> str:
+    """Whether the current model takes a reasoning level: yes / no / unknown.
+
+    The Connectors-style sheet shows a dim line when it does not, but keeps the rows and
+    still saves the choice. Only an explicit `reasoning.supported: false` in the provider
+    config counts as a no: nothing else is knowable from here.
+    """
+    try:
+        from core import config
+        from extensions import llm
+
+        said = config.load()["providers"].get(llm.current()[0].name, {}).get("reasoning", {})
+        return "no" if said.get("supported") is False else "unknown"
+    except Exception:
+        return "unknown"
+
+
 def set_thinking(level: str) -> str:
     """Set the level for the current model; a note when the provider may not take it, empty when all is well."""
     from core import config
@@ -787,17 +821,14 @@ def set_thinking(level: str) -> str:
     # spreads `provider.body`), so the level lives at providers/<name>/body/reasoning;
     # a model-level path would be saved but never sent.
     keys = ["providers", provider.name, "body"]
-    level = str(level).strip().lower()
-    if level not in ("default", "low", "medium", "high", "max"):
-        raise ValueError(f"No thinking level '{level}'. They are: default, low, medium, high, max")
-    if level == "default":
+    value = reasoning_param(level)  # validates the level name itself
+    if value is None:
         config.forget(*keys, "reasoning")
+        _debug_log("reasoning param for default: none sent")
         return ""
-    # `effort: max` is a value OpenRouter itself takes; effort and reasoning.max_tokens are
-    # mutually exclusive, so "max" rides on effort alone, where the gateway gives it the
-    # biggest share of the answer budget.
-    value = {"effort": "max"} if level == "max" else {"effort": level}
     config.save(_nested([*keys, "reasoning"], value))
+    # What goes out, logged so the parameter is checkable in the debug log (no secrets: a level name).
+    _debug_log(f"reasoning param for {level}: {value}")
     # Whether the model will take the field cannot be known from here; the check only says
     # whether the level actually landed in the provider body, the one path requests merge.
     if not config.load().get("providers", {}).get(provider.name, {}).get("body", {}).get("reasoning"):

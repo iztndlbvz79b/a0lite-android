@@ -1,0 +1,164 @@
+package ai.agentzero.a0lite;
+
+import android.app.Dialog;
+import android.content.Context;
+import android.content.DialogInterface;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.Window;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+
+/**
+ * The compact bottom sheet the thinking-level and Build/Plan chips open.
+ *
+ * Rows are about 48dp, the current one carries a check icon and a "selected" content
+ * description for TalkBack, the cost warning is a one-line dim note at the bottom, and
+ * Cancel or tapping outside closes without changes. Colors are the palette constants of
+ * MainActivity (theme tokens once section E lands).
+ *
+ * The model (rows, note, current) is a plain static structure so the host tests can pin
+ * that the thinking sheet has 5 rows and the mode sheet 2 without an Android device.
+ */
+public class Sheet {
+
+    /** dp to px, from the context's density (MainActivity.dip is an instance helper). */
+    private static int dp(Context context, int value) {
+        return Math.round(value * context.getResources().getDisplayMetrics().density);
+    }
+
+    /**
+     * Builds and shows the sheet; picks reports the chosen row id. Cancel, back and
+     * tapping outside dismiss with no call to picks.
+     */
+    public static Dialog show(Context context, SheetModel.Model model, String currentId,
+                              DialogInterface.OnClickListener picks) {
+        int radius = dp(context, 20);
+        LinearLayout root = new LinearLayout(context);
+        root.setOrientation(LinearLayout.VERTICAL);
+        GradientDrawable panel = new GradientDrawable();
+        panel.setColor(MainActivity.CARD_BG);
+        panel.setCornerRadius(radius);
+        root.setBackground(panel);
+        int side = dp(context, 8); // the compact-card padding: 8dp horizontal, 4dp vertical
+        root.setPadding(side, dp(context, 4), side, dp(context, 4));
+
+        TextView title = new TextView(context);
+        title.setText(model.title);
+        title.setTextSize(13);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        title.setTextColor(MainActivity.MUTED_COLOR);
+        title.setMinHeight(dp(context, 40));
+        title.setGravity(Gravity.CENTER_VERTICAL);
+        title.setPadding(dp(context, 12), dp(context, 8), dp(context, 12), dp(context, 4));
+        root.addView(title);
+
+        final Dialog[] holder = new Dialog[1];
+        int current = model.indexOf(model.currentId);
+        for (int i = 0; i < model.rows.length; i++) {
+            final SheetModel.Row row = model.rows[i];
+            final boolean isCurrent = i == current;
+            LinearLayout line = new LinearLayout(context);
+            line.setOrientation(LinearLayout.HORIZONTAL);
+            line.setGravity(Gravity.CENTER_VERTICAL);
+            line.setMinimumHeight(dp(context, 48)); // the tap target
+            line.setPadding(dp(context, 12), 0, dp(context, 12), 0);
+            GradientDrawable ripple = new GradientDrawable();
+            ripple.setColor(MainActivity.CARD_OUT_BG);
+            ripple.setCornerRadius(dp(context, 8));
+            line.setBackground(ripple);
+
+            LinearLayout text = new LinearLayout(context);
+            text.setOrientation(LinearLayout.VERTICAL);
+            text.setPadding(0, dp(context, 6), 0, dp(context, 6));
+            TextView label = new TextView(context);
+            label.setText(row.label);
+            label.setTextSize(15);
+            label.setTextColor(MainActivity.TEXT_COLOR);
+            label.setSingleLine(true);
+            text.addView(label);
+            TextView sub = new TextView(context);
+            sub.setText(row.sublabel);
+            sub.setTextSize(11);
+            sub.setTextColor(MainActivity.MUTED_COLOR);
+            sub.setMaxLines(2);
+            sub.setPadding(0, dp(context, 1), 0, 0);
+            text.addView(sub);
+            LinearLayout.LayoutParams textSpan = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            line.addView(text, textSpan);
+
+            ImageView check = new ImageView(context);
+            check.setImageResource(R.drawable.ic_check);
+            check.setColorFilter(MainActivity.OK_COLOR);
+            check.setContentDescription(row.label + " selected");
+            check.setVisibility(isCurrent ? View.VISIBLE : View.GONE);
+            LinearLayout.LayoutParams checkSize = new LinearLayout.LayoutParams(
+                    dp(context, 24), dp(context, 24));
+            line.addView(check, checkSize);
+
+            // TalkBack reads the state with the row: "High, selected" on the current one.
+            line.setContentDescription(row.label + (isCurrent ? ", selected" : ""));
+            line.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+            line.setOnClickListener(v -> {
+                holder[0].dismiss();
+                picks.onClick(holder[0], model.indexOf(row.id));
+            });
+            LinearLayout.LayoutParams rowSpan = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            rowSpan.topMargin = dp(context, 2);
+            root.addView(line, rowSpan);
+        }
+
+        for (String note : model.notes) {
+            TextView dim = new TextView(context);
+            dim.setText(note);
+            dim.setTextSize(11);
+            dim.setTextColor(MainActivity.MUTED_COLOR);
+            dim.setPadding(dp(context, 12), dp(context, 4), dp(context, 12), dp(context, 2));
+            root.addView(dim);
+        }
+
+        TextView cancel = new TextView(context);
+        cancel.setText("Cancel");
+        cancel.setTextSize(13);
+        cancel.setTextColor(MainActivity.MUTED_COLOR);
+        cancel.setGravity(Gravity.CENTER);
+        cancel.setMinHeight(dp(context, 48));
+        cancel.setPadding(dp(context, 12), 0, dp(context, 12), 0);
+        cancel.setContentDescription("Cancel, closes without changes");
+        cancel.setOnClickListener(v -> holder[0].dismiss());
+        root.addView(cancel, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        Dialog dialog = new Dialog(context);
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        dialog.setContentView(root);
+        Window window = dialog.getWindow();
+        if (window != null) {
+            window.setBackgroundDrawable(new GradientDrawable() {{
+                setColor(Color.TRANSPARENT);
+            }});
+            window.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            window.setGravity(Gravity.BOTTOM);
+            window.setWindowAnimations(android.R.style.Animation_InputMethod); // subtle slide-up
+            LinearLayout.LayoutParams pad = (LinearLayout.LayoutParams) root.getLayoutParams();
+            if (pad == null) {
+                pad = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT);
+            }
+            pad.setMargins(dp(context, 8), 0, dp(context, 8), dp(context, 8));
+            root.setLayoutParams(pad);
+        }
+        dialog.setCanceledOnTouchOutside(true); // outside closes without changes
+        dialog.setOnCancelListener(d -> { /* no pick: nothing saved */ });
+        holder[0] = dialog;
+        dialog.show();
+        return dialog;
+    }
+}

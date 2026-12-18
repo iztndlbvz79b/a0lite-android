@@ -60,18 +60,18 @@ import org.json.JSONObject;
 public class MainActivity extends Activity {
 
     // The palette of docs/ui-style.md (designed in Figma, file "a0lite Android — v0.13 UI").
-    private static final int BG0 = 0xFF0B0E14;          // the screen
-    private static final int CARD_BG = 0xFF11151C;      // cards, chips, pills
-    private static final int CARD_OUT_BG = 0xFF161C26;  // the output well inside a card, code blocks
-    private static final int STROKE = 0xFF232B38;       // card borders, dividers
-    private static final int TEXT_COLOR = 0xFFD8DEE9;   // normal output
-    private static final int MUTED_COLOR = 0xFF8A94A6;  // status lines, hints, dim
-    private static final int ERROR_COLOR = 0xFFF87171;  // errors and failed exits only
-    private static final int ECHO_COLOR = 0xFF7AA2F7;   // what the user said, echoed
-    private static final int OK_COLOR = 0xFF4ADE80;     // success, the active tab, actions
-    private static final int WARN_COLOR = 0xFFF9E2AF;   // thinking level, plan, timeouts
-    private static final int THINK_COLOR = 0xFFC4B5FD;  // the model's reasoning
-    private static final int TAB_COLOR = 0xFF89B4FA;    // links and copy affordances
+    static final int BG0 = 0xFF0B0E14;          // the screen
+    static final int CARD_BG = 0xFF11151C;      // cards, chips, pills
+    static final int CARD_OUT_BG = 0xFF161C26;  // the output well inside a card, code blocks
+    static final int STROKE = 0xFF232B38;       // card borders, dividers
+    static final int TEXT_COLOR = 0xFFD8DEE9;   // normal output
+    static final int MUTED_COLOR = 0xFF8A94A6;  // status lines, hints, dim
+    static final int ERROR_COLOR = 0xFFF87171;  // errors and failed exits only
+    static final int ECHO_COLOR = 0xFF7AA2F7;   // what the user said, echoed
+    static final int OK_COLOR = 0xFF4ADE80;     // success, the active tab, actions
+    static final int WARN_COLOR = 0xFFF9E2AF;   // thinking level, plan, timeouts
+    static final int THINK_COLOR = 0xFFC4B5FD;  // the model's reasoning
+    static final int TAB_COLOR = 0xFF89B4FA;    // links and copy affordances
 
     private static final String WELCOME = "A0 Lite is ready. Configure a provider with /provider if this is your first run.";
 
@@ -218,7 +218,7 @@ public class MainActivity extends Activity {
         findViewById(R.id.font_toggle).setOnClickListener(v -> cycleFontSize());
         findViewById(R.id.new_chat).setOnClickListener(v -> requestNewChat());
         chipThinking.setOnClickListener(v -> thinkingDialog());
-        chipMode.setOnClickListener(v -> setMode(!planMode(), true));
+        chipMode.setOnClickListener(v -> modeDialog());
 
         instructions.addTextChangedListener(new TextWatcher() {
             public void beforeTextChanged(CharSequence s, int a, int b, int c) {
@@ -310,22 +310,26 @@ public class MainActivity extends Activity {
     }
 
     private void thinkingDialog() {
-        String currentLevel = thinkingLevel();
-        String[] labels = new String[THINKING_LEVELS.length];
-        for (int i = 0; i < THINKING_LEVELS.length; i++) {
-            labels[i] = labelOf(THINKING_LEVELS[i]);
-        }
-        int picked = java.util.Arrays.asList(THINKING_LEVELS).indexOf(currentLevel);
-        new AlertDialog.Builder(this)
-                .setTitle("Thinking level")
-                .setMessage("Higher levels reason longer: they cost more tokens and are slower. "
-                        + "Default sends no reasoning parameter and lets the model decide.")
-                .setSingleChoiceItems(labels, picked, (d, which) -> {
-                    d.dismiss();
-                    applyThinking(THINKING_LEVELS[which]);
-                })
-                .setNegativeButton("Cancel", null)
-                .show();
+        // The old AlertDialog mixed setMessage with setSingleChoiceItems, which renders
+        // only the message on many Android versions: no choices, no way to change level.
+        // The bottom sheet keeps rows and note apart and never does that.
+        runBg(() -> {
+            String supported;
+            try {
+                supported = boot.callAttr("thinking_supported").toString();
+            } catch (Exception e) {
+                supported = "unknown";
+            }
+            final SheetModel.Model model = SheetModel.thinking(thinkingLevel(), supported);
+            runUi(() -> Sheet.show(this, model, model.currentId, (d, which) ->
+                    applyThinking(model.rows[which].id)));
+        });
+    }
+
+    private void modeDialog() {
+        SheetModel.Model model = SheetModel.mode(planMode() ? "plan" : "build");
+        Sheet.show(this, model, model.currentId, (d, which) ->
+                setMode("plan".equals(model.rows[which].id), true));
     }
 
     private void applyThinking(String level) {
@@ -452,7 +456,7 @@ public class MainActivity extends Activity {
             final boolean busy = chatBusy();
             runUi(() -> {
                 if (busy) {
-                    new AlertDialog.Builder(this)
+                    Dialogs.newBuilder(this)
                             .setTitle("A task is running")
                             .setMessage("A task is still running. Stop it and start a new chat?")
                             .setPositiveButton("Stop and start", (d, w) -> clearAndStart())
@@ -711,7 +715,7 @@ public class MainActivity extends Activity {
         view.setTypeface(Typeface.MONOSPACE);
         view.setPadding(24, 24, 24, 24);
         wrap.addView(view);
-        new AlertDialog.Builder(this)
+        Dialogs.newBuilder(this)
                 .setTitle(title)
                 .setView(wrap)
                 .setPositiveButton("Close", null)
@@ -723,7 +727,7 @@ public class MainActivity extends Activity {
     }
 
     private void deleteSkill(String name) {
-        new AlertDialog.Builder(this)
+        Dialogs.newBuilder(this)
                 .setTitle("Delete skill")
                 .setMessage("Delete '" + name + "' for good? This cannot be undone.")
                 .setPositiveButton("Delete", (d, w) ->
@@ -766,7 +770,7 @@ public class MainActivity extends Activity {
         box.addView(pick);
         box.addView(content);
 
-        AlertDialog dialog = new AlertDialog.Builder(this)
+        AlertDialog dialog = Dialogs.newBuilder(this)
                 .setTitle("Add skill")
                 .setView(box)
                 .setPositiveButton("Install", null) // set below: a click must not close on an error
@@ -845,7 +849,7 @@ public class MainActivity extends Activity {
                 });
             } catch (Exception e) {
                 String reason = pythonMessage(e);
-                runUi(() -> new AlertDialog.Builder(this)
+                runUi(() -> Dialogs.newBuilder(this)
                         .setTitle("Skill not installed")
                         .setMessage(reason)
                         .setPositiveButton("OK", null)
@@ -891,7 +895,7 @@ public class MainActivity extends Activity {
     }
 
     private void resetInstructions() {
-        new AlertDialog.Builder(this)
+        Dialogs.newBuilder(this)
                 .setTitle("Reset instructions")
                 .setMessage("Delete your instructions? The agent goes back to its default behavior from the next message.")
                 .setPositiveButton("Reset", (d, w) -> runBg(() -> {
@@ -1915,7 +1919,7 @@ public class MainActivity extends Activity {
             return;
         }
         if (!getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean("attach_privacy", false)) {
-            new AlertDialog.Builder(this)
+            Dialogs.newBuilder(this)
                     .setTitle("Attachments")
                     .setMessage("What you attach is sent to the model provider with your message: "
                             + "photos and file contents leave the device. Nothing is reported to the crash log.")

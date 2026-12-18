@@ -71,6 +71,16 @@ def thinking() -> str:
         return "default"
 
 
+def thinking_supported() -> str:
+    """Whether the current model takes a reasoning level: yes / no / unknown."""
+    try:
+        from extensions.android import thinking_supported
+
+        return thinking_supported()
+    except Exception:
+        return "unknown"
+
+
 def set_thinking(level: str) -> str:
     """Set the thinking level for the current model; a note when it may not be understood."""
     from extensions.android import set_thinking
@@ -199,8 +209,8 @@ def workspace_path() -> str:
 # --- The self-check: every function MainActivity may call on this module exists ---------------------
 
 JAVA_SURFACE = ("submit", "start", "reattach", "chat_busy", "new_chat", "set_thinking",
-                "set_mode", "thinking", "stop", "stage_images", "model_accepts_images",
-                "workspace_files", "workspace_path")
+                "set_mode", "thinking", "thinking_supported", "stop", "stage_images",
+                "model_accepts_images", "workspace_files", "workspace_path")
 
 
 def _self_check() -> None:

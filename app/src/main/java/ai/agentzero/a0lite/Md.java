@@ -217,21 +217,6 @@ final class Md {
         return out;
     }
 
-    /** A tool call as one collapsed line; the tap on it opens the whole text. */
-    static CharSequence collapsed(String full, Runnable expand) {
-        String first = full.split("\n", 2)[0].trim();
-        String shown = "▸ " + (first.length() > 60 ? first.substring(0, 60) + "…" : first);
-        SpannableStringBuilder out = new SpannableStringBuilder(shown);
-        out.setSpan(new ClickableSpan() {
-            @Override
-            public void onClick(View widget) {
-                expand.run();
-            }
-        }, 0, out.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        out.append('\n');
-        return out;
-    }
-
     public Md() {
     }
 }

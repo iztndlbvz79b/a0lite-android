@@ -9,10 +9,14 @@ import android.graphics.Color;
 import android.os.Bundle;
 import android.text.Editable;
 import android.text.SpannableString;
+import android.text.SpannableStringBuilder;
 import android.text.Spanned;
 import android.text.TextWatcher;
 import android.text.method.LinkMovementMethod;
+import android.text.style.BackgroundColorSpan;
+import android.text.style.ClickableSpan;
 import android.text.style.ForegroundColorSpan;
+import android.text.style.TypefaceSpan;
 import android.util.Log;
 import android.util.TypedValue;
 import android.view.Gravity;
@@ -610,15 +614,15 @@ public class MainActivity extends Activity {
             });
         }
 
-        // What the user typed, echoed in the accent color. The text itself never reaches
-        // the crash log: only that a message of that length was echoed.
+        // What the user typed, echoed as its own line. ONE fragment: the marker and the text
+        // together, so the own-line rule and the turn gap land once, not per fragment. The
+        // text itself never reaches the crash log: only that a message of that length was echoed.
         public void writeEcho(final String text) {
             CrashReporter.log("› (user message, " + text.length() + " chars)");
             runOnUi(() -> {
                 MainActivity me = current;
                 if (me != null) {
-                    me.append("› ", K_ECHO, null);
-                    me.append(text + "\n", "••••".equals(text) ? K_MASKED : K_ECHO, null);
+                    me.append("› " + text, "••••".equals(text) ? K_MASKED : K_ECHO, null);
                 }
             });
         }
@@ -706,9 +710,30 @@ public class MainActivity extends Activity {
 
     // --- The chat text, kept across rotations and tab switches ------------------------------------
 
+    /** Every block on its own line: a newline when the last one did not end, and a gap before
+     * each new turn (the user's echo). One place: live appends and replays go through here. */
+    private void ensureOwnLine(final String kind) {
+        if (output == null) {
+            return;
+        }
+        if (!(output.getText() instanceof Editable)) {
+            return; // nothing appended yet: there is no previous line to end
+        }
+        Editable out = (Editable) output.getText();
+        if (out.length() == 0) {
+            return;
+        }
+        if (K_ECHO.equals(kind)) {
+            out.append("\n\n"); // a small gap between turns, whatever the line before ended with
+        } else if (out.charAt(out.length() - 1) != '\n') {
+            out.append('\n');
+        }
+    }
+
     private synchronized void append(final String text, final String kind, final CharSequence pre) {
         if (K_MD.equals(kind) && pre != null) { // rendered elsewhere: kept as it will be shown
             if (output != null) {
+                ensureOwnLine(kind);
                 output.append(pre);
             }
             scrollAfter();
@@ -736,6 +761,7 @@ public class MainActivity extends Activity {
         }
         CharSequence rest = markdown.flush(); // a reply that ended inside a fence renders whole again
         if (rest.length() > 0) {
+            ensureOwnLine(K_MD);
             output.append(rest);
             scrollAfter();
         }
@@ -749,6 +775,7 @@ public class MainActivity extends Activity {
         if (text == null || text.isEmpty()) {
             return;
         }
+        ensureOwnLine(kind);
         switch (kind) {
             case K_MD -> {
                 CharSequence rendered = markdown.render(text);
@@ -756,7 +783,7 @@ public class MainActivity extends Activity {
                     output.append(rendered);
                 }
             }
-            case K_TOOL -> output.append(Md.collapsed(text, () -> showTextDialog("Tool call", text)));
+            case K_TOOL -> output.append(toolLine(text));
             case K_STATUS -> output.append(colored(text, MUTED_COLOR));
             case K_ERROR -> output.append(colored(text, ERROR_COLOR));
             case K_ECHO -> output.append(colored(text, ACCENT_COLOR));
@@ -764,6 +791,72 @@ public class MainActivity extends Activity {
             default -> output.append(colored(text, TEXT_COLOR));
         }
         scrollAfter();
+    }
+
+    /** A tool call collapsed to one dim monospace line: "▸ ran: …", tapped to unfold in place. */
+    private static String toolCollapsed(final String full) {
+        String first = full.split("\n", 2)[0].trim();
+        String shown = first.length() > 60 ? first.substring(0, 60) + "…" : first;
+        return "▸ " + shown;
+    }
+
+    private SpannableStringBuilder toolLine(final String full) {
+        String collapsed = toolCollapsed(full);
+        SpannableStringBuilder line = new SpannableStringBuilder(collapsed);
+        line.setSpan(new ToolSpan(full), 0, line.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        return line;
+    }
+
+    /** The tap target of a tool row: dim gray monospace, no link underline; the row unfolds to
+     * the whole command and output in place (the arrow turns ▸ to ▾), and folds back on a tap. */
+    private class ToolSpan extends ClickableSpan {
+        final String full;
+        boolean expanded;
+
+        ToolSpan(final String full) {
+            this.full = full;
+        }
+
+        @Override
+        public void onClick(final View widget) {
+            if (!(output.getText() instanceof Editable)) {
+                return;
+            }
+            Editable out = (Editable) output.getText();
+            int from = out.getSpanStart(this);
+            int to = out.getSpanEnd(this);
+            if (from < 0 || to < 0) {
+                return;
+            }
+            out.removeSpan(this);
+            expanded = !expanded;
+            String replacement = expanded ? "▾ " + full : toolCollapsed(full);
+            for (Object stale : out.getSpans(from, to, TypefaceSpan.class)) { // my own styling from
+                if (out.getSpanStart(stale) >= from && out.getSpanEnd(stale) <= to) { // a fold before
+                    out.removeSpan(stale);
+                }
+            }
+            for (Object stale : out.getSpans(from, to, BackgroundColorSpan.class)) {
+                if (out.getSpanStart(stale) >= from && out.getSpanEnd(stale) <= to) {
+                    out.removeSpan(stale);
+                }
+            }
+            out.replace(from, to, replacement);
+            int end = from + replacement.length();
+            out.setSpan(new TypefaceSpan("monospace"), from, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            if (expanded) {
+                out.setSpan(new BackgroundColorSpan(0xFF11111B), from, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            }
+            out.setSpan(this, from, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE); // taps fold it back
+            scrollAfter();
+        }
+
+        @Override
+        public void updateDrawState(final android.text.TextPaint ds) {
+            ds.setColor(MUTED_COLOR);
+            ds.setUnderlineText(false); // a row, not a link
+            ds.bgColor = 0xFF11111B;
+        }
     }
 
     private static SpannableString colored(final String text, final int color) {

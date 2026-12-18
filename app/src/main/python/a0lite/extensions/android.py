@@ -546,16 +546,24 @@ def android_env(call) -> None:
     """A section about this device: where the user's instructions stand, which skills are
     installed, and what the terminal can do. It is in the system prompt from the first
     turn, so the model never has to search for any of it."""
+    from pathlib import Path
+
     from extensions import skills as skills_mod
 
+    workspace = Path.cwd()
+    instructions = workspace / ".a0lite" / "AGENTS.md"
+    home = os.environ.get("HOME") or str(Path.home())
     lines = ["This A0 Lite runs as an Android app.",
-             "- Your user instructions are in the <context> section above; follow them from the first message, without searching the filesystem for them."]
+             f"- The workspace is {workspace}. Your file tools start here.",
+             "- Your user instructions are in the <context> section above; follow them from the first message, without searching the filesystem for them.",
+             f"- The instructions live in the file {instructions} — the same file the app's Instructions tab edits. When the user asks you to change their instructions, edit that exact file with the file tools (create it if missing); the change applies from their next message. Never search for it and never ask for the path."]
     if skills_mod.skills:
         lines.append("- Installed skills, by name and what they are for; read a skill's SKILL.md (path in the <skills> section) when it is relevant:")
         lines += [f"  - {skill.title}: {skill.description[:120]}" for skill in skills_mod.skills.values()]
     else:
         lines.append("- No skills are installed.")
-    lines += ["- The terminal is mksh with toybox commands (ls, cat, cp, mv, rm, grep, sed, find, ps, top, df, du, wc, head, tail, tar, sleep, date). "
+    lines += [f"- Skills are installed under {home}/.agents/skills, one folder per skill with a SKILL.md (front matter: name, description); disabled skills wait in {home}/.agents/skills-off. Add or edit SKILL.md files there when the user asks, and tell them to switch tabs if they want to see the change.",
+              "- The terminal is mksh with toybox commands (ls, cat, cp, mv, rm, grep, sed, find, ps, top, df, du, wc, head, tail, tar, sleep, date). "
               "There is no python3, bash or node; curl is available on many devices but not all.",
               "- $A0LITE is this installation's folder, $A0LITE_SESSION the session folder.",
               "- Slash commands (/model, /provider, ...) are typed in the chat input by the user; they cannot be run from the terminal."]

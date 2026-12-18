@@ -247,7 +247,7 @@ async def bash(command: str = "", restart: bool = False, timeout_s: int = DEFAUL
         shell.busy, shell.command, shell.since = True, command, time.monotonic()
         began = time.monotonic()
         try:
-            await asyncio.wait_for(terminal.follow(shell, "wait"), seconds)
+            handed = await asyncio.wait_for(terminal.follow(shell, "wait"), seconds)
         except asyncio.TimeoutError:
             shell.close()  # the process group ends with the session
             terminal.shells.pop(_BASH_SESSION, None)
@@ -259,7 +259,11 @@ async def bash(command: str = "", restart: bool = False, timeout_s: int = DEFAUL
             shell.text, shell.pending, shell.busy = "", "", False
             raise asyncio.CancelledError(*[redact_text(text)] * bool(text)) from None
         shell.absorb()
-        text = (shell.text + terminal.clean(shell.pending)).strip("\n")
+        # follow hands the output over and empties the shell's buffers: its return value IS
+        # the command's output (a Result when the session ended, plain text otherwise)
+        text = getattr(handed, "text", None) or str(handed or "")
+        if not text.strip():
+            text = (shell.text + terminal.clean(shell.pending)).strip("\n")
         shell.text, shell.pending, shell.busy = "", "", False
     code = 0
     for found in _EXIT_RE.finditer(text):
@@ -424,7 +428,7 @@ def _plans(body: str) -> list[tuple[str, Path, str | None]]:
     for line in body.split("\n"):
         head = _PATCH_HEAD.match(line)
         if head:
-            current = [head.group(1)[0], head.group(2).strip(), []]
+            current = [head.group(1).split()[0], head.group(2).strip(), []]  # "Add" / "Update" / "Delete"
             entries.append(current)
         elif current is None:
             if line.strip():

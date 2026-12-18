@@ -19,6 +19,7 @@ ASSIGNED = re.compile(  # any key, token or secret handed over as `name: value` 
     r"s?[\s:=]+['\"]?[A-Za-z0-9._~+/=-]{8,}")
 _secret_env = None  # compiled patterns for the values of *_API_KEY variables, rebuilt on change
 _secret_env_sig = None  # fingerprint of those variables: a key saved later must be picked up
+_exact_secrets: list[str] = []  # connector tokens: redacted as exact strings (item 20)
 
 
 def _env_sig() -> int:
@@ -46,7 +47,38 @@ def redact(text: str) -> str:
     text = ASSIGNED.sub(lambda m: m[1] + " ••••", text)
     if _secret_env is not None:
         text = _secret_env.sub("••••", text)
+    for value in _exact_secrets:  # connector tokens and header values, as exact strings
+        if value and len(value) >= 6 and value in text:
+            text = text.replace(value, "••••")
     return text
+
+
+def register_secrets(values) -> None:
+    """Exact strings that must never be shown, logged or stored: connector credentials.
+
+    The list is replaced, not grown: a deleted connector's token stops redacting nothing —
+    the callers always pass the full current set."""
+    fresh: list[str] = []
+    seen: set[str] = set()
+    for value in values or []:
+        if isinstance(value, bytes):
+            value = value.decode("utf-8", "replace")
+        if isinstance(value, str) and len(value) >= 6 and value not in seen:
+            fresh.append(value)
+            seen.add(value)
+    _exact_secrets[:] = fresh
+
+
+def permission_request(request_id: str, connector: str, tool: str, arguments: str,
+                       readonly: bool = False) -> None:
+    """The model wants to call a connector tool: the app shows the Allow card (item 22)."""
+    if sink is None:
+        return
+    try:
+        sink.permissionRequest(str(request_id), redact(str(connector)), redact(str(tool)),
+                               redact(str(arguments or "")), bool(readonly))
+    except Exception:
+        pass  # no card possible: the ask times out and the call is denied
 
 
 def _clean(text: str) -> str:

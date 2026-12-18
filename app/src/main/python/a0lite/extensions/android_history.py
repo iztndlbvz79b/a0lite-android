@@ -7,6 +7,7 @@ included. The store itself is a0lite_android.history.py."""
 import asyncio
 import json
 import os
+import threading
 import time
 from contextlib import suppress
 from pathlib import Path
@@ -21,6 +22,7 @@ _HISTORY_TOOL_CAP = 8_000  # characters of a tool result kept per call, at save 
 
 _staged_image_names: list[str] = []
 _turn_was_interrupted = False
+_save_lock = threading.Lock()  # the app's onPause thread saves beside the loop's turn-end saves
 
 
 @after("extensions.agent.turn")
@@ -140,7 +142,8 @@ def history_autosave() -> str:
 
         conv = history_capture()
         if conv["messages"] or conv["title"]:
-            store.save_conversation(history_dir(), conv, redact=bridge.redact)
+            with _save_lock:
+                store.save_conversation(history_dir(), conv, redact=bridge.redact)
         return conv["id"]
     except Exception as e:
         _debug_log(f"history autosave failed: {e!r}")
@@ -170,6 +173,12 @@ def history_list(query: str = "") -> str:
     from a0lite_android import history as store
 
     base = history_dir()
+    try:
+        from extensions import chat as chat_mod
+
+        current = str(chat_mod.meta.get("id") or "")
+    except Exception:
+        current = ""
     if query.strip():
         found = store.search(base, query.strip())
         rows = [{"id": row["id"], "title": row.get("title") or "(untitled)",
@@ -178,12 +187,6 @@ def history_list(query: str = "") -> str:
                 for row in found]
         return json.dumps({"groups": [{"section": "Search", "rows": rows}]})
     groups: dict[str, list] = {}
-    try:
-        from extensions import chat as chat_mod
-
-        current = str(chat_mod.meta.get("id") or "")
-    except Exception:
-        current = ""
     for entry in store.list_index(base):
         row = {"id": entry["id"], "title": entry.get("title") or "(untitled)",
                "subtitle": f"{entry.get('updated', '')}  {entry.get('model', '')}".strip(),

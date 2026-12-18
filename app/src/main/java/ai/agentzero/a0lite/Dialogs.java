@@ -42,19 +42,32 @@ public final class Dialogs {
                 .show();
     }
 
-    /** One EditText field in a dialog: rename, timeouts, tokens. */
+    /** One EditText field in a dialog: rename, timeouts, tokens. Leaving the dialog
+     * (back, tap outside, Cancel) answers null, exactly like Cancel does. */
     public static void prompt(Context context, String title, String initial, Answer answer) {
         final android.widget.EditText field = new android.widget.EditText(context);
         field.setText(initial);
         field.setSelection(field.getText().length());
         int pad = (int) (16 * context.getResources().getDisplayMetrics().density);
         field.setPadding(pad, pad / 2, pad, pad / 2);
-        newBuilder(context)
+        final boolean[] answered = {false};
+        android.app.AlertDialog dialog = newBuilder(context)
                 .setTitle(title)
                 .setView(field)
-                .setPositiveButton("Save", (d, w) -> answer.run(field.getText().toString()))
-                .setNegativeButton("Cancel", (d, w) -> answer.run(null))
+                .setPositiveButton("Save", (d, w) -> {
+                    answered[0] = true;
+                    answer.run(field.getText().toString());
+                })
+                .setNegativeButton("Cancel", (d, w) -> {
+                    answered[0] = true;
+                    answer.run(null);
+                })
                 .show();
+        dialog.setOnDismissListener(d -> {
+            if (!answered[0]) {
+                answer.run(null);
+            }
+        });
     }
 
     /** A builder that remembers whether a message and a list were both set. */

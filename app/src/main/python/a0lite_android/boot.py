@@ -324,6 +324,110 @@ def history_options(enabled=None, autodel_days=None, save_reasoning=None) -> str
         return '{"error": "%s"}' % str(e).replace('"', "'")
 
 
+# --- Section C: connector (MCP server) management, for the app's Connectors screen -------------------
+
+def set_tool_timeout(seconds) -> str:
+    """The Settings value (5..300 s) becomes the timeout of every connector call."""
+    try:
+        from extensions.android_connectors import set_tool_timeout as set_
+
+        return str(set_(seconds))
+    except Exception:
+        return "60"
+
+
+def connectors_list() -> str:
+    """The saved connectors with status, tool counts and their token cost, as JSON."""
+    try:
+        from extensions import android_connectors as ac
+
+        return json.dumps(ac.connectors_view())
+    except Exception as e:
+        return '{"error": "%s"}' % str(e).replace('"', "'")
+
+
+def connectors_add(name, url, auth_kind, secret, header_name) -> str:
+    """Save a connector after the form; the secret goes to the Keystore store only."""
+    try:
+        from extensions import android_connectors as ac
+
+        return json.dumps(ac.connectors_add(str(name), str(url), str(auth_kind or "none"),
+                                            secret, header_name))
+    except Exception as e:
+        return '{"ok": false, "error": "%s"}' % str(e).replace('"', "'")
+
+
+def connectors_update(cid, name, url, auth_kind, secret, header_name) -> str:
+    """Edit a connector; empty fields keep what was there."""
+    try:
+        from extensions import android_connectors as ac
+
+        return json.dumps(ac.connectors_update(str(cid), name, url, auth_kind, secret, header_name))
+    except Exception as e:
+        return '{"ok": false, "error": "%s"}' % str(e).replace('"', "'")
+
+
+def connectors_delete(cid) -> str:
+    """Remove a connector and its secret."""
+    try:
+        from extensions import android_connectors as ac
+
+        return json.dumps(ac.connectors_delete(str(cid)))
+    except Exception as e:
+        return '{"ok": false, "error": "%s"}' % str(e).replace('"', "'")
+
+
+def connectors_set_enabled(cid, on) -> str:
+    """The connector's switch; disabled ones offer no tools."""
+    try:
+        from extensions import android_connectors as ac
+
+        return json.dumps(ac.connectors_set_enabled(str(cid), bool(on)))
+    except Exception as e:
+        return '{"ok": false, "error": "%s"}' % str(e).replace('"', "'")
+
+
+def connectors_tool_enabled(cid, tool, on) -> str:
+    """One tool's switch of one connector."""
+    try:
+        from extensions import android_connectors as ac
+
+        return json.dumps(ac.connectors_tool_enabled(str(cid), str(tool), bool(on)))
+    except Exception as e:
+        return '{"ok": false, "error": "%s"}' % str(e).replace('"', "'")
+
+
+def connectors_test(url, auth_kind, secret, header_name) -> str:
+    """initialize + tools/list against a URL: server name, version, tool count, or the error."""
+    try:
+        from extensions import android_connectors as ac
+
+        return json.dumps(ac.connectors_test(str(url), str(auth_kind or "none"),
+                                             secret, header_name))
+    except Exception as e:
+        return '{"ok": false, "error": "%s"}' % str(e).replace('"', "'")
+
+
+def connectors_refresh(cid) -> str:
+    """tools/list again: new tools appear, gone ones leave, failures mark the connector."""
+    try:
+        from extensions import android_connectors as ac
+
+        return json.dumps(ac.connectors_refresh(str(cid)))
+    except Exception as e:
+        return '{"ok": false, "error": "%s"}' % str(e).replace('"', "'")
+
+
+def connectors_answer(request_id, decision) -> str:
+    """The app's answer to a permission card: once / chat / deny."""
+    try:
+        from extensions import android_connectors as ac
+
+        return str(ac.answer_permission(str(request_id), str(decision)))
+    except Exception as e:
+        return '{"ok": false, "error": "%s"}' % str(e).replace('"', "'")
+
+
 # --- The self-check: every function MainActivity may call on this module exists ---------------------
 
 JAVA_SURFACE = ("submit", "start", "reattach", "chat_busy", "new_chat", "set_thinking",
@@ -331,7 +435,10 @@ JAVA_SURFACE = ("submit", "start", "reattach", "chat_busy", "new_chat", "set_thi
                 "model_accepts_images", "workspace_files", "workspace_path", "model_line",
                 "history_list", "history_size", "history_open", "history_delete",
                 "history_rename", "history_pin", "history_export", "history_storage",
-                "history_clear", "history_autosave", "history_interrupted", "history_options")
+                "history_clear", "history_autosave", "history_interrupted", "history_options",
+                "set_tool_timeout", "connectors_list", "connectors_add", "connectors_update",
+                "connectors_delete", "connectors_set_enabled", "connectors_tool_enabled",
+                "connectors_test", "connectors_refresh", "connectors_answer")
 
 
 def _self_check() -> None:

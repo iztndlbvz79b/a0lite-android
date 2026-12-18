@@ -217,7 +217,13 @@ class ConnectorStore:
 
     # -- connections --------------------------------------------------------
 
-    def _client_for(self, entry, timeout=30.0):
+    def _client_for(self, entry, timeout=None):
+        """A client for one entry; the timeout comes from the app's Settings (default 60 s)."""
+        if timeout is None:
+            try:
+                timeout = max(5.0, float(os.environ.get("A0LITE_TOOL_TIMEOUT") or 60))
+            except ValueError:
+                timeout = 60.0
         kind = (entry.get("auth") or {}).get("kind") or "none"
         headers = {}
         if kind != "none":

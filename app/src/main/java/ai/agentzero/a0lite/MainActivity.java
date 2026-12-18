@@ -249,6 +249,7 @@ public class MainActivity extends Activity {
         findViewById(R.id.nav_instructions).setOnClickListener(v -> showPage(1));
         findViewById(R.id.nav_connectors).setOnClickListener(v -> showPage(2));
         findViewById(R.id.nav_settings).setOnClickListener(v -> showPage(3));
+        findViewById(R.id.connector_add).setOnClickListener(v -> connectorForm(null, "", null));
         findViewById(R.id.nav_about).setOnClickListener(v -> showPage(4));
         int[] backs = {R.id.back_skills, R.id.back_instructions, R.id.back_connectors,
                 R.id.back_settings, R.id.back_about};
@@ -298,6 +299,7 @@ public class MainActivity extends Activity {
         }
         manage = Python.getInstance().getModule("a0lite_android.manage");
         boot = Python.getInstance().getModule("a0lite_android.boot");
+        Secrets.init(this); // the Keystore-backed store Python's connector backend calls into
         Bridge bridge = new Bridge();
         if (bootStarted) {
             // A rotation or a recreate, not a first launch: the session keeps running,
@@ -345,6 +347,10 @@ public class MainActivity extends Activity {
         ImageView newChat = findViewById(R.id.new_chat);
         if (newChat != null) {
             newChat.setColorFilter(OK_COLOR());
+        }
+        ImageView addConnector = findViewById(R.id.connector_add);
+        if (addConnector != null) {
+            addConnector.setColorFilter(TEXT_COLOR());
         }
         if (titleBar != null) {
             titleBar.setTextColor(TEXT_COLOR());
@@ -601,6 +607,7 @@ public class MainActivity extends Activity {
                         int seconds = Math.max(5, Math.min(300, Integer.parseInt(
                                 field.getText().toString().trim())));
                         prefs.edit().putInt(PREF_TOOL_TIMEOUT, seconds).apply();
+                        syncSettingsToPython(); // the timeout reaches the connector calls at once
                         buildSettings();
                     } catch (NumberFormatException ignored) {
                         // nothing saved: the field was not a number
@@ -960,6 +967,8 @@ public class MainActivity extends Activity {
             if (!instructionsDirty) {
                 loadInstructions();
             }
+        } else if (which == 2) {
+            refreshConnectors();
         } else if (which == 3) {
             buildSettings();
         } else if (which == 4) {
@@ -1174,28 +1183,46 @@ public class MainActivity extends Activity {
         });
     }
 
-    /** Delete after 5 seconds unless the user taps Undo (item 51). */
+    /** Delete after 5 seconds unless the user taps Undo (item 51). One at a time: a second
+     * delete cancels the first one's timer (its row returns on refresh) and takes the bar. */
+    private android.os.Handler undoHandler;
+    private Runnable pendingDelete;
+    private Runnable pendingHideBar;
+
     private void deleteWithUndo(String id) {
+        if (undoHandler == null) {
+            undoHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+        }
+        if (pendingDelete != null) {
+            undoHandler.removeCallbacks(pendingDelete); // its chat is not deleted: undo won
+        }
+        if (pendingHideBar != null) {
+            undoHandler.removeCallbacks(pendingHideBar);
+        }
         refreshHistory(); // the row leaves the list at once
-        android.os.Handler handler = new android.os.Handler(android.os.Looper.getMainLooper());
         Runnable gone = () -> runBg(() -> {
             try {
                 boot.callAttr("history_delete", id);
             } catch (Exception ignored) {
             }
+            runUi(this::refreshHistory);
         });
-        handler.postDelayed(gone, 5000);
+        pendingDelete = gone;
+        undoHandler.postDelayed(gone, 5000);
         View bar = findViewById(R.id.history_undo_bar);
         if (bar != null) {
             ((TextView) bar.findViewById(R.id.history_undo_text)).setText("Chat deleted");
             bar.setVisibility(View.VISIBLE);
             View undo = bar.findViewById(R.id.history_undo);
             undo.setOnClickListener(v -> {
-                handler.removeCallbacks(gone);
+                undoHandler.removeCallbacks(pendingDelete);
+                pendingDelete = null;
                 bar.setVisibility(View.GONE);
                 refreshHistory();
             });
-            handler.postDelayed(() -> runUi(() -> bar.setVisibility(View.GONE)), 5100);
+            Runnable hide = () -> runUi(() -> bar.setVisibility(View.GONE));
+            pendingHideBar = hide;
+            undoHandler.postDelayed(hide, 5100);
         }
     }
 
@@ -1250,6 +1277,316 @@ public class MainActivity extends Activity {
                 } catch (Exception ignored) {
                 }
             });
+        });
+    }
+
+    // --- Connectors (MCP servers, section C) ------------------------------------------------------
+
+    /** The Connectors page: fetched again whenever it is opened or something changes. */
+    private void refreshConnectors() {
+        if (connectorList == null) {
+            return;
+        }
+        runBg(() -> {
+            String json;
+            try {
+                json = boot.callAttr("connectors_list").toString();
+            } catch (Exception e) {
+                json = "{\"connectors\": []}";
+            }
+            final String payload = json;
+            runUi(() -> renderConnectors(payload));
+        });
+    }
+
+    private void renderConnectors(String json) {
+        connectorList.removeAllViews();
+        JSONArray list = new JSONArray();
+        long totalTokens = 0;
+        boolean truncated = false;
+        try {
+            JSONObject data = new JSONObject(json);
+            list = data.optJSONArray("connectors") == null ? new JSONArray() : data.optJSONArray("connectors");
+            totalTokens = data.optLong("total_tokens", 0);
+            truncated = data.optBoolean("truncated", false);
+        } catch (Exception ignored) {
+        }
+        TextView cost = new TextView(this);
+        cost.setText(list.length() == 0 ? "No connectors yet. Add a remote MCP server with the plug icon."
+                : String.format(java.util.Locale.US,
+                        "Enabled tools cost about %.1fK tokens per message.", totalTokens / 1000.0)
+                        + (truncated ? " Over the 64-tool limit: only the first 64 are offered." : ""));
+        cost.setTextColor(MUTED_COLOR());
+        cost.setTextSize(12);
+        cost.setPadding(0, dip(4), 0, dip(8));
+        connectorList.addView(cost);
+        for (int i = 0; i < list.length(); i++) {
+            try {
+                connectorList.addView(connectorRow(list.getJSONObject(i)));
+            } catch (Exception ignored) {
+            }
+        }
+        TextView stdio = new TextView(this);
+        stdio.setText("Remote servers only (a URL). Local stdio servers cannot run on Android. "
+                + "Resources and prompts of a server are not offered; OAuth is not supported yet: "
+                + "use a bearer token if the server offers one.");
+        stdio.setTextColor(MUTED_COLOR());
+        stdio.setTextSize(12);
+        stdio.setPadding(0, dip(12), 0, dip(4));
+        connectorList.addView(stdio);
+    }
+
+    private LinearLayout connectorRow(JSONObject c) {
+        String id = c.optString("id");
+        String name = c.optString("name");
+        boolean enabled = c.optBoolean("enabled", true);
+        String status = c.optString("status", "ok");
+        String error = c.optString("error", "");
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.VERTICAL);
+        row.setPadding(0, dip(6), 0, dip(6));
+        row.setBackground(touchHighlight());
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        TextView title = new TextView(this);
+        title.setText(name);
+        title.setTextColor("error".equals(status) ? ERROR_COLOR() : enabled ? TEXT_COLOR() : MUTED_COLOR());
+        title.setTextSize(15);
+        title.setSingleLine(true);
+        title.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        title.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        head.addView(title);
+        android.widget.Switch on = new android.widget.Switch(this);
+        on.setChecked(enabled);
+        on.setContentDescription("Enable " + name);
+        on.setOnCheckedChangeListener((v, checked) -> runBg(() -> {
+            try {
+                boot.callAttr("connectors_set_enabled", id, checked);
+            } catch (Exception ignored) {
+            }
+            runUi(this::refreshConnectors);
+        }));
+        head.addView(on);
+        row.addView(head);
+        TextView sub = new TextView(this);
+        String line = c.optString("host") + " · " + c.optInt("tool_count", 0) + " tools"
+                + ("header".equals(c.optString("auth")) ? " · custom header" : "");
+        if ("error".equals(status)) {
+            line = line + " · " + (error.isEmpty() ? "error" : error);
+        } else if (!enabled) {
+            line = line + " · disabled";
+        }
+        sub.setText(line);
+        sub.setTextColor(MUTED_COLOR());
+        sub.setTextSize(12);
+        sub.setSingleLine(true);
+        sub.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        row.addView(sub);
+        row.setOnClickListener(v -> connectorDetail(id, name, c));
+        return row;
+    }
+
+    /** One connector: per-tool switches, refresh, edit, delete (item 18). */
+    private void connectorDetail(String id, String name, JSONObject c) {
+        runBg(() -> { // refresh first, so the tool list is current
+            try {
+                boot.callAttr("connectors_refresh", id);
+            } catch (Exception ignored) {
+            }
+            String json;
+            try {
+                json = boot.callAttr("connectors_list").toString();
+            } catch (Exception e) {
+                json = "{\"connectors\": []}";
+            }
+            final String payload = json;
+            runUi(() -> {
+                JSONObject mine = null;
+                try {
+                    JSONArray list = new JSONObject(payload).optJSONArray("connectors");
+                    for (int i = 0; i < list.length(); i++) {
+                        JSONObject one = list.getJSONObject(i);
+                        if (id.equals(one.optString("id"))) {
+                            mine = one;
+                        }
+                    }
+                } catch (Exception ignored) {
+                }
+                if (mine != null) {
+                    showConnectorDetail(id, name, mine);
+                }
+            });
+        });
+    }
+
+    private void showConnectorDetail(String id, String name, JSONObject c) {
+        android.widget.LinearLayout box = new android.widget.LinearLayout(this);
+        box.setOrientation(android.widget.LinearLayout.VERTICAL);
+        int pad = dip(8);
+        box.setPadding(pad, 0, pad, 0);
+        JSONArray tools = c.optJSONArray("tools") == null ? new JSONArray() : c.optJSONArray("tools");
+        for (int i = 0; i < tools.length(); i++) {
+            try {
+                JSONObject tool = tools.getJSONObject(i);
+                String toolName = tool.optString("name");
+                android.widget.Switch toggle = new android.widget.Switch(this);
+                toggle.setText(toolName);
+                toggle.setChecked(tool.optBoolean("enabled", true));
+                toggle.setTextSize(14);
+                toggle.setTextColor(TEXT_COLOR());
+                toggle.setContentDescription("Enable tool " + toolName + " of " + name);
+                toggle.setOnCheckedChangeListener((v, checked) -> runBg(() -> {
+                    try {
+                        boot.callAttr("connectors_tool_enabled", id, toolName, checked);
+                    } catch (Exception ignored) {
+                    }
+                }));
+                box.addView(toggle);
+            } catch (Exception ignored) {
+            }
+        }
+        if (tools.length() == 0) {
+            TextView none = new TextView(this);
+            none.setText("No tools listed. Refresh, or check the server.");
+            none.setTextColor(MUTED_COLOR());
+            box.addView(none);
+        }
+        Dialogs.newBuilder(this)
+                .setTitle(name)
+                .setView(box)
+                .setPositiveButton("Done", null)
+                .setNeutralButton("Edit", (d, w) -> connectorForm(id, name, c))
+                .setNegativeButton("Delete", (d, w) -> Dialogs.confirm(this, "Delete connector",
+                        "Remove " + name + " and its stored token from this phone?", "Delete",
+                        () -> runBg(() -> {
+                            try {
+                                boot.callAttr("connectors_delete", id);
+                            } catch (Exception ignored) {
+                            }
+                            runUi(this::refreshConnectors);
+                        })))
+                .show();
+    }
+
+    /** Add (id == null) or edit a connector: name, URL, auth, test, save (items 18-19, 24). */
+    private void connectorForm(String id, String name, JSONObject c) {
+        android.widget.ScrollView scroll = new android.widget.ScrollView(this);
+        android.widget.LinearLayout box = new android.widget.LinearLayout(this);
+        box.setOrientation(android.widget.LinearLayout.VERTICAL);
+        int pad = dip(8);
+        box.setPadding(pad, 0, pad, 0);
+        android.widget.EditText nameField = field(box, "Name", name);
+        android.widget.EditText urlField = field(box, "URL (https://...)",
+                c == null ? "https://" : c.optString("url", "https://"));
+        android.widget.EditText headerField = field(box, "Header name (custom header auth only)",
+                c == null ? "" : c.optString("header_name", ""));
+        android.widget.EditText secretField = field(box, "Token / header value (stored encrypted)",
+                "");
+        secretField.setInputType(android.text.InputType.TYPE_CLASS_TEXT
+                | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        String[] auth = new String[]{c == null ? "none" : c.optString("auth", "none")};
+        android.widget.Button authPick = new android.widget.Button(this);
+        authPick.setText(authLabel(auth[0]));
+        authPick.setTextColor(TEXT_COLOR());
+        authPick.setOnClickListener(v -> Dialogs.newBuilder(this)
+                .setTitle("Auth")
+                .setItems(new CharSequence[]{"None", "Bearer token", "Custom header"}, (d2, w2) -> {
+                    auth[0] = w2 == 0 ? "none" : w2 == 1 ? "bearer" : "header";
+                    authPick.setText(authLabel(auth[0]));
+                }).show());
+        box.addView(authPick);
+        TextView notice = new TextView(this);
+        notice.setText("Tool inputs and outputs go to this server, and its results go to the "
+                + "model provider. Only add servers you trust.");
+        notice.setTextColor(MUTED_COLOR());
+        notice.setTextSize(12);
+        box.addView(notice);
+        scroll.addView(box);
+        android.app.AlertDialog dialog = Dialogs.newBuilder(this)
+                .setTitle(id == null ? "Add connector" : "Edit " + name)
+                .setView(scroll)
+                .setPositiveButton("Save", null) // replaced below: Save only after the fields check out
+                .setNegativeButton("Cancel", null)
+                .show();
+        dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            String what = nameField.getText().toString().trim();
+            String url = urlField.getText().toString().trim();
+            String secret = secretField.getText().toString().trim();
+            if (what.isEmpty() || url.isEmpty() || ("header".equals(auth[0]) && secret.isEmpty()
+                    && id == null)) {
+                chatNote("A connector needs a name and a URL; header auth needs a header name and a value.");
+                return;
+            }
+            final String cid = id;
+            runBg(() -> {
+                String result;
+                try {
+                    result = (cid == null
+                            ? boot.callAttr("connectors_add", what, url, auth[0],
+                                    secret.isEmpty() ? null : secret,
+                                    headerField.getText().toString().trim())
+                            : boot.callAttr("connectors_update", cid, what, url, auth[0],
+                                    secret.isEmpty() ? null : secret,
+                                    headerField.getText().toString().trim())
+                    ).toString();
+                } catch (Exception e) {
+                    result = "{\"ok\": false, \"error\": \"" + pythonMessage(e).replace("\"", "'") + "\"}";
+                }
+                final String payload = result;
+                runUi(() -> {
+                    try {
+                        if (new JSONObject(payload).optBoolean("ok", false)) {
+                            dialog.dismiss();
+                            refreshConnectors();
+                        } else {
+                            chatNote("Could not save the connector: "
+                                    + new JSONObject(payload).optString("error", "unknown error"));
+                        }
+                    } catch (Exception ignored) {
+                    }
+                });
+            });
+        });
+    }
+
+    private String authLabel(String kind) {
+        return "bearer".equals(kind) ? "Auth: Bearer token"
+                : "header".equals(kind) ? "Auth: custom header" : "Auth: none";
+    }
+
+    private android.widget.EditText field(android.widget.LinearLayout box, String hint, String text) {
+        android.widget.EditText field = new android.widget.EditText(this);
+        field.setHint(hint);
+        field.setText(text);
+        field.setTextColor(TEXT_COLOR());
+        field.setHintTextColor(MUTED_COLOR());
+        field.setTextSize(14);
+        box.addView(field);
+        return field;
+    }
+
+    /** The Allow card for a connector tool call (item 22); the answer resolves the Python ask. */
+    private void showPermissionCard(String requestId, String connector, String tool,
+                                    String arguments, boolean readOnly) {
+        CrashReporter.log("Allow " + connector + " / " + tool + "?");
+        Dialogs.newBuilder(this)
+                .setTitle("Allow " + connector + " / " + tool + "?")
+                .setMessage("The agent wants to call this tool with: " + arguments)
+                .setPositiveButton(readOnly ? "Allow for this chat" : "Allow once",
+                        (d, w) -> answerPermission(requestId, readOnly ? "chat" : "once"))
+                .setNeutralButton(readOnly ? "Allow once" : "Allow for this chat",
+                        (d, w) -> answerPermission(requestId, readOnly ? "once" : "chat"))
+                .setNegativeButton("Deny", (d, w) -> answerPermission(requestId, "deny"))
+                .show();
+    }
+
+    private void answerPermission(String requestId, String decision) {
+        runBg(() -> {
+            try {
+                boot.callAttr("connectors_answer", requestId, decision);
+            } catch (Exception ignored) {
+            }
         });
     }
 
@@ -1869,6 +2206,19 @@ public class MainActivity extends Activity {
             });
         }
 
+        // The model wants to call a connector tool: the Allow card decides (item 22).
+        public void permissionRequest(final String requestId, final String connector,
+                                      final String tool, final String arguments,
+                                      final boolean readOnly) {
+            CrashReporter.log("permission ask: " + connector + " / " + tool);
+            runOnUi(() -> {
+                MainActivity me = current;
+                if (me != null) {
+                    me.showPermissionCard(requestId, connector, tool, arguments, readOnly);
+                }
+            });
+        }
+
         // A status line, such as "Done": quieter than the reply around it. When the turn
         // made or changed files in the workspace, cards for them follow the status line.
         public void writeStatus(final String text) {
@@ -2023,6 +2373,11 @@ public class MainActivity extends Activity {
                 String level = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                         .getString(PREF_THINKING, "default");
                 boot.callAttr("set_thinking", level);
+            } catch (Exception ignored) {
+            }
+            try { // the connector tool timeout lives with the other Settings values
+                boot.callAttr("set_tool_timeout",
+                        getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt(PREF_TOOL_TIMEOUT, 60));
             } catch (Exception ignored) {
             }
         });

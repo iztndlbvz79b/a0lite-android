@@ -1321,6 +1321,11 @@ public class MainActivity extends Activity {
         android.widget.ListView list = new android.widget.ListView(this);
         list.setDivider(null);
         list.setChoiceMode(android.widget.AbsListView.CHOICE_MODE_SINGLE);
+        // weight 1: the list takes the bounded space left under the filter and SCROLLS -
+        // wrap-content inside a dialog grows past the screen and clips the lower rows
+        list.setLayoutParams(new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+        list.setStackFromBottom(false);
         java.util.List<String[]> shown = new java.util.ArrayList<>(rows);
         java.util.List<String> labels = new java.util.ArrayList<>();
         for (String[] r : shown) {
@@ -1408,7 +1413,13 @@ public class MainActivity extends Activity {
                 android.widget.Toast.makeText(this, "Tap a row first, then OK", android.widget.Toast.LENGTH_SHORT).show();
             }
         });
-        builder.show();
+        android.app.AlertDialog listDialog = builder.create();
+        listDialog.show();
+        // bound the window: the weighted ListView then scrolls instead of clipping
+        android.view.WindowManager.LayoutParams lp = listDialog.getWindow().getAttributes();
+        lp.width = (int) (getResources().getDisplayMetrics().widthPixels * 0.95f);
+        lp.height = (int) (getResources().getDisplayMetrics().heightPixels * 0.75f);
+        listDialog.getWindow().setAttributes(lp);
     }
 
     /** Settings > Provider & model: pick a provider, its fields, then its model. */

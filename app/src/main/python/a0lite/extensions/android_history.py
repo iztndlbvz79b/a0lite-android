@@ -43,9 +43,14 @@ def history_dir() -> str:
 
 
 def history_enabled() -> bool:
-    """Whether the archive is written at all (Settings, History: default on)."""
+    """Whether the archive is written at all (Settings, History: default on).
+
+    The key is `enabled` (what history_options writes); the older `save` spelling still wins
+    when it is the only one set."""
     said = config.load().get("history", {})
-    return said.get("save", True)
+    if "enabled" in said:
+        return bool(said["enabled"])
+    return bool(said.get("save", True))
 
 
 def history_options(**fields) -> str:

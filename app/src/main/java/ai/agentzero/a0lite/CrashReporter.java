@@ -29,6 +29,8 @@ public final class CrashReporter {
     private static int reports = 0;
     private static long lastSent = 0;
     private static String lastSignature = "";
+    private static java.io.File logFile = null;    // the log mirrored to disk, for crashes that kill the process
+    private static java.io.File markerFile = null; // the launch marker, cleared once a report truly left
 
     private CrashReporter() {
     }
@@ -38,15 +40,44 @@ public final class CrashReporter {
         CrashReporter.token = token == null ? "" : token;
     }
 
-    /** Keep the tail of what the agent showed, as context for a crash. */
+    /** Where the agent-output log is mirrored, so a crash that kills the process leaves evidence. */
+    public static synchronized void setLogFile(java.io.File file) {
+        CrashReporter.logFile = file;
+    }
+
+    /** The launch marker of this process: deleted once a report has actually been delivered. */
+    public static synchronized void setMarkerFile(java.io.File file) {
+        CrashReporter.markerFile = file;
+    }
+
+    /** Keep the tail of what the agent showed, as context for a crash; mirrored to disk when set. */
     public static synchronized void log(String text) {
         if (text == null || text.isEmpty()) {
             return;
         }
+        StringBuilder fresh = new StringBuilder();
         for (String line : text.split("\n", -1)) {
-            logLines.addLast(line.length() > 200 ? line.substring(0, 200) + "..." : line);
+            String kept = line.length() > 200 ? line.substring(0, 200) + "..." : line;
+            logLines.addLast(kept);
             while (logLines.size() > 80) {
                 logLines.removeFirst();
+            }
+            fresh.append(kept).append('\n');
+        }
+        if (logFile == null || fresh.length() == 0) {
+            return;
+        }
+        try (java.io.FileWriter fw = new java.io.FileWriter(logFile, true)) {
+            fw.write(fresh.toString());
+        } catch (Throwable ignored) {
+        }
+        if (logFile.length() > 65536) { // keep it small: rewrite with just what memory holds
+            try (java.io.FileWriter fw = new java.io.FileWriter(logFile, false)) {
+                for (String line : logLines) {
+                    fw.write(line);
+                    fw.write('\n');
+                }
+            } catch (Throwable ignored) {
             }
         }
     }
@@ -98,6 +129,33 @@ public final class CrashReporter {
         post(title, body + "\n\n" + deviceBlock(), false);
     }
 
+    /**
+     * The previous process died without ending its session: a native crash, an ANR/OOM or
+     * system kill, or a force stop - none of which reach the uncaught-exception handler, and
+     * any of which can also swallow a report that was being sent. Reported at the next launch
+     * from what they left on disk: the launch marker, a native faulthandler dump, and the log
+     * tail. An ordinary background eviction looks the same from files alone, so the timestamp
+     * and the tail decide whether it was a crash.
+     */
+    public static void reportUncleanExit(String marker, String faultDump) {
+        StringBuilder sb = new StringBuilder(
+                "The previous process did not end its session. That is a native crash, an ANR/OOM\n"
+                + "or system kill, or a force stop - or an ordinary background eviction, which looks\n"
+                + "the same from the files alone. No uncaught-exception report left the device at the\n"
+                + "time. The `at=` timestamp and the log tail below tell which it was.\n\n```\n")
+                .append(marker == null ? "" : marker.trim()).append("\n```\n");
+        if (faultDump != null && !faultDump.isBlank()) {
+            sb.append("\n<details><summary>Native faulthandler dump</summary>\n\n```\n")
+              .append(faultDump.trim()).append("\n```\n</details>\n");
+        }
+        String tail = fileLogTail();
+        if (!tail.isEmpty()) {
+            sb.append("\n<details><summary>Last lines the agent showed</summary>\n\n```\n")
+              .append(tail).append("\n```\n</details>\n");
+        }
+        post("[crash] previous session died without a clean exit", sb.toString(), false);
+    }
+
     private static String deviceBlock() {
         return "<details><summary>Device</summary>\n\n```\n"
                 + "app: " + BuildConfig.APPLICATION_ID + " " + BuildConfig.VERSION_NAME
@@ -119,13 +177,31 @@ public final class CrashReporter {
         return sb.toString();
     }
 
+    private static synchronized String fileLogTail() {
+        if (logFile == null || !logFile.exists()) {
+            return "";
+        }
+        try (java.io.RandomAccessFile raf = new java.io.RandomAccessFile(logFile, "r")) {
+            long start = Math.max(0, raf.length() - LOG_TAIL);
+            raf.seek(start);
+            byte[] data = new byte[(int) (raf.length() - start)];
+            raf.readFully(data);
+            return new String(data, StandardCharsets.UTF_8);
+        } catch (Throwable e) {
+            return "";
+        }
+    }
+
     private static void post(final String title, final String body, final boolean blocking) {
         if (repo.isEmpty() || token.isEmpty()) {
             return; // reporting not configured (token file absent at build time)
         }
         final String trimmed = body.length() > MAX_BODY ? body.substring(0, MAX_BODY) + "\n... (truncated)" : body;
         synchronized (CrashReporter.class) {
-            if (reports >= MAX_REPORTS || android.os.SystemClock.elapsedRealtime() - lastSent < MIN_INTERVAL_MS) {
+            // A real crash must never be dropped for pacing; the interval only paces the
+            // asynchronous reports of a living process. The per-session budget still holds.
+            if (reports >= MAX_REPORTS
+                    || (!blocking && android.os.SystemClock.elapsedRealtime() - lastSent < MIN_INTERVAL_MS)) {
                 return;
             }
             String signature = title;
@@ -171,6 +247,18 @@ public final class CrashReporter {
             int code = conn.getResponseCode();
             if (code < 200 || code >= 300) {
                 throw new java.io.IOException("GitHub Issues answered HTTP " + code);
+            }
+            // A delivered report from a DYING thread means the marker no longer has to speak
+            // for this process. Living-process reports (thread deaths, unclean exits) must not
+            // clear it: the process stays up and may still need the marker after a later death.
+            if (blocking) {
+                java.io.File marker = markerFile;
+                if (marker != null) {
+                    try {
+                        marker.delete();
+                    } catch (Throwable ignored) {
+                    }
+                }
             }
         } catch (Throwable e) {
             android.util.Log.w("CrashReporter", "crash report not delivered", e);

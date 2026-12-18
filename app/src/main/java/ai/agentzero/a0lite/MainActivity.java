@@ -38,6 +38,7 @@ public class MainActivity extends Activity {
         setContentView(R.layout.activity_main);
         CrashReporter.configure(BuildConfig.CRASH_REPO, BuildConfig.CRASH_TOKEN);
         CrashReporter.install();
+        checkUncleanExit();
         output = findViewById(R.id.output);
         input = findViewById(R.id.input);
         scroll = findViewById(R.id.scroll);
@@ -60,6 +61,64 @@ public class MainActivity extends Activity {
         Bridge bridge = new Bridge();
         boot = Python.getInstance().getModule("a0lite_android.boot");
         new Thread(() -> boot.callAttr("start", getFilesDir().getAbsolutePath(), bridge), "a0lite").start();
+    }
+
+    /**
+     * A native crash, an ANR/OOM kill or a force stop never reaches the uncaught-exception
+     * handler, and can also swallow a report that was being sent. The marker written at launch
+     * survives all of them, so the next launch reports what the dead one left behind.
+     */
+    private void checkUncleanExit() {
+        java.io.File marker = markerFile();
+        CrashReporter.setLogFile(new java.io.File(getFilesDir(), "crash-log.txt")); // first: the tail below needs it
+        CrashReporter.setMarkerFile(marker);
+        if (marker.exists()) {
+            String previous = readText(marker);
+            String firstLine = previous.split("\n", 2)[0];
+            if (!firstLine.equals("pid=" + android.os.Process.myPid())) { // exact match: pids share prefixes
+                String fault = readText(new java.io.File(getFilesDir(), ".a0lite/faulthandler.log"));
+                CrashReporter.reportUncleanExit(previous, fault);
+            }
+            marker.delete();
+        }
+        writeText(marker, "pid=" + android.os.Process.myPid()
+                + "\nat=" + new java.util.Date()
+                + "\nversion=" + BuildConfig.VERSION_NAME + " (" + BuildConfig.VERSION_CODE + ")\n");
+    }
+
+    private java.io.File markerFile() {
+        return new java.io.File(getFilesDir(), "crash-marker.txt");
+    }
+
+    private static String readText(java.io.File file) {
+        try (java.io.BufferedReader r = new java.io.BufferedReader(new java.io.FileReader(file))) {
+            StringBuilder sb = new StringBuilder();
+            String line;
+            while ((line = r.readLine()) != null) {
+                sb.append(line).append('\n');
+            }
+            return sb.toString();
+        } catch (Throwable e) {
+            return "";
+        }
+    }
+
+    private static void writeText(java.io.File file, String text) {
+        try (java.io.FileWriter w = new java.io.FileWriter(file, false)) {
+            w.write(text);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        if (isFinishing()) { // a real exit, not a rotation: the session will not clean up after itself
+            try {
+                markerFile().delete();
+            } catch (Throwable ignored) {
+            }
+        }
     }
 
     private void submit() {
@@ -107,6 +166,10 @@ public class MainActivity extends Activity {
         // Whatever the outcome, the Python session is over: block further submits.
         public void sessionEnded() {
             sessionEnded = true;
+            try { // a session that ended cleanly is not an unclean exit, whatever happens next
+                markerFile().delete();
+            } catch (Throwable ignored) {
+            }
         }
     }
 

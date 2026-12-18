@@ -11,6 +11,8 @@ from a0lite_android import bridge
 # Re-exported so MainActivity, which holds this module, can submit lines directly.
 from a0lite_android.bridge import submit
 
+_fault_log = None  # kept open: faulthandler writes the C-level traceback of a native crash here
+
 
 def _probe() -> None:
     """One plain urllib HTTPS request at boot, logged for the network diagnosis of this debug build."""
@@ -23,8 +25,29 @@ def _probe() -> None:
         print(f"[a0lite-android] probe {url} -> {type(e).__name__}: {e}", file=sys.stderr)
 
 
+def _thread_exc(args) -> None:
+    """A Python thread died of an exception: report it; the process itself stays up."""
+    try:
+        detail = "".join(traceback.format_exception(args.exc_type, args.exc_value, args.exc_traceback))
+        name = args.thread.name if args.thread is not None else "?"
+        last = detail.strip().splitlines()[-1] if detail.strip() else "?"
+        bridge.write(f"a Python thread died ({name}): {last}\n", True)
+        bridge.sink.report(f"[crash] Python thread died: {name}", detail)
+    except Exception:
+        pass
+
+
 def start(files_dir: str, sink) -> None:
     """Set the environment up, load extensions, run the interactive session."""
+    global _fault_log
+    threading.excepthook = _thread_exc
+    try:  # a native crash (segfault in the C layer) never reaches any exception handler:
+        import faulthandler
+        os.makedirs(os.path.join(files_dir, ".a0lite"), exist_ok=True)
+        _fault_log = open(os.path.join(files_dir, ".a0lite", "faulthandler.log"), "w")
+        faulthandler.enable(_fault_log)  # the C traceback lands in this file and survives the death
+    except Exception:
+        pass
     threading.Thread(target=_probe, name="https-probe", daemon=True).start()
     os.environ["HOME"] = files_dir
     os.environ["A0LITE_HOME"] = os.path.join(files_dir, ".a0lite")

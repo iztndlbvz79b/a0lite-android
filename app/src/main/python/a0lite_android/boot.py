@@ -48,6 +48,16 @@ def start(files_dir: str, sink) -> None:
         if hasattr(sink, "sessionEnded"):
             sink.sessionEnded()
         if not failed:
+            # A session that ends before a single line arrives is always a bug (usually
+            # extensions not loading, so input hits EOF): report it for diagnosis.
+            if bridge.received == 0:
+                try:
+                    loaded = sorted(getattr(sys.modules.get("extensions"), "__path__", []))
+                    import core.extensions as _ext
+                    loaded = f"extensions path: {loaded}, registered wraps: {sorted(_ext._wrap)}"
+                    sink.report("[crash] session ended before any user input", loaded)
+                except Exception:
+                    pass
             try:
                 bridge.write("Session ended.\n")
             except Exception:

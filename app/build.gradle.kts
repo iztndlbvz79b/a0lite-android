@@ -20,8 +20,8 @@ android {
         applicationId = "ai.agentzero.a0lite"
         minSdk = 26
         targetSdk = 36
-        versionCode = 4
-        versionName = "0.10.3"
+        versionCode = 5
+        versionName = "0.10.4"
         buildConfigField("String", "CRASH_TOKEN", "\"${crashProps.getProperty("crashToken") ?: ""}\"")
         buildConfigField("String", "CRASH_REPO", "\"${crashProps.getProperty("crashRepo") ?: ""}\"")
         ndk {
@@ -42,5 +42,8 @@ android {
 chaquopy {
     defaultConfig {
         version = "3.13"
+        // a0lite discovers its extensions by globbing the folder on disk; serve them as
+        // real files or the extension loader silently finds nothing on device.
+        extractPackages("a0lite")
     }
 }

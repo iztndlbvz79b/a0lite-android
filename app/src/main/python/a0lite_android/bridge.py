@@ -7,12 +7,15 @@ import re
 sink = None  # the Java object the app handed us: sink.write(text, error), sink.ready()
 
 _lines: queue.Queue[str] = queue.Queue()  # what the user sent from the app
+received = 0  # how many lines arrived this session: 0 at the end means nobody could even type
 MARK = re.compile(r"\x1b_[^\x1b]*\x1b\\")  # application command marks
 ESC = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")  # any other ANSI escape
 
 
 def submit(line: str) -> None:
     """One line of user input, sent by the app."""
+    global received
+    received += 1
     _lines.put(line)
 
 

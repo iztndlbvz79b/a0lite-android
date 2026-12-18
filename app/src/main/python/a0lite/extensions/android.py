@@ -648,11 +648,8 @@ def android_env(call) -> None:
              f"- The workspace is {workspace}. Your file tools start here.",
              "- Your user instructions are in the <context> section above; follow them from the first message, without searching the filesystem for them.",
              f"- The instructions live in the file {instructions} — the same file the app's Instructions tab edits. When the user asks you to change their instructions, edit that exact file with the file tools (create it if missing); the change applies from their next message. Never search for it and never ask for the path."]
-    if skills_mod.skills:
-        lines.append("- Installed skills, by name and what they are for; read a skill's SKILL.md (path in the <skills> section) when it is relevant:")
-        lines += [f"  - {skill.title}: {skill.description[:120]}" for skill in skills_mod.skills.values()]
-    else:
-        lines.append("- No skills are installed.")
+    # skills are listed once, in the <skills> section; repeating them here doubled every skill's tokens
+    lines.append("- Installed skills, if any, are listed in the <skills> section; read a skill's SKILL.md (path there) when it is relevant.")
     lines += [f"- Skills are installed under {home}/.agents/skills, one folder per skill with a SKILL.md (front matter: name, description); disabled skills wait in {home}/.agents/skills-off. Add or edit SKILL.md files there when the user asks, and tell them to switch tabs if they want to see the change.",
               "- The terminal is mksh with toybox commands (ls, cat, cp, mv, rm, grep, sed, find, ps, top, df, du, wc, head, tail, tar, sleep, date). "
               "There is no python3, bash or node; curl is available on many devices but not all.",

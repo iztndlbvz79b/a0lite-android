@@ -929,6 +929,16 @@ def schema_gate(call, proceed):
     return gate
 
 
+@after("extensions.tools.schemas")
+def drop_disabled(call) -> None:
+    """A tool that is off in Settings > Tools gets no schema sent at all: the model
+    should neither see nor try it. Tools outside the Settings list (list_dir,
+    tool_search) are always on and stay."""
+    call.result[:] = [schema for schema in call.result
+                      if (name := (schema.get("function") or {}).get("name", ""))
+                      not in _CONFIG_DEFAULTS or enabled(name)]
+
+
 # --- Behavior: concurrency classes, malformed arguments ------------------------------------------
 
 _READ_SEM = asyncio.Semaphore(READ_CONCURRENCY)

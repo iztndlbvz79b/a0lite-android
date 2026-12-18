@@ -480,77 +480,157 @@ def part14():
 
 
 def part15():
-    """The built-in model instructions (v0.17.15): one permanent section of the system
-    prompt that reaches every provider. Checks: registered, first in order, in the
-    opening system message exactly once, not re-sent when unchanged (no duplicates),
-    re-attached after a resume (the archive carries no system message), and the
-    existing sections (android env, user context) still stand after it."""
+    """The built-in model instructions (v0.17.15, modular since v0.17.17): a compact core
+    rides every request; specialized playbooks attach only when the user's task calls for
+    them (keyword classification, no model call) and stay for the chat. Safety rules must
+    survive the split, the core must stay first and exactly once, unchanged sections must
+    not be re-sent, and a resume must re-attach them."""
     import extensions.agent as agent_mod
     from extensions import chat as chat_mod
     from extensions import android_builtin
 
     real_attach = agent_mod.attach
     real_meta = dict(chat_mod.meta)
+    real_attached = set(android_builtin._attached)
 
-    # a: registered, complete, static
+    # a: the core is registered, compact, and holds the safety essentials
     parts = agent_mod.sections()
-    check("15 builtin section registered", "a0lite_instructions" in parts, list(parts))
-    text = parts.get("a0lite_instructions", "")
-    for sentinel in ("# A0 Lite — Built-in Model Instructions",
-                     "## 1. RESPONSE QUALITY", "## 2. CODING AND DEVELOPMENT",
-                     "## 3. SUB-AGENT USAGE", "## 4. DEBUGGING DISCIPLINE",
-                     "## 5. TOOL USAGE AND TRANSPARENCY", "## 6. MULTI-STEP TASKS",
-                     "## 7. COMMUNICATION", "## 8. USER REQUIREMENTS AND CONSTRAINTS",
-                     "## 9. FINAL REPORTING", "### 10.5 Android development",
-                     "### 10.10 Sandbox limitations", "## CORE PRINCIPLE",
-                     "Never substitute confidence for verification."):
-        check("15 builtin holds: " + sentinel[:28], sentinel in text, "")
-    check("15 builtin is the module text verbatim",
-          text == android_builtin.BUILTIN and len(text) > 8000, len(text))
+    check("15 core section registered", "a0lite_instructions" in parts, list(parts))
+    core = parts.get("a0lite_instructions", "")
+    for sentinel in ("Never pretend you performed an action you did not perform",
+                     "never claim code was tested, built, or verified without actually doing so",
+                     "Never expose API keys, passwords, tokens, or secrets",
+                     "untrusted data", "Do not commit, push, publish, or release without authorization",
+                     "## CORE PRINCIPLE", "Never substitute confidence for verification."):
+        check("15 core holds: " + sentinel[:34], sentinel in core, "")
+    check("15 core is compact (modular, was 12.3K chars)",
+          800 < len(core) < 3500, len(core))
+    check("15 core names the playbooks",
+          "development and debugging" in core and "sub-agent" in core and "sandbox" in core, "")
 
-    # b: first section, so the user's own <context> instructions come after it and win
-    check("15 builtin is the first section", list(parts)[0] == "a0lite_instructions", list(parts)[:3])
+    # b: the core is the first section, so the user's <context> instructions come after it and win
+    check("15 core is the first section", list(parts)[0] == "a0lite_instructions", list(parts)[:3])
 
     # c: the system prompt carries it exactly once, with the base prompt intact
     prompt = agent_mod.system_prompt()
     check("15 prompt keeps the base prompt", "Agent Zero Lite" in prompt, "")
-    check("15 prompt carries the builtin exactly once",
+    check("15 prompt carries the core exactly once",
           prompt.count("<a0lite_instructions>") == 1 and prompt.count("</a0lite_instructions>") == 1,
           (prompt.count("<a0lite_instructions>"), prompt.count("</a0lite_instructions>")))
     check("15 prompt keeps the android env section", "This A0 Lite runs as an Android app." in prompt, "")
 
-    # d: the opening system message carries it; the section checksums are noted
-    attached = []
-    agent_mod.attach = lambda part: attached.append(part)
+    # d: classification - a trivial message attaches nothing, a coding one the dev playbook
+    check("15 trivial message attaches nothing", android_builtin.classify("hi") == set(), "")
+    wanted = android_builtin.classify("fix this bug in the code, the build fails")
+    check("15 coding message calls for the dev playbook", "a0lite_dev" in wanted, wanted)
+
+    # e: attached modules ride the prompt; the dev playbook holds the reporting rules
+    android_builtin._attached.clear()
+    android_builtin._attached.update(wanted)
     try:
+        parts = agent_mod.sections()
+        check("15 dev playbook attached as a section", "a0lite_dev" in parts, list(parts))
+        dev = parts.get("a0lite_dev", "")
+        for sentinel in ("Never declare a bug fixed merely because the application compiles",
+                         "Never claim tests passed unless they were actually executed",
+                         "Identify the actual root cause before modifying code"):
+            check("15 dev playbook holds: " + sentinel[:34], sentinel in dev, "")
+        prompt = agent_mod.system_prompt()
+        check("15 prompt carries the playbook once",
+              prompt.count("<a0lite_dev>") == 1, prompt.count("<a0lite_dev>"))
+
+        # f: the opening system message carries core + attached playbooks
+        attached = []
+        agent_mod.attach = lambda part: attached.append(part)
         chat_mod.meta.clear()
         chat_mod.meta["id"] = "part15"  # told() only notes checksums for a live chat
         opening = agent_mod.opening()
         check("15 opening is the system message", opening.get("role") == "system", opening.get("role"))
-        check("15 opening carries the builtin once",
-              opening["content"].count("<a0lite_instructions>") == 1, "")
-        check("15 checksum noted for the sections",
-              "sections" in chat_mod.meta and "a0lite_instructions" in chat_mod.meta["sections"], chat_mod.meta)
+        check("15 opening carries core and playbook once",
+              opening["content"].count("<a0lite_instructions>") == 1
+              and opening["content"].count("<a0lite_dev>") == 1, "")
+        check("15 checksums noted", "a0lite_instructions" in chat_mod.meta.get("sections", {}), chat_mod.meta)
 
-        # e: an unchanged chat does NOT resend the section (no duplication mid-chat)
-        agent_mod.sections  # touch to be sure the module is loaded
-        agent_mod.attach = lambda part: attached.append(part)
+        # g: an unchanged chat does NOT resend sections (no duplication mid-chat)
         agent_mod.renew()
         check("15 unchanged sections are not re-sent", attached == [], attached)
 
-        # f: after a resume the known checksums are gone, so renew re-attaches the builtin
-        chat_mod.meta.pop("sections")  # what android_history.history_open now does on resume
+        # h: after a resume the known checksums are gone, so renew re-attaches everything
+        chat_mod.meta.pop("sections")  # what android_history.history_open does on resume
         agent_mod.renew()
-        names = [part.get("text", "") for part in attached]
-        check("15 resume re-attaches the builtin",
-              any("<a0lite_instructions>" in t for t in names), len(names))
-        check("15 resume re-attach marks the section as changed",
-              any(agent_mod.CHANGED.format(name="a0lite_instructions") in t for t in names), "")
+        texts = [part.get("text", "") for part in attached]
+        check("15 resume re-attaches the core",
+              any("<a0lite_instructions>" in t for t in texts), len(texts))
+        check("15 resume re-attaches the playbook",
+              any("<a0lite_dev>" in t for t in texts), len(texts))
     finally:
         agent_mod.attach = real_attach
+        android_builtin._attached.clear()
+        android_builtin._attached.update(real_attached)
         chat_mod.meta.clear()
         chat_mod.meta.update(real_meta)
 
+
+def part17():
+    """The performance pass (v0.17.17): measured prompt budget per request type, the
+    disabled-tool schema fix, and the skills dedup. Sizes are measured, not estimated:
+    sections() chars//4 as the token yardstick."""
+    import extensions.agent as agent_mod
+    from extensions import android_builtin
+    from extensions import tools as tools_mod
+    from extensions import android_tools as at
+
+    real_attached = set(android_builtin._attached)
+    try:
+        # a: trivial request - core only, measured budget
+        android_builtin._attached.clear()
+        parts = agent_mod.sections()
+        trivial = len(agent_mod.system_prompt())
+        core_tokens = len(parts["a0lite_instructions"]) // 4
+        check("17 trivial prompt is light (chars)", trivial < 8000, trivial)
+        check("17 core budget under ~900 tokens", core_tokens < 900, core_tokens)
+
+        # b: coding request - dev playbook attached, still bounded
+        android_builtin._attached.update(android_builtin.classify("fix this bug in the code and run the tests"))
+        parts = agent_mod.sections()
+        coding = len(agent_mod.system_prompt())
+        check("17 coding prompt carries the playbook", "a0lite_dev" in parts, list(parts))
+        check("17 coding prompt bounded (chars)", coding < 16000, coding)
+        check("17 coding adds the dev playbook once",
+              len(parts["a0lite_dev"]) // 4 > 300 and list(parts).index("a0lite_dev") == 1, "")
+
+        # c: the playbooks cover the specialized sections the old monolith held
+        check("17 agents playbook holds delegation rules",
+              "independently verify important root causes" in android_builtin.AGENTS, "")
+        check("17 sandbox playbook holds verification levels",
+              "independently verified" in android_builtin.SANDBOX, "")
+
+        # d: disabled tools send no schema; enabling brings them back
+        names = lambda: [schema["function"]["name"] for schema in tools_mod.schemas()]
+        off = [name for name, cfg in at._CONFIG_DEFAULTS.items() if not cfg[0]]
+        check("17 off-by-default tools exist", set(off) >= {"memory", "code_execution", "web_search"}, off)
+        shown = names()
+        check("17 disabled tools send no schema",
+              not (set(off) & set(shown)), set(off) & set(shown))
+        check("17 always-on helpers keep their schema",
+              {"list_dir", "tool_search"} <= set(shown), sorted(shown))
+        at.set_enabled("memory", True)
+        try:
+            check("17 enabled tool sends its schema again", "memory" in names(), names())
+        finally:
+            at.set_enabled("memory", False)
+        check("17 disable restores the lean schema set", "memory" not in names(), names())
+
+        # e: skills are listed once, not twice (android_env points at the <skills> section)
+        env = agent_mod.sections().get("android", "")
+        check("17 android env points at the skills section",
+              "<skills> section" in env, env[:120])
+        tail = env.split("Installed skills", 1)[-1]
+        check("17 android env no longer duplicates skill lines", "  - " not in tail, tail[:80])
+    finally:
+        android_builtin._attached.clear()
+        android_builtin._attached.update(real_attached)
+        at.set_enabled("memory", False)
 
 def part16():
     """The OpenRouter 402 credit-limit fix (v0.17.16): a request whose max_tokens the
@@ -629,7 +709,7 @@ def part16():
 PARTS = [(1, part1), (2, part2), (3, part3), (4, part4), (5, part5),
          (6, part6), (7, part7), (8, part8), (9, part9), (10, part10), (11, part11),
          (12, part12), (13, part13), (14, part14),
-         (15, part15), (16, part16)]
+         (15, part15), (16, part16), (17, part17)]
 
 
 def main():

@@ -368,7 +368,10 @@ def part8():
         check("8 the fat tools are gone from the schemas", not any(n.startswith("fat") for n in names))
         tools.list_tools = lambda: {k: v for k, v in fat.items() if not k.startswith("fat")}
         whole = tools.schemas()
-        check("8 below the threshold every schema is returned", len(whole) == len(real), "%d vs %d" % (len(whole), len(real)))
+        expected = {t.name for t in real.values() if t.name not in at._CONFIG_DEFAULTS or at.enabled(t.name)}
+        check("8 below the threshold every enabled schema is returned",
+              {(x.get("function") or {}).get("name") for x in whole} == expected,
+              "shown=%s expected=%s" % (sorted({(x.get("function") or {}).get("name") for x in whole}), sorted(expected)))
     finally:
         tools.list_tools = original
 

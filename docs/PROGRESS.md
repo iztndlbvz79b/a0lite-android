@@ -49,6 +49,10 @@ section I. Never commit directly to main.
     sub-agent -> self-review checklist; no adb device -> phone checklist).
   - Host tests: probe output/section/guard/learn pinned in tools/host_tests.py (PASS).
 
+## Half-done
+
+(none — every section below this line is either done or not started)
+
 ## Not started
 
 - C Custom connectors (MCP servers) — sub-agent `mcp-dev` building the new-file parts

@@ -1,0 +1,339 @@
+"""The app-level chat archive: one redacted JSON file per conversation plus an index in
+files_dir/history, outside the workspace, written atomically after each turn and when the
+app goes to the background. Resume rebuilds agent.messages from the archived provider-format
+messages, so the model gets the full context again, tool calls and (truncated) results
+included. The store itself is a0lite_android.history.py."""
+
+import asyncio
+import json
+import os
+import time
+from contextlib import suppress
+from pathlib import Path
+
+from a0lite_android import bridge
+from core import config
+from extensions.android import (_debug_log, get_mode, schedule_on_loop, set_mode,
+                                set_thinking, thinking)
+
+_HISTORY_TOOL_CAP = 8_000  # characters of a tool result kept per call, at save time
+
+_staged_image_names: list[str] = []
+_turn_was_interrupted = False
+
+
+def history_dir() -> str:
+    """The private folder the archive lives in: files_dir/history, outside the workspace."""
+    return str(Path(os.environ.get("HOME") or str(Path.cwd().parent)) / "history")
+
+
+def history_enabled() -> bool:
+    """Whether the archive is written at all (Settings, History: default on)."""
+    said = config.load().get("history", {})
+    return said.get("save", True)
+
+
+def history_options(**fields) -> None:
+    """Settings, History: save on/off, auto-delete days (0 = never), reasoning on/off."""
+    said = config.load().get("history", {})
+    said.update({k: v for k, v in fields.items() if v is not None})
+    config.save({"history": said})
+
+
+def _trim_tool_results(messages: list, cap: int = _HISTORY_TOOL_CAP) -> list:
+    """The provider-format messages with every tool result cut to the cap, for the archive."""
+    trimmed = []
+    for message in messages:
+        row = dict(message)
+        content = row.get("content")
+        if row.get("role") == "tool" and isinstance(content, str) and len(content) > cap:
+            row["content"] = content[:cap] + f"\n[truncated at {cap} characters]"
+        extras = row.get("_extras")
+        if isinstance(extras, dict):
+            row["_extras"] = {k: v for k, v in extras.items() if k == "llm.reasoning"}
+        trimmed.append(row)
+    return trimmed
+
+
+def _staged_names() -> list:
+    """Names of the images staged for the next message (attachment metadata)."""
+    return list(_staged_image_names)
+
+
+def history_capture() -> dict:
+    """The current conversation as the archive stores it: provider messages, state, reasoning."""
+    from extensions import agent, chat as chat_mod, llm
+
+    messages = [m for m in agent.messages if m.get("role") != "system"]
+    title = ""
+    try:
+        from extensions.input import box
+
+        for text in box.history:
+            if not text.startswith("/"):
+                title = text.strip()
+                break
+    except Exception:
+        pass
+    reasonings = []
+    for index, message in enumerate(messages):
+        extras = message.get("_extras")
+        said = str(extras.get("llm.reasoning") or "") if isinstance(extras, dict) else ""
+        if said:
+            reasonings.append({"index": index, "text": said})
+    said_config = config.load().get("history", {})
+    keep_reasoning = said_config.get("reasoning", True)
+    model = ""
+    try:
+        provider, model_name = llm.current()
+        model = f"{provider.title or provider.name} / {model_name}"
+    except Exception:
+        pass
+    conv = {
+        "id": str(chat_mod.meta.get("id") or chat_mod.identifier()),
+        "title": (title[:40] + "…") if len(title) > 40 else title,
+        "created": str(chat_mod.meta.get("created") or time.strftime("%Y-%m-%d %H:%M:%S")),
+        "updated": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "model": model,
+        "thinking": thinking(),
+        "mode": get_mode(),
+        "messages": _trim_tool_results(messages),
+        "attachments": _staged_names(),
+        "interrupted": _turn_was_interrupted,
+    }
+    if keep_reasoning:
+        conv["reasoning"] = reasonings
+    return conv
+
+
+def history_autosave() -> str:
+    """Save the conversation now: after each finished turn and when the app goes to the
+    background. Nothing is written when the user turned history off."""
+    if not history_enabled():
+        return ""
+    try:
+        from a0lite_android import history as store
+
+        conv = history_capture()
+        if conv["messages"] or conv["title"]:
+            store.save_conversation(history_dir(), conv, redact=bridge.redact)
+        return conv["id"]
+    except Exception as e:
+        _debug_log(f"history autosave failed: {e!r}")
+        return ""
+
+
+def _group_of(updated: str) -> str:
+    """Which drawer section a conversation belongs to: Today, Yesterday, Previous 7 days, Older."""
+    from datetime import datetime
+
+    try:
+        when = datetime.strptime(updated, "%Y-%m-%d %H:%M:%S")
+        days = (datetime.now() - when).days
+    except Exception:
+        return "Older"
+    if days <= 0:
+        return "Today"
+    if days == 1:
+        return "Yesterday"
+    if days <= 7:
+        return "Previous 7 days"
+    return "Older"
+
+
+def history_list(query: str = "") -> str:
+    """The drawer's rows as JSON: groups in order, each with id, title, subtitle, pinned."""
+    from a0lite_android import history as store
+
+    base = history_dir()
+    if query.strip():
+        found = store.search(base, query.strip())
+        rows = [{"id": row["id"], "title": row.get("title") or "(untitled)",
+                 "subtitle": row.get("snippet") or row.get("updated", ""), "pinned": False}
+                for row in found]
+        return json.dumps({"groups": [{"section": "Search", "rows": rows}]})
+    groups: dict[str, list] = {}
+    for entry in store.list_index(base):
+        row = {"id": entry["id"], "title": entry.get("title") or "(untitled)",
+               "subtitle": f"{entry.get('updated', '')}  {entry.get('model', '')}".strip(),
+               "pinned": bool(entry.get("pinned"))}
+        groups.setdefault("Pinned" if row["pinned"] else _group_of(entry.get("updated", "")), []).append(row)
+    order = ["Pinned", "Today", "Yesterday", "Previous 7 days", "Older"]
+    return json.dumps({"groups": [{"section": name, "rows": groups[name]}
+                                  for name in order if groups.get(name)]})
+
+
+def _replay(conv: dict) -> None:
+    """Paint a saved conversation back into the app's views, in order, cards closed."""
+    for index, message in enumerate(conv.get("messages", [])):
+        role, content = message.get("role"), message.get("content")
+        if role == "user":
+            text = content if isinstance(content, str) else json.dumps(content)
+            bridge.write_echo(text)
+        elif role == "assistant":
+            calls = message.get("tool_calls") or []
+            body = content if isinstance(content, str) else ""
+            if body.strip():
+                bridge.write_md(body)
+            for call in calls:
+                function = call.get("function") or {}
+                key = f"h{index}"
+                bridge.tool_start(key, function.get("name") or "tool", str(function.get("arguments") or "")[:400])
+                bridge.tool_end(key, True, 0.0, "")
+        elif role == "tool" and isinstance(content, str):
+            # the result settles the card of the assistant message before it
+            bridge.tool_end(f"h{max(0, index - 1)}", True, 0.0, content[:2000])
+    said_by_index = {row["index"]: row["text"] for row in conv.get("reasoning") or []}
+    for index, said in said_by_index.items():
+        if said:
+            bridge.thinking_end(said)
+
+
+def history_open(cid: str, summarize: bool = False) -> str:
+    """Resume a saved conversation: full context for the model, replayed views for the app.
+
+    The archive's provider-format messages (tool calls and truncated results included)
+    become the conversation again; thinking level and mode come back with it. A long chat
+    is summarized first when `summarize` says so and the resend would pass ~20K tokens.
+    """
+    from a0lite_android import history as store
+    from extensions import agent, chat as chat_mod
+
+    conv = store.load_conversation(history_dir(), str(cid))
+    if conv.get("error"):
+        return json.dumps({"error": conv["error"]})
+    saved_messages = [m for m in conv.get("messages", [])
+                      if m.get("role") in ("user", "assistant", "tool")]
+    global _turn_was_interrupted
+    _turn_was_interrupted = False
+    if summarize:
+        total = sum(len(json.dumps(m)) for m in saved_messages)
+        if total > 80_000:  # roughly 20K tokens: keep the tail that fits, label the head
+            saved_messages = store.rebuild_context(
+                {"messages": saved_messages, "summary": conv.get("summary", "")}, 80_000)
+
+    def job() -> None:
+        async def run():
+            agent.restart(saved_messages)  # archives the empty current chat, starts from the archive
+            chat_mod.meta.update({"id": conv["id"], "created": conv.get("created", ""),
+                                  "resumed": time.strftime("%Y-%m-%d %H:%M:%S")})
+            chat_mod.save()
+            with suppress(Exception):
+                set_thinking(conv.get("thinking") or "default")  # no provider set yet: the level stays saved
+            set_mode("plan" if conv.get("mode") == "plan" else "build")
+            bridge.clear_view()
+            _replay(conv)
+            if store.interrupted_note(conv):
+                bridge.note("The last turn was interrupted")
+            resend = sum(len(json.dumps(m)) for m in agent.messages) // 4
+            if resend > 20_000:
+                bridge.note(f"Resuming resends about {resend // 1000}K tokens of context")
+        asyncio.ensure_future(run())
+
+    if not schedule_on_loop(job):
+        raise RuntimeError("The session is not running; close and reopen the app.")
+    return json.dumps({"ok": True})
+
+
+def history_size(cid: str) -> str:
+    """The approximate token cost of resuming this chat, for the app's ask-first dialog."""
+    from a0lite_android import history as store
+
+    conv = store.load_conversation(history_dir(), str(cid))
+    if conv.get("error"):
+        return json.dumps({"error": conv["error"]})
+    total = sum(len(json.dumps(m)) for m in conv.get("messages", []))
+    return json.dumps({"tokens": total // 4})
+
+
+def history_delete(cid: str) -> str:
+    """Remove a conversation: its file, its photos and its index entry. Workspace files the
+    agent made are never touched (they live in the workspace, not in the archive)."""
+    from a0lite_android import history as store
+
+    base = history_dir()
+    gone = store.delete_conversation(base, str(cid))
+    store.delete_photos(base, str(cid))
+    return json.dumps({"deleted": bool(gone)})
+
+
+def history_rename(cid: str, title: str) -> str:
+    from a0lite_android import history as store
+
+    conv = store.load_conversation(history_dir(), str(cid))
+    if conv.get("error"):
+        return json.dumps({"error": conv["error"]})
+    conv["title"] = str(title)[:80]
+    store.save_conversation(history_dir(), conv, redact=bridge.redact)
+    return json.dumps({"ok": True})
+
+
+def history_pin(cid: str, pinned: bool) -> str:
+    from a0lite_android import history as store
+
+    conv = store.load_conversation(history_dir(), str(cid))
+    if conv.get("error"):
+        return json.dumps({"error": conv["error"]})
+    conv["pinned"] = bool(pinned)
+    store.save_conversation(history_dir(), conv, redact=bridge.redact)
+    return json.dumps({"ok": True})
+
+
+def history_export(cid: str, fmt: str = "md") -> str:
+    """The conversation as Markdown or JSON for the share sheet, through redaction."""
+    from a0lite_android import history as store
+
+    conv = store.load_conversation(history_dir(), str(cid))
+    if conv.get("error"):
+        return json.dumps({"error": conv["error"]})
+    text = json.dumps(conv, indent=2) if fmt == "json" else _markdown_of(conv)
+    return json.dumps({"text": bridge.redact(text), "title": conv.get("title") or "chat"})
+
+
+def _markdown_of(conv: dict) -> str:
+    out = [f"# {conv.get('title') or 'Chat'}", ""]
+    for message in conv.get("messages", []):
+        role = message.get("role")
+        content = message.get("content")
+        if role == "user":
+            out += ["## You", "", str(content), ""]
+        elif role == "assistant":
+            if isinstance(content, str) and content.strip():
+                out += ["## A0 Lite", "", content, ""]
+            for call in message.get("tool_calls") or []:
+                function = call.get("function") or {}
+                out += [f"- tool: `{function.get('name', 'tool')}`", ""]
+    return "\n".join(out)
+
+
+def history_storage() -> str:
+    from a0lite_android import history as store
+
+    return json.dumps({"bytes": store.storage_used(history_dir())})
+
+
+def history_clear() -> str:
+    """Delete all history: every conversation file, photo folder and the index."""
+    import shutil as _shutil
+
+    base = history_dir()
+    removed = 0
+    try:
+        if os.path.isdir(base):
+            for entry in os.scandir(base):
+                if entry.is_dir():
+                    _shutil.rmtree(entry.path, ignore_errors=True)
+                    removed += 1
+                else:
+                    os.remove(entry.path)
+                    removed += 1
+    except Exception as e:
+        _debug_log(f"history clear failed: {e!r}")
+    return json.dumps({"removed": removed})
+
+
+def history_interrupted() -> None:
+    """The app marks the conversation interrupted when it is killed mid-turn: the flag goes
+    into the NEXT save (item 54)."""
+    global _turn_was_interrupted
+    _turn_was_interrupted = True

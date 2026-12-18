@@ -2,16 +2,19 @@ package ai.agentzero.a0lite;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.graphics.Color;
 import android.os.Bundle;
 import android.text.Editable;
 import android.text.SpannableString;
 import android.text.Spanned;
 import android.text.TextWatcher;
-import android.text.method.ScrollingMovementMethod;
+import android.text.method.LinkMovementMethod;
 import android.text.style.ForegroundColorSpan;
 import android.util.Log;
+import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
@@ -20,6 +23,7 @@ import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import com.chaquo.python.PyObject;
 import com.chaquo.python.Python;
@@ -33,11 +37,21 @@ public class MainActivity extends Activity {
     private static final int TEXT_COLOR = 0xFFE6E9EF;   // normal output
     private static final int ERROR_COLOR = 0xFFF38BA8;  // errors only
     private static final int ACCENT_COLOR = 0xFFA6E3A1; // what the user said, echoed
-    private static final int MUTED_COLOR = 0xFF6C7086;  // hints and descriptions
+    private static final int MUTED_COLOR = 0xFF6C7086;  // status lines, tool rows, hints
     private static final int TAB_COLOR = 0xFF89B4FA;    // the selected tab
 
-    // The chat as segments (text + color), kept for the Activity's lifetime: a rotation
-    // or a tab switch rebuilds the view, the conversation stays. The process holds it.
+    // Segment kinds: what a piece of the chat is, and so how it is painted.
+    private static final String K_TEXT = "text";
+    private static final String K_ERROR = "error";
+    private static final String K_ECHO = "echo";
+    private static final String K_MASKED = "masked";
+    private static final String K_MD = "md";
+    private static final String K_TOOL = "tool";
+    private static final String K_STATUS = "status";
+
+    // The chat as segments (text, kind, and for a tool call its whole text), kept for the
+    // Activity's lifetime: a rotation or a tab switch rebuilds the view, the conversation
+    // stays. The process holds it.
     private static final java.util.ArrayDeque<String[]> SEGMENTS = new java.util.ArrayDeque<>();
     private static int segmentChars = 0;
     private static final int MAX_SEGMENTS = 400;
@@ -46,8 +60,10 @@ public class MainActivity extends Activity {
     private TextView output;
     private EditText input;
     private ScrollView scroll;
+    private TextView jumpLatest;
     private PyObject boot;
     private PyObject manage;
+    private Md markdown; // the renderer, replayed and continued in order with the segments
 
     // Session state lives with the process, not the Activity: a rotation rebuilds the
     // views, the Python session goes on, and the new views show what it says next.
@@ -58,12 +74,18 @@ public class MainActivity extends Activity {
 
     private View[] pages = new View[3];
     private TextView[] tabs = new TextView[3];
-    private int currentTab = 0;
     private LinearLayout skillList;
     private EditText instructions;
     private TextView instructionsCount;
     private boolean instructionsDirty;
     private boolean loadingInstructions; // true while the editor is filled from disk, not typed in
+
+    private static final int[] FONT_SIZES = {13, 15, 17}; // sp, small to large; remembered
+    private static final String PREFS = "ui";
+    private static final String PREF_FONT = "font_size";
+    private int fontIndex = 1;
+
+    private boolean atBottom = true; // the user reads the latest: new output may scroll
 
     private static final int PICK_SKILL_FILE = 7001;
     private String pendingSkillName = ""; // the Add dialog the picked file belongs to
@@ -83,8 +105,21 @@ public class MainActivity extends Activity {
         output = findViewById(R.id.output);
         input = findViewById(R.id.input);
         scroll = findViewById(R.id.scroll);
+        jumpLatest = findViewById(R.id.jump_latest);
         Button send = findViewById(R.id.send);
-        output.setMovementMethod(new ScrollingMovementMethod());
+        output.setMovementMethod(LinkMovementMethod.getInstance()); // tap: tool rows, copy actions
+        markdown = new Md();
+
+        SharedPreferences prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        fontIndex = Math.max(0, Math.min(FONT_SIZES.length - 1, prefs.getInt(PREF_FONT, 1)));
+        applyFontSize();
+        output.setOnScrollChangeListener((v, x, y, oldX, oldY) -> updateBottom());
+        scroll.setOnScrollChangeListener((v, x, y, oldX, oldY) -> updateBottom());
+        jumpLatest.setOnClickListener(v -> {
+            atBottom = true;
+            jumpLatest.setVisibility(View.GONE);
+            scroll.post(() -> scroll.fullScroll(View.FOCUS_DOWN));
+        });
         replaySegments();
 
         tabs[0] = findViewById(R.id.tab_chat);
@@ -101,6 +136,7 @@ public class MainActivity extends Activity {
             tabs[i].setOnClickListener(v -> setTab(which));
         }
         setTab(0);
+        findViewById(R.id.font_toggle).setOnClickListener(v -> cycleFontSize());
 
         instructions.addTextChangedListener(new TextWatcher() {
             public void beforeTextChanged(CharSequence s, int a, int b, int c) {
@@ -146,10 +182,41 @@ public class MainActivity extends Activity {
         }
     }
 
+    // --- Font size --------------------------------------------------------------------------------
+
+    private void applyFontSize() {
+        output.setTextSize(TypedValue.COMPLEX_UNIT_SP, FONT_SIZES[fontIndex]);
+    }
+
+    private void cycleFontSize() {
+        fontIndex = (fontIndex + 1) % FONT_SIZES.length;
+        applyFontSize();
+        getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putInt(PREF_FONT, fontIndex).apply();
+        Toast.makeText(this, "Font size: " + (fontIndex == 0 ? "small" : fontIndex == 1 ? "medium" : "large"),
+                Toast.LENGTH_SHORT).show();
+    }
+
+    // --- Reading position -------------------------------------------------------------------------
+
+    /** Whether the latest output is on screen; new output scrolls only then. */
+    private void updateBottom() {
+        View content = scroll.getChildAt(0);
+        if (content == null) {
+            return;
+        }
+        int limit = scroll.getHeight() - scroll.getPaddingTop() - scroll.getPaddingBottom();
+        boolean bottom = scroll.getScrollY() + limit >= content.getHeight() - dip(48);
+        atBottom = bottom;
+        jumpLatest.setVisibility(bottom ? View.GONE : View.VISIBLE);
+    }
+
+    private int dip(int value) {
+        return Math.round(value * getResources().getDisplayMetrics().density);
+    }
+
     // --- Tabs ------------------------------------------------------------------------------------
 
     private void setTab(int which) {
-        currentTab = which;
         for (int i = 0; i < 3; i++) {
             boolean on = i == which;
             pages[i].setVisibility(on ? View.VISIBLE : View.GONE);
@@ -284,27 +351,25 @@ public class MainActivity extends Activity {
                 runUi(() -> chatNote("Skill could not be read: " + pythonMessage(e)));
                 return;
             }
-            runUi(() -> {
-                ScrollView wrap = new ScrollView(this);
-                wrap.addView(scrollableText(text));
-                new AlertDialog.Builder(this)
-                        .setTitle(name)
-                        .setView(wrap)
-                        .setPositiveButton("Close", null)
-                        .show();
-            });
+            runUi(() -> showTextDialog(name, text));
         });
     }
 
-    private TextView scrollableText(String text) {
+    private void showTextDialog(String title, String text) {
+        ScrollView wrap = new ScrollView(this);
         TextView view = new TextView(this);
         view.setText(text);
+        view.setTextIsSelectable(true);
         view.setTextColor(TEXT_COLOR);
         view.setTextSize(12);
         view.setTypeface(android.graphics.Typeface.MONOSPACE);
         view.setPadding(24, 24, 24, 24);
-        view.setMovementMethod(new ScrollingMovementMethod());
-        return view;
+        wrap.addView(view);
+        new AlertDialog.Builder(this)
+                .setTitle(title)
+                .setView(wrap)
+                .setPositiveButton("Close", null)
+                .show();
     }
 
     private void toggleSkill(String name, boolean on) {
@@ -501,18 +566,18 @@ public class MainActivity extends Activity {
 
     /** A note in the chat, for what the tabs did: seen when the user switches back. */
     private void chatNote(String text) {
-        append(text + "\n", false);
+        append(text + "\n", K_TEXT, null);
     }
 
     private void submit() {
         String text = input.getText().toString();
         input.setText("");
         if (sessionEnded) {
-            append("The session has ended. Close and reopen the app to start a new one.\n", true);
+            append("The session has ended. Close and reopen the app to start a new one.\n", K_ERROR, null);
             return;
         }
         if (!ready) {
-            append("(starting...)\n", true);
+            append("(starting...)\n", K_ERROR, null);
             return;
         }
         try {
@@ -520,7 +585,7 @@ public class MainActivity extends Activity {
         } catch (Exception e) {
             // A Python-side refusal must never take the app down; report asynchronously:
             // the process is alive here, so a blocking send would only freeze the UI.
-            append("Could not deliver that: " + e.getMessage() + "\n", true);
+            append("Could not deliver that: " + e.getMessage() + "\n", K_ERROR, null);
             CrashReporter.report("[crash] submit() failed in Python",
                     Log.getStackTraceString(e) + "\nuser input: " + redactInput(text));
         }
@@ -540,7 +605,7 @@ public class MainActivity extends Activity {
             runOnUi(() -> {
                 MainActivity me = current;
                 if (me != null) {
-                    me.append(text, error);
+                    me.append(text, error ? K_ERROR : K_TEXT, null);
                 }
             });
         }
@@ -552,8 +617,41 @@ public class MainActivity extends Activity {
             runOnUi(() -> {
                 MainActivity me = current;
                 if (me != null) {
-                    me.append("› ", ACCENT_COLOR);
-                    me.append(text + "\n", "••••".equals(text) ? MUTED_COLOR : ACCENT_COLOR);
+                    me.append("› ", K_ECHO, null);
+                    me.append(text + "\n", "••••".equals(text) ? K_MASKED : K_ECHO, null);
+                }
+            });
+        }
+
+        // A piece of the agent's reply, as markdown: rendered styled.
+        public void writeMd(final String text) {
+            CrashReporter.log(text);
+            runOnUi(() -> {
+                MainActivity me = current;
+                if (me != null) {
+                    me.append(text, K_MD, null);
+                }
+            });
+        }
+
+        // A tool call: one collapsed line, tapped to see the whole of it.
+        public void writeTool(final String text) {
+            CrashReporter.log(text);
+            runOnUi(() -> {
+                MainActivity me = current;
+                if (me != null) {
+                    me.append(text, K_TOOL, text);
+                }
+            });
+        }
+
+        // A status line, such as Done: quieter than the reply around it.
+        public void writeStatus(final String text) {
+            CrashReporter.log(text);
+            runOnUi(() -> {
+                MainActivity me = current;
+                if (me != null) {
+                    me.append(text, K_STATUS, null);
                 }
             });
         }
@@ -564,7 +662,7 @@ public class MainActivity extends Activity {
             runOnUi(() -> {
                 MainActivity me = current;
                 if (me != null) {
-                    me.append(title + "\n", true);
+                    me.append(title + "\n", K_ERROR, null);
                 }
             });
         }
@@ -574,7 +672,7 @@ public class MainActivity extends Activity {
             runOnUi(() -> {
                 MainActivity me = current;
                 if (me != null) {
-                    me.append("A0 Lite is ready. Configure a provider with /provider if this is your first run.\n", false);
+                    me.append("A0 Lite is ready. Configure a provider with /provider if this is your first run.\n", K_TEXT, null);
                 }
             });
         }
@@ -582,6 +680,16 @@ public class MainActivity extends Activity {
         // Whatever the outcome, the Python session is over: block further submits.
         public void sessionEnded() {
             sessionEnded = true;
+            runOnUi(() -> { // a reply that ended inside a code block is kept as text, shown whole
+                MainActivity me = current;
+                if (me != null && me.markdown != null) {
+                    String rest = me.markdown.flush(); // the open block back as markdown
+                    if (!rest.isEmpty()) {
+                        me.append(rest, K_MD, null); // stored and painted: the render re-buffers it
+                        me.append(null, K_MD, me.markdown.flush()); // closed for the live view now
+                    }
+                }
+            });
             try { // a session that ended cleanly is not an unclean exit, whatever happens next
                 markerFile().delete();
             } catch (Throwable ignored) {
@@ -598,42 +706,79 @@ public class MainActivity extends Activity {
 
     // --- The chat text, kept across rotations and tab switches ------------------------------------
 
-    private synchronized void append(final String text, final int color) {
-        if (text.isEmpty()) {
+    private synchronized void append(final String text, final String kind, final CharSequence pre) {
+        if (K_MD.equals(kind) && pre != null) { // rendered elsewhere: kept as it will be shown
+            if (output != null) {
+                output.append(pre);
+            }
+            scrollAfter();
             return;
         }
-        SEGMENTS.addLast(new String[]{text, String.valueOf(color)});
-        segmentChars += text.length();
+        if (text == null || text.isEmpty()) {
+            return;
+        }
+        SEGMENTS.addLast(new String[]{text, kind, kind.equals(K_TOOL) ? text : null});
+        segmentChars += Math.min(text.length(), 200);
         while (SEGMENTS.size() > MAX_SEGMENTS || segmentChars > MAX_SEGMENT_CHARS && SEGMENTS.size() > 1) {
             String[] dropped = SEGMENTS.removeFirst();
-            segmentChars -= dropped[0].length();
+            segmentChars -= Math.min(dropped[0].length(), 200);
         }
         if (output != null) {
-            paint(text, color);
+            paint(text, kind);
         }
-    }
-
-    private void append(final String text, final boolean error) {
-        append(text, error ? ERROR_COLOR : TEXT_COLOR);
     }
 
     /** The kept chat, replayed into the fresh view after a rotation or a tab switch. */
     private synchronized void replaySegments() {
+        markdown = new Md();
         for (String[] segment : SEGMENTS) {
-            paint(segment[0], Integer.parseInt(segment[1]));
+            paint(segment[0], segment[1]);
         }
-        scroll.post(() -> scroll.fullScroll(View.FOCUS_DOWN));
+        CharSequence rest = markdown.flush(); // a reply that ended inside a fence renders whole again
+        if (rest.length() > 0) {
+            output.append(rest);
+            scrollAfter();
+        }
+        scroll.post(() -> {
+            scroll.fullScroll(View.FOCUS_DOWN);
+            updateBottom();
+        });
     }
 
-    private void paint(final String text, final int color) {
-        if (text.isEmpty()) {
+    private void paint(final String text, final String kind) {
+        if (text == null || text.isEmpty()) {
             return;
         }
-        // Color per message, not per view: one red error must not repaint the whole log.
+        switch (kind) {
+            case K_MD -> {
+                CharSequence rendered = markdown.render(text);
+                if (rendered.length() > 0) {
+                    output.append(rendered);
+                }
+            }
+            case K_TOOL -> output.append(Md.collapsed(text, () -> showTextDialog("Tool call", text)));
+            case K_STATUS -> output.append(colored(text, MUTED_COLOR));
+            case K_ERROR -> output.append(colored(text, ERROR_COLOR));
+            case K_ECHO -> output.append(colored(text, ACCENT_COLOR));
+            case K_MASKED -> output.append(colored(text, MUTED_COLOR));
+            default -> output.append(colored(text, TEXT_COLOR));
+        }
+        scrollAfter();
+    }
+
+    private static SpannableString colored(final String text, final int color) {
         SpannableString span = new SpannableString(text);
         span.setSpan(new ForegroundColorSpan(color), 0, text.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        output.append(span);
-        scroll.post(() -> scroll.fullScroll(View.FOCUS_DOWN));
+        return span;
+    }
+
+    private void scrollAfter() {
+        scroll.post(() -> {
+            updateBottom();
+            if (atBottom) {
+                scroll.fullScroll(View.FOCUS_DOWN);
+            }
+        });
     }
 
     /**

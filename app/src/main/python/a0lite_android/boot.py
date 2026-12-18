@@ -75,6 +75,11 @@ def start(files_dir: str, sink) -> None:
         import a0lite.__main__  # noqa: F401  puts the installation on sys.path
         from core import extensions, kernel
 
+        try:  # the workspace becomes a trusted project folder, and $A0LITE is set
+            manage.ensure_workspace()
+        except Exception:
+            pass
+
         extensions.load([])
         sink.ready()
         asyncio.run(kernel.run([]))

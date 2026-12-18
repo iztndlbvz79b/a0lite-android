@@ -11,13 +11,15 @@ import asyncio
 import codecs
 import os
 import shutil
+import signal
 import stat
+import subprocess
 import tempfile
 from pathlib import Path
 
 from a0lite_android import bridge
 from core import paths
-from core.extensions import before, wrap
+from core.extensions import after, before, wrap
 
 _OPEN = object()  # a dialog nobody completed yet
 MENU_ROWS = 20  # rows of a choice menu shown at once, as the terminal does
@@ -47,13 +49,34 @@ def schedule_on_loop(fn) -> bool:
         return False
 
 
+_STEP = "\u2b22"  # the hexagon a tool call row begins with: what progress writes when a call ends
+_STATUS = ("\u2714", "\u25a0", "\u25b2", "\u2016")  # how a response ended: Done, Interrupted, Failed, Paused
+
+
 @wrap("core.ui.write", order=-100)
 def android_write(call, proceed) -> None:
-    """Send what ui.write would have printed to the app's output view."""
+    """Send what ui.write would have printed to the app's output view, as what it is.
+
+    A reply arrives as markdown and is rendered by the app; a tool call is collapsed to
+    one line the user can expand; a status line is quieter; everything else is plain.
+    """
     args, kwargs = call.args, call.kwargs
-    text = args[0] if len(args) > 0 else kwargs.get("text", "")
+    text = str(args[0]) if len(args) > 0 else str(kwargs.get("text", ""))
     error = args[1] if len(args) > 1 else kwargs.get("error", False)
     end = args[2] if len(args) > 2 else kwargs.get("end", "\n")
+    mark = args[3] if len(args) > 3 else kwargs.get("mark", "")
+    if not text.strip():
+        bridge.write(text, error)  # empty lines keep the spacing of the terminal layout
+        return
+    if mark == "md":  # a piece of the reply, as the markdown it was written as
+        bridge.write_md(text)
+        return
+    if any(line.lstrip().startswith(_STEP) for line in text.splitlines()):  # a tool-call row
+        bridge.write_tool(text)
+        return
+    if text.lstrip().startswith(_STATUS):  # how the response ended
+        bridge.write_status(text)
+        return
     bridge.write(f"{text}{end}", error)
 
 
@@ -339,16 +362,36 @@ def android_shell(call, proceed):
 
 
 def _argv(command: str) -> list[str]:
-    """What runs one command: the system shell where it lives, else cmd.exe on a test bench."""
+    """What runs one command: the system shell where it lives, else cmd.exe on a test bench.
+
+    Windows is decided first: its bash (Git's, MSYS) mangles `cmd /c …` into an
+    interactive cmd that prints a banner and never exits, which would hang a session.
+    """
+    if os.name == "nt":
+        return [os.environ.get("COMSPEC", "cmd.exe"), "/d", "/s", "/c", command]
     for sh in ("/system/bin/sh", shutil.which("bash"), shutil.which("sh")):
         if sh and os.path.exists(sh):
             return [sh, "-c", command]
-    if os.name == "nt":
-        return [os.environ.get("COMSPEC", "cmd.exe"), "/d", "/s", "/c", command]
     return ["/bin/sh", "-c", command]
 
 
 _RAW_CAP = 200_000  # characters of unread output kept: past that the middle is dropped, the tail kept
+
+
+def _kill_tree(proc) -> None:
+    """End a command and everything it started: an orphaned child keeps the pipes open,
+    and a session whose pipes never close can never report itself done."""
+    if proc is None or proc.returncode is not None:
+        return
+    if os.name == "nt":
+        with suppress(Exception):
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                           capture_output=True, timeout=5)
+        return
+    with suppress(Exception):
+        os.killpg(os.getpgid(proc.pid), signal.SIGKILL)  # the group: children die with the shell
+    with suppress(Exception):
+        proc.kill()  # a no-op when the group kill worked: the process is gone already
 
 
 class _PipeShell:
@@ -411,6 +454,7 @@ class _PipeShell:
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.STDOUT,
+                start_new_session=os.name != "nt",  # its own group: a stop takes the children too
             )
         except Exception as e:
             self.code, self._pump_done = 127, True
@@ -418,8 +462,7 @@ class _PipeShell:
             return
         self._proc = proc
         if self._closed:  # the session was ended while the process was being made: kill it at once
-            with suppress(Exception):
-                proc.kill()
+            _kill_tree(proc)
         self._pump_done = False
         self._pump = asyncio.ensure_future(self._read_out(proc))
 
@@ -436,10 +479,14 @@ class _PipeShell:
             self.raw += f"\n[Reading the command's output failed: {type(e).__name__}: {e}]\n"
         finally:
             try:
-                self.code = await proc.wait()
-            except Exception as e:
-                self.code, why = -1, f"{type(e).__name__}: {e}"
-                self.raw += f"\n[Waiting for the command to end failed: {why}]\n"
+                self.code = await asyncio.wait_for(proc.wait(), 10)
+            except Exception:  # a child may hold the process: end the tree, then wait once more
+                _kill_tree(proc)
+                try:
+                    self.code = await asyncio.wait_for(proc.wait(), 5)
+                except Exception:
+                    self.code = -1
+                    self.raw += "\n[Waiting for the command to end failed; it was stopped.]\n"
             with suppress(Exception):
                 if proc.stdin:
                     proc.stdin.close()
@@ -456,8 +503,7 @@ class _PipeShell:
         proc = self._proc
         if text == "\x03":
             if proc is not None and proc.returncode is None:
-                with suppress(Exception):
-                    proc.kill()
+                _kill_tree(proc)
                 self.text += "[The command was stopped.]\n"
             return
         if proc is None or proc.returncode is not None or proc.stdin is None:
@@ -475,15 +521,82 @@ class _PipeShell:
         return None
 
     def close(self) -> None:
-        """End the session: the command is killed, its readers are stopped, the number is freed."""
+        """End the session: the command and its children are killed, its readers are stopped."""
         self._closed = True
         proc, self._proc = self._proc, None
         if proc is not None and proc.returncode is None:
-            with suppress(Exception):
-                proc.kill()
+            _kill_tree(proc)
         for task in (self._start, self._pump):
             if task is not None and not task.done():
                 task.cancel()
 
 
 _note_shown = False  # the no-pty note goes out once, with the first command of the first session
+
+
+# --- What the model is told about this device, ahead of the conversation ------------------------
+
+_TOOL_KEEP = 8  # tool results of the current request kept in full: the newest ones
+_TOOL_CAP = 2_000  # characters of an older tool result that stay: its head and its tail
+_TOOL_DROP = 25  # tool results older than this become one line: what they said is long gone
+
+
+@after("extensions.agent.sections")
+def android_env(call) -> None:
+    """A section about this device: where the user's instructions stand, which skills are
+    installed, and what the terminal can do. It is in the system prompt from the first
+    turn, so the model never has to search for any of it."""
+    from extensions import skills as skills_mod
+
+    lines = ["This A0 Lite runs as an Android app.",
+             "- Your user instructions are in the <context> section above; follow them from the first message, without searching the filesystem for them."]
+    if skills_mod.skills:
+        lines.append("- Installed skills, by name and what they are for; read a skill's SKILL.md (path in the <skills> section) when it is relevant:")
+        lines += [f"  - {skill.title}: {skill.description[:120]}" for skill in skills_mod.skills.values()]
+    else:
+        lines.append("- No skills are installed.")
+    lines += ["- The terminal is mksh with toybox commands (ls, cat, cp, mv, rm, grep, sed, find, ps, top, df, du, wc, head, tail, tar, sleep, date). "
+              "There is no python3, bash or node; curl is available on many devices but not all.",
+              "- $A0LITE is this installation's folder, $A0LITE_SESSION the session folder.",
+              "- Slash commands (/model, /provider, ...) are typed in the chat input by the user; they cannot be run from the terminal."]
+    call.result["android"] = "\n".join(lines)
+
+
+def _shorten_output(content: str, age: int) -> str:
+    """An old tool result as the model still needs it: the newest in full, older ones cut
+    to their head and tail, the long-gone ones to one line."""
+    if age < _TOOL_KEEP or len(content) <= _TOOL_CAP:
+        return content
+    if age >= _TOOL_DROP:
+        return "…[old tool output dropped to save context]"
+    head, tail = _TOOL_CAP * 3 // 4, _TOOL_CAP // 4
+    return (content[:head] + "\n…[old tool output cut to save context; it is kept in full in the chat history]…" + content[-tail:])
+
+
+@wrap("extensions.llm.complete", order=-100)
+async def android_complete(call, proceed):
+    """Send the request with old tool results made small.
+
+    The chat history keeps everything; only what goes over the wire is shortened, so
+    a turn that repeats old output no longer pays for it every round.
+    """
+    args, kwargs = call.args, call.kwargs
+    messages = list(args[0]) if args else list(kwargs.get("messages", []))
+    total = sum(1 for message in messages if message.get("role") == "tool")
+    seen = 0  # tool results so far, oldest first
+    changed = False
+    for index, message in enumerate(messages):
+        if message.get("role") != "tool" or not isinstance(message.get("content"), str):
+            continue
+        age = total - 1 - seen  # 0: the newest tool result
+        seen += 1
+        shorter = _shorten_output(message["content"], age)
+        if shorter != message["content"]:
+            messages[index] = {**message, "content": shorter}
+            changed = True
+    if changed:
+        call.args = (messages, *args[1:])
+        kwargs.pop("messages", None)
+        call.kwargs = kwargs
+    return await proceed()
+

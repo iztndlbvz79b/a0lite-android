@@ -1,6 +1,7 @@
 """Transport: text in and out of the app's views, and escape codes stripped from what goes out."""
 
 import asyncio
+import os
 import queue
 import re
 import threading
@@ -11,6 +12,90 @@ _lines: queue.Queue[str] = queue.Queue()  # what the user sent from the app
 received = 0  # how many lines arrived this session: 0 at the end means nobody could even type
 MARK = re.compile(r"\x1b_[^\x1b]*\x1b\\")  # application command marks
 ESC = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")  # any other ANSI escape
+KEYS = re.compile(r"sk-[A-Za-z0-9_-]{8,}")  # provider keys of the sk-… shape
+BEARER = re.compile(r"(?i)bearer[\s:]+[A-Za-z0-9._~+/=-]{8,}")  # Authorization headers
+ASSIGNED = re.compile(  # any key, token or secret handed over as `name: value` or `name=value`
+    r"(?i)(api[\s_-]?key|access[\s_-]?token|key|token|secret|password|authorization|credential)"
+    r"s?[\s:=]+['\"]?[A-Za-z0-9._~+/=-]{8,}")
+_secret_env = None  # compiled patterns for the values of *_API_KEY variables, rebuilt on change
+_secret_env_sig = None  # fingerprint of those variables: a key saved later must be picked up
+
+
+def _env_sig() -> int:
+    """A fingerprint of this process's *_API_KEY/*TOKEN/*SECRET variables: their names and
+    value lengths together. The user's provider key lands in os.environ when it is saved,
+    after the first output has long been sent, so the pattern may never be built once."""
+    return sum(len(name) + len(value) for name, value in os.environ.items()
+               if name.upper().endswith(("API_KEY", "APIKEY", "TOKEN", "SECRET")) and value)
+
+
+def redact(text: str) -> str:
+    """Keys and secrets as bullets: provider keys of the sk- shape, bearer headers, any
+    `key:`/`token=`-style assignment, and the values of this process's *_API_KEY variables.
+    Everything shown in chat and everything reported passes through here."""
+    global _secret_env, _secret_env_sig
+    sig = _env_sig()
+    if sig != _secret_env_sig:  # the environment changed: a key was saved, or one removed
+        parts = [re.escape(value) for name, value in os.environ.items()
+                 if name.upper().endswith(("API_KEY", "APIKEY", "TOKEN", "SECRET"))
+                 and value and len(value) >= 8]
+        _secret_env = re.compile("|".join(parts)) if parts else None
+        _secret_env_sig = sig
+    text = KEYS.sub("••••", text)
+    text = BEARER.sub("Bearer ••••", text)
+    text = ASSIGNED.sub(lambda m: m[1] + " ••••", text)
+    if _secret_env is not None:
+        text = _secret_env.sub("••••", text)
+    return text
+
+
+def _clean(text: str) -> str:
+    return ESC.sub("", MARK.sub("", str(text)))
+
+
+def write(text: str, error: bool = False) -> None:
+    """Show text in the app's output view, keys and secrets taken out."""
+    if sink is None:
+        return
+    text = _clean(text)
+    if text:
+        sink.write(redact(text), error)
+
+
+def write_md(text: str) -> None:
+    """Show a piece of the agent's reply as the markdown it is; the app renders it styled."""
+    if sink is None:
+        return
+    text = _clean(text)
+    if text.strip():
+        try:
+            sink.writeMd(redact(text))
+        except AttributeError:
+            write(text)
+
+
+def write_tool(text: str) -> None:
+    """Show a tool call as one collapsed line; the app keeps the whole text to expand it."""
+    if sink is None:
+        return
+    text = _clean(text).strip()
+    if text:
+        try:
+            sink.writeTool(redact(text))
+        except AttributeError:
+            write(text)
+
+
+def write_status(text: str) -> None:
+    """Show a status line, such as `Done ✔`, quieter than the reply around it."""
+    if sink is None:
+        return
+    text = _clean(text)
+    if text.strip():
+        try:
+            sink.writeStatus(redact(text))
+        except AttributeError:
+            write(text)
 
 _waiters: list[tuple[asyncio.Future, object]] = []  # loops waiting in read_async, with their futures
 _lock = threading.Lock()  # submit runs on the app's thread, read_async on the loop's
@@ -40,24 +125,16 @@ def _deliver(future: asyncio.Future, line: str) -> None:
         _lines.put(line)
 
 
-def write(text: str, error: bool = False) -> None:
-    """Show text in the app's output view."""
-    if sink is None:
-        return
-    text = ESC.sub("", MARK.sub("", str(text)))
-    if text:
-        sink.write(text, error)
-
-
 def echo(text: str, masked: bool = False) -> None:
     """Show what the user typed, as its own line in the accent color, at most once per line.
 
     `masked` shows bullets instead of the text: answers to secret prompts (API keys) are
-    never displayed and never logged. The app keeps the text out of crash reports either way.
+    never displayed and never logged. Key-shaped text in an ordinary message is redacted
+    too, and the app keeps the text out of crash reports either way.
     """
     if sink is None:
         return
-    shown = "••••" if masked else ESC.sub("", MARK.sub("", str(text))).strip()
+    shown = "••••" if masked else redact(_clean(text).strip())
     if not shown:
         return
     try:

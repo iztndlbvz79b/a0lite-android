@@ -161,23 +161,33 @@ def delete(name: str) -> None:
     refresh()
 
 
-# --- The user instructions: the workspace's own AGENTS.md in the user's config -------------------
+# --- The user instructions: the workspace's own AGENTS.md ---------------------------------------
 
 _instructions: Path | None = None
+_migrated = False
 
 
 def _instructions_file() -> Path:
-    """Where the user instructions live: the user's own config AGENTS.md for the workspace.
+    """Where the user instructions live: `<workspace>/.a0lite/AGENTS.md`, the documented place.
 
-    The `personal` root of the workspace is read on every turn without asking about trust,
-    and it is not part of the installation: the vendored core stays as it is.
+    The workspace carries its instructions itself, and the folder is marked trusted at
+    boot, so the agent reads them from the system prompt's <context> section from the
+    first message. The installation is untouched.
     """
-    global _instructions
-    if _instructions is None:
-        from core import paths
+    global _migrated
+    file = Path.cwd() / ".a0lite" / "AGENTS.md"
+    if not _migrated:
+        _migrated = True
+        try:  # an instructions file of an earlier build moves to the documented path
+            from core import paths
 
-        _instructions = paths.personal(Path.cwd()) / "AGENTS.md"
-    return _instructions
+            old = paths.personal(Path.cwd()) / "AGENTS.md"
+            if old.is_file() and not file.exists():
+                file.parent.mkdir(parents=True, exist_ok=True)
+                shutil.move(str(old), str(file))
+        except Exception:
+            pass
+    return file
 
 
 def instructions_read() -> str:
@@ -200,3 +210,28 @@ def instructions_reset() -> None:
     """Back to no user instructions: the file is deleted, the core prompt is untouched."""
     with suppress(OSError):
         _instructions_file().unlink()
+
+
+def ensure_workspace() -> None:
+    """The workspace is a trusted project folder, and the terminal knows its way around.
+
+    Runs after the installation is importable: trust and the `$A0LITE` variables come
+    from a0lite itself. `.a0lite` exists so the workspace qualifies as a project, and
+    AGENTS.md in it is the user's instructions, read by the agent every turn.
+    """
+    try:
+        from core import paths
+
+        project = Path.cwd()
+        (project / ".a0lite").mkdir(parents=True, exist_ok=True)
+        if paths.trust(project) is not True:
+            paths.set_trust(project, True)
+        os.environ.setdefault("A0LITE", str(paths.ROOT))
+    except Exception:
+        pass
+    try:
+        from extensions.session import folder
+
+        os.environ.setdefault("A0LITE_SESSION", str(folder()))
+    except Exception:
+        os.environ.setdefault("A0LITE_SESSION", str(Path(os.environ.get("A0LITE_HOME", "/tmp")) / "session"))

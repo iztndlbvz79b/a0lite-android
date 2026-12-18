@@ -1,0 +1,80 @@
+<h1 align="center">a0lite-android</h1>
+
+<p align="center">
+  <a href="https://developer.android.com"><img alt="Platform" src="https://img.shields.io/badge/platform-Android%208.0%2B-3ddc84?logo=android&logoColor=white"></a>
+  <a href="https://www.python.org"><img alt="Python" src="https://img.shields.io/badge/python-3.13-3776AB?logo=python&logoColor=white"></a>
+  <a href="https://chaquo.com/chaquopy/"><img alt="Chaquopy" src="https://img.shields.io/badge/Chaquopy-17.0-blue"></a>
+  <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-MIT-green"></a>
+</p>
+
+<p align="center"><strong>A real terminal AI agent, in your pocket.</strong><br>
+The complete <a href="https://github.com/agent0ai/a0lite">Agent Zero Lite</a> — a minimal, extensible, pure-Python (stdlib-only) terminal AI agent — running as a native Android app. No rewrite, no port of the agent itself: the unmodified upstream core is vendored and embedded via <a href="https://chaquo.com/chaquopy/">Chaquopy</a>, with one thin extension adapting it to Android.</p>
+
+## Features
+
+- **Full a0lite agent, unmodified** — the entire upstream core plus extensions are vendored as-is, zero Python dependencies.
+- **Native Python 3.13 on device** — embedded with the open-source Chaquopy plugin; no server, no SSH round-trip.
+- **Dark terminal-style chat UI** — a single-Activity, Java-only interface built around the agent's plain-text protocol.
+- **One new extension, minimal footprint** — `a0lite/extensions/android.py` bridges `ui.read`/`ui.write` to the chat views, shims config locking (no `fcntl` on Android), and disables the session-socket machinery (single-process app).
+- **Batteries-included agent loop** — the agent's terminal tool runs on-device via Android's toybox shell.
+
+## Quick start
+
+1. Grab the prebuilt debug APK from the [GitHub Releases](https://github.com/iztndlbvz79b/a0lite-android/releases) (~33 MB) and install it. (Or [build from source](#build-from-source).)
+2. Open **A0 Lite**.
+3. Type `/provider` and follow the plain-text prompts to pick a provider and enter your API key.
+4. Chat. `/help` lists all commands.
+
+## Build from source
+
+Requirements:
+
+- JDK 17
+- Android SDK (compileSdk 36)
+- A local Python 3.12+ (used by Chaquopy's build-time pip resolution)
+
+```bash
+git clone https://github.com/iztndlbvz79b/a0lite-android.git
+cd a0lite-android
+./gradlew :app:assembleDebug
+```
+
+The APK lands at `app/build/outputs/apk/debug/app-debug.apk` (~33 MB).
+
+Build targets both **arm64-v8a** (physical phones) and **x86_64** (emulator). Runs on Android 8.0+ (`minSdk 26`, `targetSdk 36`).
+
+## How it works
+
+```
+a0lite-android/
+├── app/src/main/java/ai/agentzero/a0lite/
+│   └── MainActivity.java      # chat UI + Chaquopy glue (single Activity)
+├── app/src/main/python/
+│   ├── a0lite/                # vendored a0lite core + extensions, unmodified
+│   │   └── extensions/
+│   │       └── android.py     # the one new extension: Android adapter
+│   └── a0lite_android/        # boot code + Java bridge
+```
+
+- `android.py` replaces `ui.read`/`ui.write` with a bridge into the app's chat views, shims config locking (Android has no `fcntl`), and disables the session-socket machinery since the app is single-process.
+- `MainActivity.java` hosts a dark terminal-style chat UI and calls into Python through Chaquopy; the agent loop runs in-process.
+- The agent's terminal tool executes Android's **toybox** shell directly on the device.
+
+## Usage
+
+- `/provider` — pick an AI provider and enter its API key (plain-text prompts, first run)
+- `/help` — list all commands
+- Everything else: just talk to the agent. It reads, writes, and runs commands through the on-device terminal tool.
+
+## Limitations
+
+- The terminal tool runs Android's **toybox** (`ls`, `cat`, `grep`, ...) — far more limited than a desktop shell; many familiar tools are missing or reduced.
+- No TUI: a0lite's terminal interface is replaced with a plain-text chat UI.
+- Releases are **debug-signed** builds.
+
+## Credits
+
+- Upstream project: [agent0ai/a0lite](https://github.com/agent0ai/a0lite) — a minimal, extensible terminal AI agent in pure Python. MIT licensed.
+- Python on Android made possible by [Chaquopy](https://chaquo.com/chaquopy/).
+
+This port is also licensed under the [MIT License](LICENSE).

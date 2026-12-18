@@ -1424,6 +1424,19 @@ public class MainActivity extends Activity {
 
     /** Settings > Provider & model: pick a provider, its fields, then its model. */
     private void providerSettings() {
+        // providers_list() needs the Python session's extensions loaded (boot.py imports
+        // a0lite.__main__ on the session thread); before that it returns an empty list.
+        // ready is set only after extensions.load, and a FAILED boot never sets it but
+        // sets sessionEnded - that case falls through so the real error is surfaced.
+        if (!ready && !sessionEnded) {
+            new android.app.AlertDialog.Builder(this)
+                    .setTitle("Provider & model")
+                    .setMessage("A0 Lite is still starting. The provider list needs the app's Python session, which loads in the first seconds after launch.")
+                    .setPositiveButton("Retry", (d, w) -> providerSettings())
+                    .setNegativeButton("Cancel", null)
+                    .show();
+            return;
+        }
         runBg(() -> {
             String json = "{\"providers\": []}";
             String failed = "";

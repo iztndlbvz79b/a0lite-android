@@ -12,6 +12,7 @@ import codecs
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import stat
@@ -714,7 +715,8 @@ def mode_section(call) -> None:
     if _mode == "plan":
         call.result["mode"] = (
             "Mode: PLAN (read-only). You may research and read files via terminal commands "
-            "(ls, cat, grep, find, head, tail, wc, du, df, ps, curl GET). You must NOT write or edit "
+            "(ls, cat, grep, find, head, tail, wc, pwd, echo, date, env, which, stat, du, df, "
+            "sort, uniq, cut, tr, basename, dirname; nothing else runs). You must NOT write or edit "
             "files, install anything, or run state-changing commands: the app blocks them and returns "
             "[Plan mode: blocked ...]. Work out a numbered plan and present it, then stop and wait. "
             "Do not attempt to work around a block; the user switches to Build when the plan is agreed.")
@@ -723,21 +725,100 @@ def mode_section(call) -> None:
                                "and run commands as they asked.")
 
 
-# What Plan mode refuses, before anything runs. A denylist of the state-changing shapes, so
-# the long tail of read-only commands still runs: this is a guard, not a sandbox.
-_PLAN_DENY = re.compile(
-    r"\brm\b|\brmdir\b|\bmv\b|\bcp\b|\bln\b|\bmkdir\b|\bmktemp\b|\btouch\b|\bchmod\b|\bchown\b|\bchgrp\b"
-    r"|\bdd\b|\bmkfs\b|\bshred\b|\btruncate\b|\bmount\b|\bumount\b|\bformat\b"
-    r"|\btee\b|\bsed\b[^|;&]*\s-i\b|\bpatch\b|\binstall\b"
-    r"|\b(pip3?|pipx|npm|pnpm|yarn|gem|cargo|composer|uv)\s+(install|add|remove|uninstall|update|upgrade|sync)\b"
-    r"|\b(apt|apt-get|apk|yum|dnf|pacman|brew|pkg|opkg)\s+(install|add|remove|purge|upgrade|update)\b"
-    r"|\bgit\s+(add|commit|push|pull|fetch|clone|checkout|switch|reset|clean|merge|rebase|stash|apply|mv|rm|tag)\b"
-    r"|\bsudo\b|\bsu\s|\bkill\b|\bpkill\b|\bkillall\b|\breboot\b|\bshutdown\b|\bpoweroff\b"
-    r"|\bnohup\b|\bsetsid\b"
-    r"|(?<![0-9&])>>?(?![$=&\d])|(?<![\w&])[12]>>?(?!\$|&|\d|=|/dev/null\b)|<<<"
-    r"|\bcurl\b[^|;&]*\s(-o\b|--output\b|-T\b|--upload-file\b|-d\b|--data\b|-F\b|--form\b"
-    r"|-X\s*(POST|PUT|DELETE|PATCH)\b|--request\s+(POST|PUT|DELETE|PATCH)\b)"
-    r"|\bwget\b(?!\s+(-O\s*-|-O-|-qO-))", re.X)
+# What Plan mode allows, before anything runs: an ALLOWLIST of read-only commands. Every
+# part of a command line (across ; | && || and newlines) must start with an allowlisted
+# name, and the shapes that let one command smuggle another in are refused outright:
+# redirection, command substitution, sh -c, eval, xargs, source, and find with -delete or
+# -exec. This is a guard, not a sandbox: it may refuse a harmless oddity, never allow harm.
+_PLAN_ALLOW = frozenset((
+    "ls", "cat", "head", "tail", "grep", "find", "wc", "pwd", "echo", "date", "env",
+    "which", "stat", "du", "df", "sort", "uniq", "cut", "tr", "basename", "dirname"))
+_PLAN_BANNED_NAMES = frozenset((
+    "sh", "bash", "ash", "eval", "xargs", "source", "tee", "exec", "nohup", "setsid",
+    "awk", "sed", "perl", "python", "python3", "timeout"))
+_ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+_PLAN_FIND_WRITE = re.compile(r"-(?:delete|exec|execdir|ok|okdir|fprintf|fprint)\b", re.I)
+
+
+def _plan_segments(command: str) -> list[str] | None:
+    """The command split on unquoted ; | && || and newlines; None when refused outright.
+
+    None means Plan mode rejects the line: unbalanced quotes, or one of the smuggling
+    shapes — an unquoted > or < (redirection), a backtick or $( (command substitution).
+    """
+    segments, current, quote, i = [], [], "", 0
+    while i < len(command):
+        ch = command[i]
+        if quote:
+            current.append(ch)
+            if ch == quote:
+                quote = ""
+            i += 1
+            continue
+        if ch in "'\"":
+            quote = ch
+            current.append(ch)
+            i += 1
+            continue
+        if ch in "<>":
+            return None  # redirection: `echo without redirection` is the rule
+        if ch == "`" or command.startswith("$(", i):
+            return None  # command substitution
+        if ch in ";|&\n":
+            if command[i:i + 2] in ("&&", "||"):
+                i += 2
+            else:
+                i += 1
+            segments.append("".join(current))
+            current = []
+            continue
+        current.append(ch)
+        i += 1
+    if quote:
+        return None
+    segments.append("".join(current))
+    return segments
+
+
+def _plan_segment_reason(segment: str) -> str | None:
+    """Why this one segment is not read-only, or None when it is."""
+    try:
+        tokens = [t for t in shlex.split(segment) if t]
+    except ValueError:
+        return "unbalanced quoting"
+    while tokens and _ASSIGN.match(tokens[0]):
+        tokens = tokens[1:]  # VAR=value prefixes change nothing
+    if not tokens:
+        return None
+    name = tokens[0].rsplit("/", 1)[-1]
+    if name == "env":  # `env` alone prints; `env CMD` runs CMD: CMD must be allowlisted too
+        rest = tokens[1:]
+        while rest and (_ASSIGN.match(rest[0]) or rest[0].startswith("-")):
+            rest = rest[1:]
+        if not rest:
+            return None
+        name = rest[0].rsplit("/", 1)[-1]
+    if name in _PLAN_BANNED_NAMES:
+        return f"{name} is not read-only"
+    if name not in _PLAN_ALLOW:
+        return f"{name} is not on the read-only allowlist"
+    if name == "find" and _PLAN_FIND_WRITE.search(segment):
+        return "find with -delete/-exec is not read-only"
+    return None
+
+
+def _plan_allow_reason(command: str) -> str | None:
+    """Why Plan mode refuses this command, or None when every part of it is read-only."""
+    segments = _plan_segments(str(command or ""))
+    if segments is None:
+        return "redirection or command substitution is refused"
+    for segment in segments:
+        reason = _plan_segment_reason(segment)
+        if reason:
+            return reason
+    if not any(segment.strip() for segment in segments):
+        return "empty command"
+    return None
 
 
 @before("extensions.tools.invoke")
@@ -751,10 +832,10 @@ def plan_guard(call) -> None:
     name = getattr(tool, "name", str(tool))
     if name in ("terminal", "bash"):
         command = str(arguments.get("command", ""))
-        found = _PLAN_DENY.search(command)
-        if found:
+        why = _plan_allow_reason(command)
+        if why:
             shown = command if len(command) <= 80 else command[:80] + "…"
-            call.result = Result(f"[Plan mode: blocked {shown} — the app is in Plan mode; switch to Build to run it.]", False)
+            call.result = Result(f"[Plan mode: blocked {shown} — {why}; switch to Build to run it.]", False)
     elif name in ("file_search", "list_dir", "web_search", "web_fetch", "tool_search"):
         pass  # read-only by construction: allowed in Plan mode
     elif name in ("text_editor", "memory"):  # only their `view` command is read-only: the tool itself blocks the rest

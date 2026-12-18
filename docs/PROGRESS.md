@@ -123,3 +123,20 @@ In progress: tools/test_android_tools.py host suite (sub-agent running).
 
 Next: test suite results, fix what fails, version bump 0.17.0/19, diff review, report,
 wait for OK before merge.
+
+Plan-mode allowlist (post-stage-K request):
+- android.py: bash/terminal in Plan mode now use an ALLOWLIST (ls, cat, head, tail, grep,
+  find, wc, pwd, echo, date, env, which, stat, du, df, sort, uniq, cut, tr, basename,
+  dirname) instead of the denylist. Every segment across ; | && || and newlines must be
+  allowlisted; refused outright: redirection (unquoted > or <), command substitution
+  (backticks, $(), pipes into tee (tee banned), sh -c, eval, xargs, source, nohup, setsid,
+  timeout, awk/sed/perl/python, find with -delete/-exec/-execdir/-ok/-okdir/-fprint, and
+  chains where any part is not allowlisted. `env CMD` requires CMD on the list; VAR=value
+  prefixes are skipped; quoting is honored (safe quoted metacharacters stay allowed).
+- The Plan-mode prompt section now names the allowlist.
+- tools/test_plan_allowlist.py: 121 checks (allowlisted commands pass; rm/cp/mv/chmod/dd/git/
+  pip/apt/kill/curl/wget/awk/sed/perl/python, redirection, tee, substitution, sh -c, eval,
+  xargs, source, find writes, mixed chains, and quoting/whitespace tricks all blocked in
+  Plan mode; safe quoting allowed; block verified through the real invoke hook).
+- All suites pass: plan_allowlist (121), android_tools (68), android_surfaces, connectors
+  (72), history (13), host_tests. assembleDebug exit=0. Not merged to main; no release.

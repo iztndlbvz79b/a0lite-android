@@ -544,6 +544,17 @@ def tools_set_enabled(name, on) -> str:
         return '{"ok": false, "error": "%s"}' % str(e).replace('"', "'")
 
 
+def tools_set_permission(name, mode) -> str:
+    """Settings > Tools: a tool's permission (allow / ask / deny)."""
+    try:
+        from extensions import android_tools as at
+
+        at.set_permission(str(name), str(mode))
+        return '{"ok": true}'
+    except Exception as e:
+        return '{"ok": false, "error": "%s"}' % str(e).replace('"', "'")
+
+
 def tools_search_config(backend, url) -> str:
     """Settings > Tools: the web_search backend (brave / searxng / none) and its URL."""
     try:
@@ -553,9 +564,11 @@ def tools_search_config(backend, url) -> str:
         said = core_config.load().get("tools", {})
         said = dict(said) if isinstance(said, dict) else {}
         old = said.get("web_search")
-        entry = {"backend": str(backend or ""), "url": str(url or "")}
-        if isinstance(old, dict) and "enabled" in old:  # keep the on/off switch set in Settings > Tools
-            entry["enabled"] = bool(old["enabled"])
+        entry = dict(old) if isinstance(old, dict) else {}
+        if isinstance(old, bool):  # keep the on/off switch saved in Settings > Tools
+            entry["enabled"] = old
+        entry["backend"] = str(backend or "")
+        entry["url"] = str(url or "")
         said["web_search"] = entry
         core_config.save({"tools": said})
         return '{"ok": true, "key_set": %s}' % ("true" if at.search_key() else "false")
@@ -952,7 +965,7 @@ JAVA_SURFACE = ("submit", "start", "reattach", "chat_busy", "new_chat", "set_thi
                 "connectors_library", "connectors_library_detail", "connectors_install",
                 "connectors_oauth_start", "connectors_oauth_callback", "connectors_oauth_status",
                 "connectors_oauth_credentials",
-                "tools_overview", "tools_set_enabled", "tools_search_config",
+                "tools_overview", "tools_set_enabled", "tools_set_permission", "tools_search_config",
                 "tools_search_key", "memory_files", "memory_read", "memory_write",
                 "memory_delete", "memory_clear",
                 "subagent_list", "subagent_transcript", "subagent_cancel",

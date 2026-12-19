@@ -61,6 +61,13 @@ allow-for-chat). Blocked in Plan mode.
 
 \* schema estimates; live per-tool numbers are in Settings > Tools (bytes/4 heuristic).
 
+The Policy column shows the defaults: each tool's row in Settings > Tools also has a
+permission choice of Allow (runs at once), Ask (the Allow card first, once per chat;
+code_execution asks every run) or Deny (its calls are refused). Saved per tool as
+`tools.<name>.permission` in the config, beside the on/off switch. Subagents run as many
+at once as the model asks for (no fixed concurrency cap); only the turns per child
+(MAX_TURNS) and its time limit apply.
+
 Existing mechanisms kept: the terminal tool (unchanged), MCP connectors, Skills, attachments
 and file cards; permission prompts use the same card as connectors; all tool arguments,
 results, cards, history and crash output pass through `bridge.redact`.

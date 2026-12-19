@@ -21,6 +21,7 @@ import threading
 import time
 import urllib.parse
 import urllib.request
+from contextvars import ContextVar
 from html import unescape
 from pathlib import Path
 
@@ -48,6 +49,8 @@ _ASK_ONCE = {"bash", "web_fetch", "web_search", "memory"}  # policy: ask once pe
 _SUBAGENT_ASK = {"bash": "subagent_bash", "apply_patch": "subagent_apply_patch",
                  "terminal": "subagent_terminal"}  # extra tools a subagent may be given: separate grants
 _ASK_KEYS = _ASK_ONCE | set(_SUBAGENT_ASK.values())
+_PERMISSIONS = ("allow", "ask", "deny")  # Settings > Tools: run freely, show the Allow card, refuse
+_OWN_ASK = {"bash", "web_fetch", "web_search", "memory", "code_execution"}  # ask inside, with their own arguments
 _CONFIG_DEFAULTS = {  # Settings > Tools: name -> (default on?, one-line description, status)
     "bash": (True, "Run commands in a persistent shell", "ready"),
     "text_editor": (True, "View, create and edit files", "ready"),
@@ -95,6 +98,49 @@ def set_enabled(name: str, on: bool) -> None:
         said[name] = {"backend": "", "url": "", "enabled": bool(on)}
     else:
         said[name] = bool(on)
+    config.save({"tools": said})
+
+
+def _owner(name: str) -> str:
+    """The Settings > Tools row an approval key belongs to."""
+    name = str(name)
+    if name.startswith("code_execution"):
+        return "code_execution"
+    if name == "text_editor_overwrite":
+        return "text_editor"
+    if name in _SUBAGENT_ASK.values() or name.startswith("subagent_"):
+        return "subagent"
+    return name
+
+
+def permission(name: str) -> str:
+    """A tool's permission in Settings > Tools: allow (runs straight away), ask (the Allow
+    card first) or deny (refused). Without a saved choice the earlier policies hold: the
+    tools that asked once per chat, code_execution, a subagent's extra tools and big text
+    overwrites ask; the rest run freely."""
+    entry = _tools_cfg().get(_owner(name))
+    said = entry.get("permission") if isinstance(entry, dict) else None
+    if said in _PERMISSIONS:
+        return said
+    if name in _ASK_KEYS or name == "text_editor_overwrite" or str(name).startswith("code_execution"):
+        return "ask"
+    return "allow"
+
+
+def set_permission(name: str, mode: str) -> None:
+    """Save a tool's permission, keeping its switch and what else its entry holds (web_search's backend and url)."""
+    mode = str(mode or "").strip().lower()
+    if mode not in _PERMISSIONS:
+        raise ValueError(f"unknown permission: {mode}")
+    said = dict(_tools_cfg())
+    mine = said.get(name)
+    if isinstance(mine, dict):
+        said[name] = {**mine, "permission": mode}
+    else:
+        entry = {"enabled": enabled(name), "permission": mode}
+        if name == "web_search":  # the same shape the search setup reads
+            entry.update({"backend": "", "url": ""})
+        said[name] = entry
     config.save({"tools": said})
 
 
@@ -174,14 +220,22 @@ def _memory_root() -> Path:
 
 _allowed_chat: set[str] = set()  # tools the user allowed for the rest of this chat
 _pending: dict[str, tuple[asyncio.Future, str]] = {}  # asks the app has not answered yet
+_APPROVED: ContextVar[str] = ContextVar("tools_approved", default="")  # row whose permission this call already settled
 PERMISSION_TIMEOUT = 120.0
 
 
 async def ask_once(name: str, arguments: dict, readonly: bool = False) -> bool:
-    """Ask the app the first time a tool is used in this chat; overwrites of big or
-    attached files always ask. With nobody to ask (headless bench) the ask is skipped,
+    """Ask the app before a tool runs, as Settings > Tools says for it: allow runs at once,
+    deny is refused, ask shows the Allow card once per chat (code_execution and big text
+    overwrites ask every time). With nobody to ask (headless bench) the ask is skipped,
     so host tests can call the tools directly."""
-    if name not in _ASK_KEYS or name in _allowed_chat or bridge.sink is None:
+    mode = permission(name)
+    if mode == "allow":
+        return True
+    if mode == "deny":
+        return False
+    owner = _owner(name)
+    if bridge.sink is None or name in _allowed_chat or _APPROVED.get() == owner:
         return True
     request_id = f"tperm{int(time.time() * 1000) % 1_000_000}"
     future: asyncio.Future = asyncio.get_running_loop().create_future()
@@ -206,7 +260,7 @@ def answer_permission(request_id: str, decision: str) -> str:
         return json.dumps({"ok": False})
     future, name = entry
     said = str(decision)
-    if said == "chat":
+    if said == "chat" and _owner(name) != "code_execution":
         _allowed_chat.add(name)  # the rest of this chat (never for code_execution: it asks every run)
     allowed = said in ("once", "chat")
 
@@ -225,6 +279,41 @@ def answer_permission(request_id: str, decision: str) -> str:
 def subagent_ask_key(tool: str) -> str:
     """The approval key a subagent's extra tool asks under: one per tool, kept apart from the parent's own."""
     return _SUBAGENT_ASK.get(tool, f"subagent_{tool}")
+
+
+def mark_approved(name: str):
+    """Settle the permission of the call running now (a subagent approved under its own key); returns a token."""
+    return _APPROVED.set(_owner(name))
+
+
+def unmark_approved(token) -> None:
+    """Undo `mark_approved` once that call is over."""
+    _APPROVED.reset(token)
+
+
+@wrap("extensions.tools.invoke")
+async def permission_gate(call, proceed):
+    """Settings > Tools permissions for every tool call: deny refuses it; ask shows the Allow
+    card first, except for the tools that ask inside with their own arguments."""
+    try:
+        tool = call.args[0]
+        arguments = call.args[1] if len(call.args) > 1 else call.kwargs.get("arguments", {})
+        name = str(getattr(tool, "name", "") or "")
+    except Exception:
+        return await proceed()
+    mode = permission(name)
+    if mode == "deny":
+        return Result(f"Error: the {name} tool is denied in Settings > Tools.", False)
+    if mode == "ask" and name not in _OWN_ASK and _owner(name) not in _OWN_ASK:
+        if not await ask_once(name, arguments if isinstance(arguments, dict) else {},
+                              readonly=name in _READONLY):
+            return Result(f"Error: the user declined the {name} tool.", False)
+        token = _APPROVED.set(_owner(name))
+        try:
+            return await proceed()
+        finally:
+            _APPROVED.reset(token)
+    return await proceed()
 
 
 @before("extensions.agent.restart")
@@ -1118,13 +1207,14 @@ def tools_overview() -> str:
             state = "ready" if search.get("backend") else "needs setup"
         if name in ("memory", "code_execution") and not on:
             state = "off"
+        mode = permission(name)
+        policy = {"allow": "allowed", "deny": "denied"}.get(mode) or (
+            "ask every time" if _owner(name) == "code_execution" else "ask once per chat")
         rows.append({"name": name, "on": on, "description": description, "status": state,
-                     "policy": ("ask every time" if name == "code_execution"
-                                else "ask once per chat" if name in _ASK_ONCE else "allowed"),
-                     "tokens": per.get(name, 0)})
+                     "permission": mode, "policy": policy, "tokens": per.get(name, 0)})
     for name, why in _NOT_AVAILABLE:
         rows.append({"name": name, "on": False, "description": why, "status": "not available",
-                     "policy": "-", "tokens": 0})
+                     "permission": "", "policy": "-", "tokens": 0})
     return json.dumps({"tools": rows, "total_tokens": _estimate(schemas), "deferred": sorted(_deferred),
                        "search_key_set": bool(search_key()),
                        "search_backend": search.get("backend", ""),

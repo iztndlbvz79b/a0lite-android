@@ -2024,7 +2024,9 @@ public class MainActivity extends Activity {
             toolsList.addView(hintRow("No tools to show yet. They appear once the app has started."));
         }
         TextView note = new TextView(this);
-        note.setText("code_execution is not a sandbox: model-written code runs with the app's own "
+        note.setText("Permissions: Allow runs a tool at once, Ask shows the Allow card first "
+                + "(once per chat; code_execution asks every run), Deny refuses its calls. "
+                + "code_execution is not a sandbox: model-written code runs with the app's own "
                 + "permissions and is confirmed with the full code on every run. computer use and "
                 + "image generation are not available on Android. Every tool passes through secret "
                 + "redaction; in Plan mode only read-only tools run.");
@@ -2068,8 +2070,7 @@ public class MainActivity extends Activity {
             head.addView(onSwitch);
         }
         row.addView(head);
-        String sub = t.optString("description") + " · " + status
-                + " · " + t.optString("policy");
+        String sub = t.optString("description") + " · " + status;
         int tokens = t.optInt("tokens", 0);
         if (tokens > 0) {
             sub = sub + String.format(java.util.Locale.US, " · about %d tokens", tokens);
@@ -2080,6 +2081,60 @@ public class MainActivity extends Activity {
         line.setTextSize(12);
         line.setSingleLine(false);
         row.addView(line);
+        if (!"not available".equals(status)) {
+            String perm = t.optString("permission", "");
+            if (perm.isEmpty()) { // older overview JSON without the field: read the policy text
+                String pol = t.optString("policy", "");
+                perm = "denied".equals(pol) ? "deny" : pol.startsWith("ask") ? "ask" : "allow";
+            }
+            final String current = perm;
+            LinearLayout permRow = new LinearLayout(this);
+            permRow.setOrientation(LinearLayout.HORIZONTAL);
+            permRow.setGravity(android.view.Gravity.CENTER_VERTICAL);
+            permRow.setPadding(0, dip(4), 0, 0);
+            TextView permLabel = new TextView(this);
+            permLabel.setText("Permission");
+            permLabel.setTextColor(MUTED_COLOR());
+            permLabel.setTextSize(11);
+            LinearLayout.LayoutParams labelSize = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            labelSize.rightMargin = dip(8);
+            permRow.addView(permLabel, labelSize);
+            String[][] choices = {{"allow", "Allow"}, {"ask", "Ask"}, {"deny", "Deny"}};
+            for (String[] choice : choices) {
+                final String mode = choice[0];
+                boolean selected = mode.equals(current);
+                TextView chip = new TextView(this);
+                chip.setText(choice[1]);
+                chip.setTextSize(12);
+                chip.setTextColor(selected ? TEXT_COLOR() : MUTED_COLOR());
+                chip.setPadding(dip(12), 0, dip(12), 0);
+                chip.setGravity(android.view.Gravity.CENTER_VERTICAL);
+                GradientDrawable pill = new GradientDrawable();
+                pill.setCornerRadius(dip(15));
+                pill.setColor(selected ? Theme.ACCENT_SOFT : CARD_BG());
+                pill.setStroke(dip(1), STROKE());
+                chip.setBackground(pill);
+                chip.setContentDescription(choice[1] + " " + name + " tool calls");
+                chip.setOnClickListener(v -> {
+                    if (mode.equals(current)) {
+                        return;
+                    }
+                    runBg(() -> {
+                        try {
+                            boot.callAttr("tools_set_permission", name, mode);
+                        } catch (Exception ignored) {
+                        }
+                        runUi(this::refreshTools);
+                    });
+                });
+                LinearLayout.LayoutParams chipSize = new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT, dip(30));
+                chipSize.rightMargin = dip(8);
+                permRow.addView(chip, chipSize);
+            }
+            row.addView(permRow);
+        }
         if ("web_search".equals(name)) {
             row.setOnClickListener(v -> searchSetup());
         }

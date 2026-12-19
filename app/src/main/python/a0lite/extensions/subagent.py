@@ -2,9 +2,9 @@
 
 A child is given the built-in core instructions and the task, nothing else: no conversation
 history, no system sections. It runs as an asyncio task of its own (the parent awaits it,
-the event loop stays free), at most MAX_CONCURRENT at once per chat, for MAX_TURNS requests
-or TIMEOUT seconds, and only its final summary (capped at SUMMARY_CAP characters) goes back
-to the parent model: never the transcript. A child can call no subagent of its own.
+the event loop stays free), as many at once per chat as the model asks for, for MAX_TURNS
+requests or TIMEOUT seconds, and only its final summary (capped at SUMMARY_CAP characters)
+goes back to the parent model: never the transcript. A child can call no subagent of its own.
 
 Child tools: read-only by default (`file_search`, `list_dir`, `text_editor` view only,
 `web_fetch`); `bash`, `apply_patch` and `terminal` only when the parent names them, and
@@ -29,7 +29,6 @@ from . import chat, llm, tools
 
 MAX_TURNS = 15
 TIMEOUT = 120.0
-MAX_CONCURRENT = 2
 SUMMARY_CAP = 2_000
 TRANSCRIPT_CAP = 20_000
 READ_TOOLS = ("file_search", "list_dir", "text_editor", "web_fetch")
@@ -201,16 +200,20 @@ async def _invoke(record: dict, names: list[str], call: dict) -> str:
             {"subagent": record.get("id", ""), "tool": name,
              "arguments": json.dumps(arguments, ensure_ascii=True)[:1500]})
         if not allowed:
-            return "Error: the user did not allow this tool for a subagent."
+            return f"Error: the user did not allow this tool for a subagent."
     found = tools.list_tools().get(name)
     if found is None:
         return f"Error: the tool {name!r} is not available."
+    token = android_tools.mark_approved(name) if name in EXTRA_TOOLS else None
     try:
         result = await tools.invoke(found, arguments)
     except asyncio.CancelledError:
         raise
     except Exception as e:
         return f"Error: {e}"
+    finally:
+        if token is not None:
+            android_tools.unmark_approved(token)
     text = result.text if isinstance(result, tools.Result) else str(result)
     return tools.shorten(text)
 
@@ -304,9 +307,6 @@ async def delegate(task: str, extra_tools=None) -> str | tools.Result:
         _running[chat_id] = running
     else:
         _running.pop(chat_id, None)
-    if len(running) >= MAX_CONCURRENT:
-        return tools.Result(f"Error: {MAX_CONCURRENT} subagents are already running in this chat; "
-                            "wait for one to finish or cancel it first.", False)
     names, error = _choose_tools(extra_tools)
     if error:
         return tools.Result(error, False)

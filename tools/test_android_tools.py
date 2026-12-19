@@ -534,11 +534,122 @@ def part13():
         at._allowed_chat.clear()
 
 
+# (14) Settings > Tools permissions: allow / ask / deny per tool
+def part14():
+    config.forget("tools")  # start from the defaults
+    check("14 defaults keep the old policies",
+          at.permission("bash") == "ask" and at.permission("text_editor") == "allow"
+          and at.permission("code_execution_123") == "ask"
+          and at.permission("subagent_bash") == "ask"
+          and at.permission("subagent") == "allow",
+          [at.permission(n) for n in ("bash", "text_editor", "code_execution_123", "subagent_bash", "subagent")])
+    rows = {row["name"]: row for row in json.loads(at.tools_overview())["tools"]}
+    check("14 overview reports each tool's permission",
+          rows["bash"]["permission"] == "ask" and rows["text_editor"]["permission"] == "allow"
+          and rows["code_execution"]["permission"] == "ask" and rows["memory"]["permission"] == "ask",
+          {k: rows[k].get("permission") for k in ("bash", "text_editor", "code_execution", "memory")})
+    at.set_permission("bash", "deny")
+    check("14 deny is refused even with nobody to ask",
+          at.permission("bash") == "deny" and run(at.ask_once("bash", {"command": "x"})) is False)
+    at.set_permission("bash", "allow")
+    check("14 allow runs without asking",
+          run(at.ask_once("bash", {"command": "x"})) is True and at.enabled("bash") is True)
+    at.set_enabled("bash", False)
+    check("14 the switch and the permission keep each other",
+          at.enabled("bash") is False and at.permission("bash") == "allow")
+    at.set_permission("bash", "ask")
+    check("14 set_permission keeps the switch",
+          at.enabled("bash") is False and at.permission("bash") == "ask")
+    at.set_enabled("bash", True)
+    at.set_permission("web_search", "deny")
+    check("14 web_search keeps its shape with a permission",
+          at.permission("web_search") == "deny" and at.enabled("web_search") is False
+          and isinstance(config.load()["tools"]["web_search"], dict))
+    at.set_enabled("web_search", True)
+    check("14 the switch turns web_search on without losing its permission",
+          at.enabled("web_search") is True and at.permission("web_search") == "deny")
+
+    asks = []
+
+    class Sink:
+        def permissionRequest(self, request_id, connector, tool, arguments, readonly=False):
+            asks.append((tool, readonly))
+            at.answer_permission(request_id, "once")
+
+        def __getattr__(self, name):
+            return lambda *a, **k: None
+
+    async def fake_run(**kwargs):
+        return "ran"
+
+    fake = tools.Tool("file_search", "s", {"type": "object", "properties": {}}, fake_run)
+    config.save({"tools": {"file_search": {"enabled": True, "permission": "ask"}}})
+    real_sink = bridge.sink
+    try:
+        bridge.sink = Sink()
+        at._allowed_chat.clear()
+        said = run(tools.invoke(fake, {"query": "x"}))
+        check("14 ask on a tool without its own card shows the Allow card",
+              said == "ran" and asks == [("file_search", True)], (said, asks))
+        again = run(tools.invoke(fake, {"query": "x"}))
+        check("14 'once' does not grant the rest of the chat", again == "ran" and len(asks) == 2, asks)
+        at.set_permission("file_search", "deny")
+        blocked = run(tools.invoke(fake, {"query": "x"}))
+        check("14 deny blocks the call through invoke",
+              getattr(blocked, "text", "").startswith("Error:") and "denied" in getattr(blocked, "text", ""), blocked)
+    finally:
+        bridge.sink = real_sink
+        config.forget("tools")
+
+
+# (15) subagents run as many at once as the model asks for (no cap of 2)
+def part15():
+    from extensions import chat as chat_mod
+    from extensions import subagent as subagent_mod
+
+    check("15 no concurrency cap constant remains", not hasattr(subagent_mod, "MAX_CONCURRENT"))
+    real_child, real_meta = subagent_mod._child, dict(chat_mod.meta)
+    started = []
+
+    async def scenario():
+        gate = asyncio.Event()
+
+        async def fake_child(record, names):
+            started.append(record["id"])
+            await gate.wait()
+            record["status"] = "done"
+            record["summary"] = "summary of " + record["task"]
+            return record["summary"]
+
+        subagent_mod._child = fake_child
+        tasks = [asyncio.create_task(subagent_mod.delegate(f"task {i}")) for i in range(4)]
+        for _ in range(400):
+            if len(started) >= 4:
+                break
+            await asyncio.sleep(0.005)
+        counts = len(started)
+        gate.set()
+        got = await asyncio.gather(*tasks)
+        return counts, got
+
+    try:
+        chat_mod.meta.clear()
+        counts, got = run(scenario())
+        check("15 four subagents run at once", counts == 4, counts)
+        check("15 every summary comes back",
+              [text(r) for r in got] == [f"summary of task {i}" for i in range(4)], got)
+    finally:
+        subagent_mod._child = real_child
+        subagent_mod._detached.clear()
+        subagent_mod._running.clear()
+        chat_mod.meta.update(real_meta)
+
+
 def main():
     global failures
     parts = [(1, part1), (2, part2), (3, part3), (4, part4), (5, part5), (6, part6),
              (7, part7), (8, part8), (9, part9), (10, part10), (11, part11), (12, part12),
-             (13, part13)]
+             (13, part13), (14, part14), (15, part15)]
     for num, fn in parts:
         pre = failures
         try:

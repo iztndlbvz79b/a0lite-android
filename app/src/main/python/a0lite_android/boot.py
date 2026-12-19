@@ -708,6 +708,9 @@ def provider_fields(name) -> str:
             fields.append({"field": field_name, "secret": secret,
                            "label": field_name.replace("_", " "), "set": bool(os.environ.get(value[1:])) if secret else bool(value),
                            "value": "" if secret else value})
+        if entry.get("description") == "Custom gateway":
+            fields.append({"field": "auth", "label": "Authentication", "secret": False,
+                           "set": True, "value": entry.get("auth", "bearer")})
         return json.dumps({"fields": fields})
     except Exception as e:
         return '{"fields": [], "error": "%s"}' % str(e).replace('"', "'")
@@ -737,6 +740,10 @@ def provider_apply(name, values) -> str:
             if provider is None:
                 return '{"ok": false, "error": "unknown provider"}'
             given = json.loads(str(values or "{}"))
+            if "auth" in given and given["auth"] not in ("bearer", "x-api-key", "api-key"):
+                return json.dumps({"ok": False, "error": "unsupported authentication method"})
+            if "url" in given:
+                given["url"] = llm.gateway_url(str(given["url"]))
             new_key = None
             if "api" in given and str(given["api"]).strip():
                 api_value = str(given["api"]).strip()
@@ -755,7 +762,7 @@ def provider_apply(name, values) -> str:
                     core_config.save({"providers": {provider.name: {field_name: value}}})
                     setattr(provider, field_name, value)  # the live provider keeps up
             if "key" in given and str(given["key"]).strip():
-                key = str(given["key"]).strip()
+                key = llm.clean_key(str(given["key"]))
                 if provider.key.startswith("$"):
                     core_config.set_env(provider.key[1:], key)
                 else:
@@ -764,6 +771,8 @@ def provider_apply(name, values) -> str:
                 api_value = str(given["api"]).strip()
                 core_config.save({"providers": {provider.name: {"api": api_value}}})
                 provider.api = api_value  # the live provider keeps up
+            if "auth" in given:
+                core_config.save({"providers": {provider.name: {"auth": given["auth"]}}})
             core_config.save({"providers": {provider.name: {"key": new_key if new_key else provider.key}}})
             if new_key:
                 provider.key = new_key
@@ -812,6 +821,8 @@ def models_list(name) -> str:
                     if getattr(provider, "api", "chat") == "chat":  # OpenRouter-shaped lists carry pricing
                         try:
                             rows = await asyncio.wait_for(llm.catalog(provider), 30)
+                        except llm.AuthenticationError:
+                            raise
                         except Exception:
                             rows = None
                     if rows is not None:
@@ -822,7 +833,11 @@ def models_list(name) -> str:
                         free = [mid for mid in ids if str(mid).lower().endswith(":free")]
                 future.set_result(json.dumps({"models": list(ids), "free": free}))
             except Exception as e:
-                future.set_result(json.dumps({"models": [], "free": [], "error": "%s: %s" % (type(e).__name__, e)}))
+                from extensions import llm
+
+                future.set_result(json.dumps({"models": [], "free": [],
+                    "error": "%s: %s" % (type(e).__name__, e),
+                    "auth_error": isinstance(e, llm.AuthenticationError)}))
 
         asyncio.ensure_future(job())
 
@@ -868,7 +883,7 @@ def model_set(model_id) -> str:
         return '{"ok": false, "error": "%s: %s"}' % (type(e).__name__, str(e).replace('"', "'"))
 
 
-def gateway_add(title, url, api, key) -> str:
+def gateway_add(title, url, api, key, auth="bearer") -> str:
     """Add a named custom gateway provider and make it current; JSON only, never a crash.
 
     `title` is the display name and yields the provider's slug (lowercase [a-z0-9_-]*),
@@ -908,6 +923,8 @@ def gateway_add(title, url, api, key) -> str:
                 return fail("the base URL has no host")
             if clean_api not in ("chat", "anthropic", "responses"):
                 return fail("the protocol must be chat, anthropic or responses")
+            if str(auth) not in ("bearer", "x-api-key", "api-key"):
+                return fail("unsupported authentication method")
             from core import config as core_config
 
             if live:
@@ -916,11 +933,13 @@ def gateway_add(title, url, api, key) -> str:
                 from extensions import llm
             if slug in llm.providers():
                 return fail("a provider named %s already exists" % slug)
+            base_url = llm.gateway_url(clean_url)  # validate before persisting any credential
             env_name = re.sub(r"\W", "_", slug).upper() + "_API_KEY"
             if clean_key:
-                core_config.set_env(env_name, clean_key)
+                core_config.set_env(env_name, llm.clean_key(clean_key))
             core_config.save({"providers": {slug: {
-                "title": clean_title, "description": "Custom gateway", "url": clean_url,
+                "title": clean_title, "description": "Custom gateway", "url": base_url,
+                "auth": str(auth),
                 "api": clean_api, "ask": ["url"], "key": "$" + env_name,
                 "placement": "last"}}})
             if live:

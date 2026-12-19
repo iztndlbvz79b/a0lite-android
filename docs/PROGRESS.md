@@ -361,3 +361,11 @@ FIX: `boot.start()` called `manage.ensure_workspace()` before `extensions.load()
 TESTS: `tools/emoji_lint.py` OK, `tools/test_library_ui.py` PASS (startup order and Android-safe trust acceptance checks), `tools/test_android_surfaces.py` PASS, `tools/test_android_tools.py` PASS (111), `:app:assembleDebug` and `:app:assembleRelease` exit=0.
 NOT RUN HERE (phone checklist): on clean app data, launch and confirm the private workspace trust prompt no longer appears; if another untrusted folder is present, accept choice 1 and confirm A0 Lite stays open, trusts it, and shows the reopen note.
 
+## v0.20.20 (versionCode 62) - Keep jelly motion on controls and repair gateway auth
+FIX: the v0.20.19 activity-wide touch handler treated selectable chat text and browser content as spring targets, and chat/activity blocks used the same overshoot entrance as controls. Press feedback now applies only to compact buttons, chips and icons; selectable text, WebView content, large panels and scroll gestures stay steady. Chat blocks and activity groups no longer animate on arrival.
+
+FIX: gateway credentials are normalized (quotes, whitespace and an accidental `Bearer` prefix are removed), base URLs accept a pasted endpoint but store only the API root, and custom gateways can choose Bearer, `x-api-key`, or `api-key` authentication. HTTP 401/403 model-list failures are classified as authentication failures, are not retried, and show Edit settings / Retry instead of presenting the error as a model-list problem.
+
+TESTS: `tools/emoji_lint.py` OK, `tools/test_library_ui.py` PASS, `tools/test_android_surfaces.py` PASS, `tools/test_gateway_requests.py` PASS (3 tests), `:app:assembleDebug` and `:app:assembleRelease` PASS.
+NOT RUN HERE (phone checklist): swipe through Chat, Browser and long settings pages to confirm no content bounce; add an Astra/OpenAI-compatible gateway, choose Bearer or the gateway's documented header, verify `/models`, then send a short request.
+

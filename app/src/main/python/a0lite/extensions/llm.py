@@ -30,6 +30,47 @@ class Unavailable(RuntimeError):
     """The provider did not answer but may later: no connection, a timeout, a rate limit, an error of its server."""
 
 
+class AuthenticationError(RuntimeError):
+    """The server rejected the credentials; choosing another model cannot repair this."""
+
+    def __init__(self, provider, status, response_body=""):
+        self.status = status
+        try:
+            code = json.loads(response_body).get("code", "")
+        except (ValueError, AttributeError):
+            code = ""
+        hint = " The INVALID_API_KEY code usually means the gateway expects its x-api-key header; "
+        hint += "select x-api-key in Authentication settings and retry." if code == "INVALID_API_KEY" else ""
+        detail = f" ({code})" if code and re.fullmatch(r"[A-Za-z0-9_-]{1,64}", str(code)) else ""
+        super().__init__(f"{provider.name} rejected authentication (HTTP {status}{detail}). Check the API key, "
+                         f"base URL and authentication method in provider settings.{hint}")
+
+
+def clean_key(value: str) -> str:
+    """Accept a pasted bearer value or a quoted key without changing the token itself."""
+    value = value.strip()
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in (chr(34), chr(39)):
+        value = value[1:-1].strip()
+    return re.sub(r"^Bearer\s+", "", value, count=1, flags=re.I).strip()
+
+
+def gateway_url(value: str) -> str:
+    """Keep the supplied API prefix, accepting a pasted endpoint as well as a base URL."""
+    from urllib.parse import urlsplit, urlunsplit
+
+    parsed = urlsplit(value.strip())
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise ValueError("the base URL must start with http:// or https:// and have a host")
+    if parsed.username is not None or parsed.password is not None or parsed.query or parsed.fragment:
+        raise ValueError("use a base URL without credentials, query parameters or a fragment")
+    path = parsed.path.rstrip("/")
+    for endpoint in ("/chat/completions", "/responses", "/messages", "/models"):
+        if path.endswith(endpoint):
+            path = path[:-len(endpoint)]
+            break
+    return urlunsplit((parsed.scheme, parsed.netloc, path, "", ""))
+
+
 LOST = (Unavailable, OSError, http.client.HTTPException)  # also a connection that broke while the reply came
 
 
@@ -89,8 +130,13 @@ def current() -> tuple[Provider, str]:
 @extensible
 def auth(provider: Provider) -> dict[str, str]:
     """The headers that carry the provider's key: a bearer token; none without a key."""
-    key = config.resolve(provider.key)
-    return {"Authorization": f"Bearer {key}"} if key else {}
+    key = clean_key(config.resolve(provider.key))
+    method = config.load().get("providers", {}).get(provider.name, {}).get("auth", "bearer")
+    if method not in ("bearer", "x-api-key", "api-key"):
+        raise ValueError("unsupported authentication method")
+    if not key:
+        return {}
+    return {"Authorization": f"Bearer {key}"} if method == "bearer" else {method: key}
 
 
 def _http_header_value(value):
@@ -121,6 +167,10 @@ def fetch(provider: Provider, path: str, body: dict | None = None, timeout: int 
     try:
         return urllib.request.urlopen(urllib.request.Request(provider.url.rstrip("/") + path, data, headers), timeout=timeout)
     except urllib.error.HTTPError as e:
+        if e.code in (401, 403):
+            with e:
+                response_body = e.read(500).decode(errors="replace")
+                raise AuthenticationError(provider, e.code, response_body) from None
         kind = Unavailable if passing(e.code) else RuntimeError
         with e:
             raise kind(f"{provider.name} answered {e.code}: {e.read(500).decode(errors='replace').strip()}") from None

@@ -51,12 +51,16 @@ async def models(call: Call) -> None:
         with await asyncio.to_thread(llm.fetch, provider, "/models?limit=1000") as response:
             call.result = sorted(model["id"] for model in json.load(response)["data"])
         return
+    except llm.AuthenticationError:
+        raise  # correcting the key/header is required; another list request cannot help
     except Exception:
         pass  # the limit parameter refused, or the shape is not the list it should be: ask plainly
     try:
         with await asyncio.to_thread(llm.fetch, provider, "/models") as response:
             data = json.load(response).get("data") or []
         call.result = sorted(model["id"] for model in data if isinstance(model, dict) and model.get("id"))
+    except llm.AuthenticationError:
+        raise
     except Exception as e:
         raise RuntimeError(f"{provider.name} listed no models ({e}): type the model id instead") from None
     if not call.result:

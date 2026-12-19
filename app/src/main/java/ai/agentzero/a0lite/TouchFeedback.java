@@ -64,6 +64,13 @@ final class TouchFeedback extends View {
         paint.setStyle(Paint.Style.FILL);
     }
 
+    void cancel() {
+        if (animator != null) animator.cancel();
+        animator = null;
+        progress = 1f;
+        invalidate();
+    }
+
     private static int withAlpha(int color, float alpha) {
         int a = Math.min(255, Math.max(0, Math.round(255f * alpha)));
         return (color & 0x00ffffff) | (a << 24);

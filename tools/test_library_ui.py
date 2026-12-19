@@ -243,11 +243,23 @@ def part_settings_visual():
 
 
 def part_jelly_touch_feedback():
-    """Jelly entrances and tap halos are app-wide and respect Reduced motion."""
+    """Spring feedback stays on compact controls; content and drags stay steady."""
     motion = read("app/src/main/java/ai/agentzero/a0lite/Motion.java")
     touch = read("app/src/main/java/ai/agentzero/a0lite/TouchFeedback.java")
-    check("jelly entrance and release use overshoot easing",
-          "OvershootInterpolator" in motion and "setInterpolator(JELLY)" in motion)
+    entrance = motion.split("static void enter(", 1)[1].split("static void press(", 1)[0]
+    check("entrances never scale or overshoot content",
+          "setInterpolator(JELLY)" not in entrance and "setScaleX(0.97f)" not in entrance
+          and "setInterpolator(EASE)" in entrance)
+    check("content excluded from press feedback",
+          "view instanceof android.webkit.WebView" in motion
+          and "text.isTextSelectable()" in motion and "text.getMovementMethod()" in motion
+          and "view.getHeight() <= dp(view, 64)" in motion)
+    check("chat blocks have no entrance motion",
+          "Motion.enter(view, 8, Motion.ENTRANCE)" not in MAIN
+          and "Motion.enter(openGroup" not in MAIN)
+    check("scroll and multitouch cancel press without a bounce",
+          "getScaledTouchSlop()" in MAIN and "ACTION_POINTER_DOWN" in MAIN
+          and "Motion.cancelPress(touchTarget)" in MAIN and "touchFeedback.cancel()" in MAIN)
     check("global touch halo pulses at the pointer and fades away",
           "touchFeedback.pulse(x, y)" in MAIN and "canvas.drawCircle(x, y" in touch
           and "setDuration(420)" in touch)

@@ -54,10 +54,10 @@ final class Motion {
         }
         view.setAlpha(0f);
         view.setTranslationY(dp(view, fromYDp));
-        view.setScaleX(0.97f);
-        view.setScaleY(0.97f);
-        view.animate().alpha(1f).translationY(0f).scaleX(1f).scaleY(1f).setDuration(ms)
-                .setInterpolator(JELLY).start();
+        view.setScaleX(1f);
+        view.setScaleY(1f);
+        view.animate().alpha(1f).translationY(0f).setDuration(ms)
+                .setInterpolator(EASE).start();
     }
 
     /** Press feedback: the view dips slightly. The touch listener must NOT consume the event. */
@@ -76,16 +76,38 @@ final class Motion {
             view.animate().scaleX(target).scaleY(target).setDuration(PRESS)
                     .setInterpolator(EASE).start();
         } else {
-            view.animate().scaleX(1.045f).scaleY(1.045f).setDuration(SMALL)
-                    .setInterpolator(JELLY).withEndAction(() -> view.animate()
-                            .scaleX(1f).scaleY(1f).setDuration(PRESS)
-                            .setInterpolator(EASE).start()).start();
+            view.animate().scaleX(1f).scaleY(1f).setDuration(SMALL)
+                    .setInterpolator(JELLY).start();
         }
     }
 
-    /** Deepest clickable view under a point, for activity-wide spring press feedback. */
+    /** A drag or cancelled gesture ends feedback immediately, without a release bounce. */
+    static void cancelPress(View view) {
+        if (view == null) return;
+        view.animate().cancel();
+        view.setScaleX(1f);
+        view.setScaleY(1f);
+    }
+
+    /** Only compact controls get spring feedback. Content can be clickable for selection or links. */
+    static boolean pressTarget(View view) {
+        if (!view.isEnabled() || !view.isClickable()
+                || view instanceof android.widget.EditText
+                || view instanceof android.widget.CompoundButton) return false;
+        if (!(view instanceof android.widget.TextView)
+                && !(view instanceof android.widget.ImageView)) return false;
+        if (view instanceof android.widget.TextView) {
+            android.widget.TextView text = (android.widget.TextView) view;
+            if (text.isTextSelectable() || text.getMovementMethod() != null) return false;
+        }
+        return view.getWidth() > 0 && view.getWidth() <= dp(view, 280)
+                && view.getHeight() > 0 && view.getHeight() <= dp(view, 64);
+    }
+
+    /** Deepest compact control under a point. Web content owns its entire touch subtree. */
     static View clickableAt(View view, float x, float y) {
-        if (view == null || view.getVisibility() != View.VISIBLE || view.getAlpha() <= 0f) {
+        if (view == null || view.getVisibility() != View.VISIBLE || view.getAlpha() <= 0f
+                || !view.isEnabled() || view instanceof android.webkit.WebView) {
             return null;
         }
         if (view instanceof android.view.ViewGroup) {
@@ -103,9 +125,7 @@ final class Motion {
                 }
             }
         }
-        if (view.isClickable() && !(view instanceof android.widget.EditText)
-                && !(view instanceof android.widget.CompoundButton)
-                && !(view instanceof android.widget.SeekBar)) {
+        if (pressTarget(view)) {
             return view;
         }
         return null;

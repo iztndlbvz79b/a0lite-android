@@ -147,6 +147,7 @@ public class MainActivity extends Activity {
     private static volatile boolean turnBusy; // static: survives rotation; Python re-asserts it anyway
     private TouchFeedback touchFeedback;
     private View touchTarget;
+    private float touchDownX, touchDownY;
     private TextView chipThinking;
     private TextView chipMode;
     private PyObject boot;
@@ -470,14 +471,30 @@ public class MainActivity extends Activity {
                 content.getLocationOnScreen(origin);
                 float x = event.getRawX() - origin[0];
                 float y = event.getRawY() - origin[1];
-                touchFeedback.pulse(x, y);
+                touchDownX = event.getRawX();
+                touchDownY = event.getRawY();
                 touchTarget = Motion.clickableAt(content, x, y);
+                if (touchTarget != null) touchFeedback.pulse(x, y);
                 Motion.press(touchTarget, true);
-            } else if (action == android.view.MotionEvent.ACTION_UP
+            } else if (action == android.view.MotionEvent.ACTION_MOVE
+                    || action == android.view.MotionEvent.ACTION_POINTER_DOWN
                     || action == android.view.MotionEvent.ACTION_CANCEL) {
+                int slop = android.view.ViewConfiguration.get(this).getScaledTouchSlop();
+                if (action != android.view.MotionEvent.ACTION_MOVE
+                        || Math.abs(event.getRawX() - touchDownX) > slop
+                        || Math.abs(event.getRawY() - touchDownY) > slop) {
+                    Motion.cancelPress(touchTarget);
+                    touchTarget = null;
+                    touchFeedback.cancel();
+                }
+            } else if (action == android.view.MotionEvent.ACTION_UP) {
                 Motion.press(touchTarget, false);
                 touchTarget = null;
             }
+        } else {
+            Motion.cancelPress(touchTarget);
+            touchTarget = null;
+            if (touchFeedback != null) touchFeedback.cancel();
         }
         return super.dispatchTouchEvent(event);
     }
@@ -2204,6 +2221,9 @@ public class MainActivity extends Activity {
 
         fieldLabel(box, "Base URL");
         EditText urlField = field(box, "https://example.com/v1", "");
+        urlField.setInputType(android.text.InputType.TYPE_CLASS_TEXT
+                | android.text.InputType.TYPE_TEXT_VARIATION_URI);
+        android.widget.RadioGroup authGroup = gatewayAuthPicker(box, "bearer");
 
         fieldLabel(box, "Protocol");
         // an EXPLICIT picker, not free text: the values are fixed on both sides
@@ -2240,7 +2260,7 @@ public class MainActivity extends Activity {
 
         android.app.AlertDialog dialog = Dialogs.newBuilder(this)
                 .setTitle("Add gateway")
-                .setView(box)
+                .setView(scrollableForm(box))
                 .setPositiveButton("Save", null) // replaced below: Save only after the fields check out
                 .setNegativeButton("Cancel", null)
                 .show();
@@ -2261,11 +2281,13 @@ public class MainActivity extends Activity {
             final String theTitle = title;
             final String theUrl = url;
             final String theApi = api;
+            final String theAuth = gatewayAuthValue(authGroup);
             final String theKey = keyField.getText().toString().trim();  // read on the UI thread
             runBg(() -> {
                 String said;
                 try {
-                    said = boot.callAttr("gateway_add", theTitle, theUrl, theApi, theKey).toString();
+                    said = boot.callAttr("gateway_add", theTitle, theUrl, theApi, theKey,
+                            theAuth).toString();
                 } catch (Exception e) {
                     said = "{\"ok\": false, \"error\": \""
                             + pythonMessage(e).replace("\"", "'") + "\"}";
@@ -2317,6 +2339,7 @@ public class MainActivity extends Activity {
                 java.util.List<String> names = new java.util.ArrayList<>();
                 // a gateway's protocol field: a two-choice picker instead of a text box
                 final String[] apiChoice = {null};
+                final android.widget.RadioGroup[] authChoice = {null};
                 String pythonError = "";
                 try {
                     JSONObject data = new JSONObject(payload);
@@ -2326,6 +2349,10 @@ public class MainActivity extends Activity {
                         JSONObject f = fields.getJSONObject(i);
                         String mark = f.optBoolean("set") ? " (set)" : "";
                         fieldLabel(box, f.optString("label") + mark);
+                        if ("auth".equals(f.optString("field"))) {
+                            authChoice[0] = gatewayAuthPicker(box, f.optString("value", "bearer"));
+                            continue;
+                        }
                         if ("api".equals(f.optString("field"))) { // gateway protocol (v0.19.0)
                             android.widget.RadioGroup proto = new android.widget.RadioGroup(this);
                             android.widget.RadioButton chatChoice = new android.widget.RadioButton(this);
@@ -2365,6 +2392,9 @@ public class MainActivity extends Activity {
                         if (f.optBoolean("secret")) {
                             edit.setInputType(android.text.InputType.TYPE_CLASS_TEXT
                                     | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+                        } else if ("url".equals(f.optString("field"))) {
+                            edit.setInputType(android.text.InputType.TYPE_CLASS_TEXT
+                                    | android.text.InputType.TYPE_TEXT_VARIATION_URI);
                         }
                         edits.add(edit);
                         names.add(f.optString("field"));
@@ -2384,7 +2414,7 @@ public class MainActivity extends Activity {
                 box.addView(note);
                 Dialogs.newBuilder(this)
                         .setTitle(name)
-                        .setView(box)
+                        .setView(scrollableForm(box))
                         .setPositiveButton("Save", (d, w) -> {
                             JSONObject values = new JSONObject();
                             for (int i = 0; i < edits.size(); i++) {
@@ -2402,6 +2432,12 @@ public class MainActivity extends Activity {
                                 } catch (Exception ignored) {
                                 }
                             }
+                            if (authChoice[0] != null) {
+                                try {
+                                    values.put("auth", gatewayAuthValue(authChoice[0]));
+                                } catch (Exception ignored) {
+                                }
+                            }
                             final String theName = name;
                             runBg(() -> {
                                 String said = "{}";
@@ -2413,6 +2449,7 @@ public class MainActivity extends Activity {
                                 runUi(() -> {
                                     if (!applySaid.contains("\"ok\": true")) {
                                         append("Could not save the provider: " + applySaid, K_ERROR, null, null, null);
+                                        return;
                                     } else {
                                         append("Provider saved: " + theName + " - now pick a model.", K_ECHO, null, null, null);
                                     }
@@ -2433,6 +2470,8 @@ public class MainActivity extends Activity {
                 .setMessage("Loading models...")
                 .setCancelable(true)
                 .show();
+        final boolean[] cancelled = {false};
+        loading.setOnCancelListener(d -> cancelled[0] = true);
         runBg(() -> {
             String json = "{\"models\": []}";
             String failed = "";
@@ -2444,6 +2483,7 @@ public class MainActivity extends Activity {
             final String payload = json;
             final String callError = failed;
             runUi(() -> {
+                if (cancelled[0] || isFinishing() || isDestroyed()) return;
                 try {
                     loading.dismiss();
                 } catch (Exception ignored) {
@@ -2454,6 +2494,15 @@ public class MainActivity extends Activity {
                 String current = "";
                 try {
                     JSONObject data = new JSONObject(payload);
+                    if (data.optBoolean("auth_error")) {
+                        Dialogs.newBuilder(this)
+                                .setTitle("Connection rejected")
+                                .setMessage(data.optString("error"))
+                                .setPositiveButton("Edit settings", (d, w) -> providerFields(name))
+                                .setNeutralButton("Retry", (d, w) -> providerModels(name))
+                                .setNegativeButton("Cancel", null)
+                                .show();
+                    }
                     if (error.isEmpty()) {
                         error = data.optString("error", "");
                     }
@@ -3258,6 +3307,35 @@ public class MainActivity extends Activity {
         label.setTextSize(12);
         label.setPadding(0, dip(10), 0, dip(3));
         box.addView(label);
+    }
+
+    private android.widget.RadioGroup gatewayAuthPicker(LinearLayout box, String selected) {
+        fieldLabel(box, "Authentication method");
+        android.widget.RadioGroup group = new android.widget.RadioGroup(this);
+        String[] methods = {"bearer", "x-api-key", "api-key"};
+        String[] labels = {"Bearer token (default)", "x-api-key header", "api-key header"};
+        for (int i = 0; i < methods.length; i++) {
+            android.widget.RadioButton button = new android.widget.RadioButton(this);
+            button.setId(View.generateViewId());
+            button.setTag(methods[i]);
+            button.setText(labels[i]);
+            button.setTextColor(TEXT_COLOR());
+            group.addView(button);
+            if (methods[i].equals(selected)) button.setChecked(true);
+        }
+        box.addView(group);
+        return group;
+    }
+
+    private String gatewayAuthValue(android.widget.RadioGroup group) {
+        View checked = group.findViewById(group.getCheckedRadioButtonId());
+        return checked == null ? "bearer" : checked.getTag().toString();
+    }
+
+    private ScrollView scrollableForm(View form) {
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(form);
+        return scroll;
     }
 
     private android.widget.EditText field(android.widget.LinearLayout box, String hint, String text) {
@@ -5865,9 +5943,7 @@ public class MainActivity extends Activity {
         if (segment != null) {
             blockOf.put(segment, view);
         }
-        if (!replaying) {
-            Motion.enter(view, 8, Motion.ENTRANCE); // a new message fades and slides in
-        }
+        // Chat content stays still while reading, selecting and streaming.
     }
 
     /** A thinking or tool card joins the response's activity group: a new one after a break
@@ -5880,9 +5956,6 @@ public class MainActivity extends Activity {
             params.setMargins(0, dip(4), 0, 0);
             openGroup.setLayoutParams(params);
             chatList.addView(openGroup);
-            if (!replaying) {
-                Motion.enter(openGroup, 8, Motion.ENTRANCE);
-            }
         }
         openGroup.add(card, segment);
         blockOf.put(segment, card); // eviction still finds the member through its segment

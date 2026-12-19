@@ -616,6 +616,40 @@ def memory_clear() -> str:
         return "Error: %s" % str(e).replace('"', "'")
 
 
+# --- Subagents: cards in the chat, transcripts from storage, a Cancel button ----------------------
+
+def subagent_list() -> str:
+    """The current chat's subagent records as JSON (no transcripts: `subagent_transcript` has them)."""
+    try:
+        from extensions import subagent
+
+        return json.dumps({"subagents": [subagent.public(record) for record in subagent.records()]})
+    except Exception as e:
+        return '{"subagents": [], "error": "%s"}' % str(e).replace('"', "'")
+
+
+def subagent_transcript(sid) -> str:
+    """One child's stored transcript as JSON, read from the chat's records or its archive."""
+    try:
+        from extensions import subagent
+
+        return json.dumps({"transcript": subagent.transcript(str(sid))})
+    except Exception as e:
+        return '{"transcript": "", "error": "%s"}' % str(e).replace('"', "'")
+
+
+def subagent_cancel(sid) -> str:
+    """Cancel one running child of the current chat; runs on the session's loop."""
+    try:
+        from extensions import subagent
+        from extensions.android import schedule_on_loop
+
+        scheduled = schedule_on_loop(lambda: subagent.cancel(str(sid)))
+        return json.dumps({"ok": bool(scheduled)})
+    except Exception:
+        return '{"ok": false}'
+
+
 # --- Provider and model as a Settings screen (the chat /provider picker blocked the chat) ------
 
 
@@ -903,6 +937,7 @@ JAVA_SURFACE = ("submit", "start", "reattach", "chat_busy", "new_chat", "set_thi
                 "tools_overview", "tools_set_enabled", "tools_search_config",
                 "tools_search_key", "memory_files", "memory_read", "memory_write",
                 "memory_delete", "memory_clear",
+                "subagent_list", "subagent_transcript", "subagent_cancel",
                 "providers_list", "provider_fields", "provider_apply",
                 "models_list", "model_set", "gateway_add")
 

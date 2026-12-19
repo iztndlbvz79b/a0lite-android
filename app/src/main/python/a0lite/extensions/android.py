@@ -1052,11 +1052,12 @@ def new_chat() -> None:
     def job() -> None:
         async def run():
             from core import kernel
-            from extensions import agent, terminal
+            from extensions import agent, subagent, terminal
             from extensions import chat as chat_mod
 
             turn = kernel.turn
             if turn is not None and not turn.done():
+                subagent.cancel_all()
                 turn.cancel()
                 with suppress(Exception):
                     await asyncio.wait([turn], timeout=15)
@@ -1333,6 +1334,10 @@ def stop() -> str:
     nothing runs; a dim note says what was stopped when something was."""
     from core import kernel
 
+    with suppress(Exception):  # a running subagent ends with the answer it belongs to
+        from extensions import subagent
+
+        schedule_on_loop(subagent.cancel_all)
     killed = _kill_terminal_commands()
     closed = _close_model_connections()
     turn = kernel.turn

@@ -38,6 +38,7 @@ The bundled extensions: what A0 Lite does beyond dispatching and cannot be turne
 | `plugins.py` | `/plugins`: listing plugins, turning them on and off, checking, installing, updating and removing them |
 | `github.py` | GitHub as a plugin source: a plugin's `plugin.json` and files, a token for private ones |
 | `statusline.py` | The status line above the input box, its items and their look; `/statusline`: which items are shown and in what order |
+| `subagent.py` | The `subagent` tool: a child conversation (core + task only) with read-only tools, limits and per-chat records |
 | `title.py` | `/title`: a name for the chat |
 
 ## Local Contracts

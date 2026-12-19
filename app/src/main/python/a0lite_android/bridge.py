@@ -288,3 +288,14 @@ def busy(on: bool) -> None:
         sink.busy(bool(on))
     except AttributeError:  # an older sink without the stop button
         pass
+
+
+def subagent_event(payload: str) -> None:
+    """A subagent's card changed: `payload` is JSON with type (started/updated/finished/snapshot),
+    id, task, status, summary, started, ended, turns."""
+    if sink is None:
+        return
+    try:
+        sink.subagentEvent(redact(_clean(str(payload))))
+    except AttributeError:  # an older sink without subagent cards
+        pass

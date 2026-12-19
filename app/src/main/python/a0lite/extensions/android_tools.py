@@ -54,6 +54,7 @@ _CONFIG_DEFAULTS = {  # Settings > Tools: name -> (default on?, one-line descrip
     "web_search": (False, "Search the web (needs a key or connector)", "needs setup"),
     "memory": (False, "Persistent notes the model can keep", "off"),
     "code_execution": (False, "Run model-written Python (not a sandbox)", "off"),
+    "subagent": (True, "Delegate focused tasks to subagents", "ready"),
 }
 _NOT_AVAILABLE = [("computer_use", "Needs accessibility and screen capture: not available on Android"),
                   ("image_generation", "No image API on-device: not available")]
@@ -940,11 +941,35 @@ async def code_execution(code: str = "") -> str | Result:
     return redact_text(text or "(no output)")
 
 
+# --- subagent: a focused task in a child conversation, only its summary back -----------------------
+
+SUBAGENT_DESCRIPTION = "Delegate a focused task to a subagent; only its summary comes back."
+SUBAGENT_PARAMETERS = {"type": "object",
+                       "properties": {"task": {"type": "string", "description": "what to find out or do"},
+                                      "tools": {"type": "array", "items": {"type": "string"},
+                                                "description": "extra tools: bash, apply_patch, terminal"}},
+                       "required": ["task"]}
+
+
+@tool("subagent", SUBAGENT_DESCRIPTION, SUBAGENT_PARAMETERS)
+async def subagent(task: str = "", tools: list[str] | None = None) -> str | Result:
+    from extensions import subagent as subagent_mod
+
+    return await subagent_mod.delegate(task, tools)
+
+
+@after("extensions.tools.list_tools", order=1)
+def subagent_off(call) -> None:
+    """Settings > Tools off: the subagent tool is not registered at all, so its prompt cost is zero."""
+    if not enabled("subagent"):
+        call.result.pop("subagent", None)
+
+
 # --- tool_search: schemas on demand when the tool list gets expensive -----------------------------
 
 # memory and web_search are small schemas and often needed; when enabled they stay loaded
 _CORE_TOOLS = {"bash", "text_editor", "apply_patch", "file_search", "list_dir", "web_fetch",
-               "tool_search", "terminal", "memory", "web_search"}
+               "tool_search", "terminal", "memory", "web_search", "subagent"}
 _deferred: set[str] = set()  # tools whose schemas the model has not asked for yet
 _loaded: set[str] = set()  # tools tool_search handed over: they stay for the rest of the chat
 

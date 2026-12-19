@@ -132,6 +132,12 @@ def history_capture() -> dict:
         "attachments": _staged_names(),
         "interrupted": bool(_turn_was_interrupted or busy),
     }
+    try:
+        from extensions import subagent
+
+        conv["subagents"] = subagent.records()
+    except Exception:
+        conv["subagents"] = []
     if keep_reasoning:
         conv["reasoning"] = reasonings
     return conv
@@ -257,12 +263,19 @@ def history_open(cid: str, summarize: bool = False) -> str:
             chat_mod.meta.update({"id": conv["id"], "created": conv.get("created", ""),
                                   "resumed": time.strftime("%Y-%m-%d %H:%M:%S")})
             chat_mod.meta.pop("sections", None)  # the archive carries no system message: renew() must re-attach every section (the built-in instructions included) on the next turn
+            from extensions import subagent
+
+            restored, changed = subagent.restore(conv.get("subagents"))
+            if changed:  # a child still marked running was killed with the app: now interrupted
+                conv["subagents"] = restored
+                store.save_conversation(history_dir(), conv, redact=bridge.redact)
             chat_mod.save()
             with suppress(Exception):
                 set_thinking(conv.get("thinking") or "default")  # no provider set yet: the level stays saved
             set_mode("plan" if conv.get("mode") == "plan" else "build")
             bridge.clear_view()
             _replay(conv)
+            subagent.replay(restored)  # the subagent cards of the chat, drawn again
             if store.interrupted_note(conv):
                 bridge.note("The last turn was interrupted")
             resend = sum(len(json.dumps(m)) for m in agent.messages) // 4

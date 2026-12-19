@@ -1029,39 +1029,57 @@ async def image_generation(prompt: str, model: str = "gpt-image-1", size: str = 
 
     provider = None
     try:
-        provider, _chat_model = llm.current()
+        provider, chat_model = llm.current()
         provider_api = str(getattr(provider, "api", "chat") or "chat").lower()
-        if provider_api in {"codex", "responses", "anthropic", "gemini"}:
+        if provider_api in {"codex", "anthropic", "gemini"}:
             return Result(
                 f"Error: {provider.name} uses the {provider_api} API, which does not provide the OpenAI Images endpoint. "
                 "Switch to an OpenAI-compatible provider that supports POST /images/generations, such as OpenAI or an image-capable gateway.",
                 False,
             )
-        response = await asyncio.to_thread(
-            llm.fetch, provider, "/images/generations",
-            {"model": image_model, "prompt": description, "size": dimensions, "n": 1}, 180)
-        with response:
-            payload = json.load(response)
-        items = payload.get("data") if isinstance(payload, dict) else None
-        item = items[0] if isinstance(items, list) and items else {}
         image_bytes = b""
         mime = "image/png"
-        encoded = item.get("b64_json") if isinstance(item, dict) else None
-        if encoded:
+        if provider_api == "responses":
+            response = await asyncio.to_thread(
+                llm.fetch, provider, "/responses",
+                {"model": chat_model, "input": description,
+                 "tools": [{"type": "image_generation"}],
+                 "tool_choice": {"type": "image_generation"}, "store": False}, 180)
+            with response:
+                payload = json.load(response)
+            outputs = payload.get("output") if isinstance(payload, dict) else None
+            item = (next((candidate for candidate in outputs
+                          if isinstance(candidate, dict) and candidate.get("type") == "image_generation_call"), {})
+                    if isinstance(outputs, list) else {})
+            encoded = ((item.get("result") or item.get("b64_json"))
+                       if isinstance(item, dict) else None)
+            if not encoded:
+                return Result("Error: the Responses API returned no image data. Use an image-capable Responses provider.", False)
             image_bytes = base64.b64decode(str(encoded), validate=True)
         else:
-            remote = str(item.get("url") or "") if isinstance(item, dict) else ""
-            parts = urllib.parse.urlsplit(remote)
-            if parts.scheme != "https" or not parts.hostname:
-                return Result("Error: the image service returned no base64 image or secure download URL.", False)
-            from a0lite_android.mcp import check_url
+            response = await asyncio.to_thread(
+                llm.fetch, provider, "/images/generations",
+                {"model": image_model, "prompt": description, "size": dimensions, "n": 1}, 180)
+            with response:
+                payload = json.load(response)
+            items = payload.get("data") if isinstance(payload, dict) else None
+            item = items[0] if isinstance(items, list) and items else {}
+            encoded = item.get("b64_json") if isinstance(item, dict) else None
+            if encoded:
+                image_bytes = base64.b64decode(str(encoded), validate=True)
+            else:
+                remote = str(item.get("url") or "") if isinstance(item, dict) else ""
+                parts = urllib.parse.urlsplit(remote)
+                if parts.scheme != "https" or not parts.hostname:
+                    return Result("Error: the image service returned no base64 image or secure download URL.", False)
+                from a0lite_android.mcp import check_url
 
-            check_url(remote)
-            request = urllib.request.Request(remote, headers={"User-Agent": "a0lite"})
-            with urllib.request.urlopen(request, timeout=60) as downloaded:
-                check_url(downloaded.geturl())
-                mime = str(downloaded.headers.get_content_type() or "image/png")
-                image_bytes = downloaded.read(25 * 1024 * 1024 + 1)
+                check_url(remote)
+                request = urllib.request.Request(remote, headers={"User-Agent": "a0lite"})
+                with urllib.request.urlopen(request, timeout=60) as downloaded:
+                    check_url(downloaded.geturl())
+                    mime = str(downloaded.headers.get_content_type() or "image/png")
+                    image_bytes = downloaded.read(25 * 1024 * 1024 + 1)
         if not image_bytes or len(image_bytes) > 25 * 1024 * 1024:
             return Result("Error: generated image was empty or exceeded the 25 MB limit.", False)
 

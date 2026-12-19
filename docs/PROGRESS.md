@@ -375,3 +375,9 @@ FIX: Image generation now checks the active provider API before requesting `/ima
 TESTS: `tools/emoji_lint.py` OK, `tools/test_android_tools.py` PASS (113 checks, including Codex and unsupported endpoint cases), `tools/test_library_ui.py` PASS, `tools/test_android_surfaces.py` PASS, `tools/test_gateway_requests.py` PASS, `:app:assembleDebug` and `:app:assembleRelease` PASS.
 NOT RUN HERE (phone checklist): enable Image generation, choose OpenAI or an image-capable OpenAI-compatible gateway, then generate a test image; verify Codex/CLI gateways show the provider-switch message without a network request.
 
+## v0.20.22 (versionCode 64) - Responses API image generation
+FIX: providers using the OpenAI Responses API now request the standard `image_generation` tool through `POST /responses`, using the active chat model and saving the returned base64 image through the existing inline preview flow. Codex, Anthropic and Gemini CLI-style providers remain blocked with a clear provider capability message.
+
+TESTS: `tools/emoji_lint.py` OK, `tools/test_android_tools.py` PASS (115 checks, including Responses API image generation), `tools/test_library_ui.py` PASS, `tools/test_android_surfaces.py` PASS, `tools/test_gateway_requests.py` PASS, `:app:assembleDebug` and `:app:assembleRelease` PASS.
+NOT RUN HERE (phone checklist): enable Image generation with a Responses API provider whose model supports `image_generation`, generate a test image, and confirm the inline preview and full-screen image open.
+

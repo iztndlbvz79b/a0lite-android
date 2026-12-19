@@ -774,6 +774,13 @@ def part17():
         def read(self, *args):
             return b"".join(iter(self))
 
+    class ResponsesResponse(Response):
+        def __iter__(self):
+            return iter([json.dumps({"output": [{
+                "type": "image_generation_call",
+                "result": base64.b64encode(png).decode(),
+            }]}).encode()])
+
     class FakeProvider:
         name = "image-test"
         api = "chat"
@@ -799,6 +806,31 @@ def part17():
               and "Generated image:" in said, said)
         if output_path and os.path.isfile(output_path):
             os.remove(output_path)
+
+        class ResponsesProvider:
+            name = "gpt"
+            api = "responses"
+
+        def responses_fetch(provider, path, body=None, timeout=600):
+            calls.append((provider.name, path, body, timeout))
+            return ResponsesResponse()
+
+        calls.clear()
+        llm.current = lambda: (ResponsesProvider(), "gpt-5")
+        llm.fetch = responses_fetch
+        response_result = text(run(at.image_generation("a red fox")))
+        response_path_line = next((line for line in response_result.splitlines() if line.startswith("Image file: ")), "")
+        response_output_path = response_path_line.removeprefix("Image file: ")
+        check("17 Responses API uses image_generation tool and current chat model",
+              len(calls) == 1 and calls[0][1] == "/responses"
+              and calls[0][2]["model"] == "gpt-5"
+              and calls[0][2]["input"] == "a red fox"
+              and calls[0][2]["tools"] == [{"type": "image_generation"}], calls)
+        check("17 Responses API image data is saved for preview",
+              bool(response_output_path) and os.path.isfile(response_output_path)
+              and "Generated image:" in response_result, response_result)
+        if response_output_path and os.path.isfile(response_output_path):
+            os.remove(response_output_path)
 
         class CodexProvider:
             name = "gpt"

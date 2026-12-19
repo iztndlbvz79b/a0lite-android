@@ -145,6 +145,8 @@ public class MainActivity extends Activity {
     private static String handledLaunchOauthUri = ""; // the launch redirect handled, so a recreate does not repeat it
     private static final String OAUTH_CALLBACK = "a0lite://oauth/callback";
     private static volatile boolean turnBusy; // static: survives rotation; Python re-asserts it anyway
+    private TouchFeedback touchFeedback;
+    private View touchTarget;
     private TextView chipThinking;
     private TextView chipMode;
     private PyObject boot;
@@ -264,6 +266,11 @@ public class MainActivity extends Activity {
         }
         Theme.refresh(this); // before any view paints: the tokens every color reads
         setContentView(R.layout.activity_main);
+        ViewGroup content = findViewById(android.R.id.content);
+        touchFeedback = new TouchFeedback(this);
+        content.addView(touchFeedback, new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        touchFeedback.bringToFront();
         getWindow().setStatusBarColor(Theme.BG);
         getWindow().setNavigationBarColor(Theme.BG);
         findViewById(android.R.id.content).setBackgroundColor(Theme.BG);
@@ -416,11 +423,6 @@ public class MainActivity extends Activity {
         setupBrowser();
         paintChrome(); // after every page view is bound, so the theme tokens reach them all
 
-        sendButton.setOnTouchListener((v, ev) -> { // scale feedback only; never consumes the click
-            int a = ev.getActionMasked();
-            Motion.press(v, a != android.view.MotionEvent.ACTION_UP && a != android.view.MotionEvent.ACTION_CANCEL);
-            return false;
-        });
         sendButton.setOnClickListener(v -> submit());
 
         if (!Python.isStarted()) {
@@ -452,6 +454,28 @@ public class MainActivity extends Activity {
      * Every color of the static chrome comes from the theme tokens here, so a theme change
      * (Dark / Light / System / Pure black) is a recreate away. Shapes stay in the XML.
      */
+    @Override
+    public boolean dispatchTouchEvent(android.view.MotionEvent event) {
+        if (touchFeedback != null && Motion.enabled(this)) {
+            int action = event.getActionMasked();
+            if (action == android.view.MotionEvent.ACTION_DOWN) {
+                ViewGroup content = findViewById(android.R.id.content);
+                int[] origin = new int[2];
+                content.getLocationOnScreen(origin);
+                float x = event.getRawX() - origin[0];
+                float y = event.getRawY() - origin[1];
+                touchFeedback.pulse(x, y);
+                touchTarget = Motion.clickableAt(content, x, y);
+                Motion.press(touchTarget, true);
+            } else if (action == android.view.MotionEvent.ACTION_UP
+                    || action == android.view.MotionEvent.ACTION_CANCEL) {
+                Motion.press(touchTarget, false);
+                touchTarget = null;
+            }
+        }
+        return super.dispatchTouchEvent(event);
+    }
+
     private void paintChrome() {
         findViewById(android.R.id.content).setBackgroundColor(BG0());
         int[][] colored = {

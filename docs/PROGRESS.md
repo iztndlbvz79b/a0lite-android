@@ -346,3 +346,8 @@ UI: Settings rows now read as distinct, tappable cards instead of plain text sep
 TESTS: `tools/emoji_lint.py` OK, `tools/test_library_ui.py` PASS (new Settings layout checks), `tools/test_android_surfaces.py` PASS, `:app:assembleDebug` and `:app:assembleRelease` exit=0.
 NOT RUN HERE (phone checklist): scroll Appearance, Agent and History; check labels and long details at small font / narrow screen, verify disabled Storage used has no chevron and no tap action, compare dark/light/pure black.
 
+## v0.20.17 (versionCode 59) - Jelly motion and touch highlights
+UI: entrances now use a small scale-up and overshoot settle, and clickable targets press to 95% then spring past 100% before settling. A subtle accent halo expands and fades at every touch point; motion is fully gated by the app's Reduced motion toggle and Android's system animation scale. The click target is found through the view hierarchy; text fields, switches and sliders are excluded from scaling but still get the touch halo. The halo is non-clickable and does not intercept gestures.
+TESTS: `tools/emoji_lint.py` OK, `tools/test_library_ui.py` PASS (jelly/touch/reduced-motion checks), `tools/test_android_surfaces.py` PASS, `:app:assembleDebug` and `:app:assembleRelease` exit=0.
+NOT RUN HERE (phone checklist): tap nav rows, settings cards, chat controls and the send button (spring press/release plus halo at touch); swipe-scroll (halo should fade without blocking); switch Motion to Reduced or disable Android animations and confirm no animated halo or bounce.
+

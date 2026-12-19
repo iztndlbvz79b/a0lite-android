@@ -242,6 +242,22 @@ def part_settings_visual():
           "open != null && Motion.enabled(this)" in MAIN and "Motion.enter(row, 6, Motion.SMALL)" in MAIN)
 
 
+def part_jelly_touch_feedback():
+    """Jelly entrances and tap halos are app-wide and respect Reduced motion."""
+    motion = read("app/src/main/java/ai/agentzero/a0lite/Motion.java")
+    touch = read("app/src/main/java/ai/agentzero/a0lite/TouchFeedback.java")
+    check("jelly entrance and release use overshoot easing",
+          "OvershootInterpolator" in motion and "setInterpolator(JELLY)" in motion)
+    check("global touch halo pulses at the pointer and fades away",
+          "touchFeedback.pulse(x, y)" in MAIN and "canvas.drawCircle(x, y" in touch
+          and "setDuration(420)" in touch)
+    check("clickable targets spring on down/up with reduced-motion gate",
+          "Motion.clickableAt(content, x, y)" in MAIN
+          and "Motion.press(touchTarget, true)" in MAIN
+          and "Motion.press(touchTarget, false)" in MAIN
+          and "if (!enabled(view.getContext()))" in motion)
+
+
 def part_no_emoji():
     """MainActivity holds no pictographs, outside the lint's punctuation allowlist."""
     findings = []
@@ -254,7 +270,8 @@ def part_no_emoji():
 
 def main():
     for part in (part_manifest, part_callattrs, part_library_page, part_pre_registered,
-                 part_resources, part_render_tables, part_settings_visual, part_no_emoji):
+                 part_resources, part_render_tables, part_settings_visual,
+                 part_jelly_touch_feedback, part_no_emoji):
         part()
     print("library_ui " + ("PASS" if failures == 0 else "FAIL (%d)" % failures))
     return 0 if failures == 0 else 1

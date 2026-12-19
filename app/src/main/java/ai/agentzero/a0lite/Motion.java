@@ -4,6 +4,7 @@ import android.content.Context;
 import android.provider.Settings;
 import android.view.View;
 import android.view.animation.DecelerateInterpolator;
+import android.view.animation.OvershootInterpolator;
 
 /**
  * The motion system: durations, easing and the reduced-motion gate, in one place.
@@ -23,6 +24,7 @@ final class Motion {
     static final long FLOAT = 3400;
 
     private static final DecelerateInterpolator EASE = new DecelerateInterpolator(1.4f);
+    private static final OvershootInterpolator JELLY = new OvershootInterpolator(1.25f);
 
     private Motion() {
     }
@@ -39,25 +41,74 @@ final class Motion {
 
     /** A block enters: fades in and slides up a little. No-op when motion is reduced. */
     static void enter(View view, float fromYDp, long ms) {
-        if (view == null || !enabled(view.getContext())) {
+        if (view == null) {
+            return;
+        }
+        view.animate().cancel();
+        if (!enabled(view.getContext())) {
+            view.setAlpha(1f);
+            view.setTranslationY(0f);
+            view.setScaleX(1f);
+            view.setScaleY(1f);
             return;
         }
         view.setAlpha(0f);
         view.setTranslationY(dp(view, fromYDp));
-        view.animate().alpha(1f).translationY(0f).setDuration(ms)
-                .setInterpolator(EASE).start();
+        view.setScaleX(0.97f);
+        view.setScaleY(0.97f);
+        view.animate().alpha(1f).translationY(0f).scaleX(1f).scaleY(1f).setDuration(ms)
+                .setInterpolator(JELLY).start();
     }
 
     /** Press feedback: the view dips slightly. The touch listener must NOT consume the event. */
     static void press(View view, boolean down) {
-        float target = down ? 0.94f : 1f;
+        float target = down ? 0.95f : 1f;
+        if (view == null) {
+            return;
+        }
+        view.animate().cancel();
         if (!enabled(view.getContext())) {
             view.setScaleX(1f);
             view.setScaleY(1f);
             return;
         }
-        view.animate().scaleX(target).scaleY(target).setDuration(down ? PRESS : SMALL)
-                .setInterpolator(EASE).start();
+        if (down) {
+            view.animate().scaleX(target).scaleY(target).setDuration(PRESS)
+                    .setInterpolator(EASE).start();
+        } else {
+            view.animate().scaleX(1.045f).scaleY(1.045f).setDuration(SMALL)
+                    .setInterpolator(JELLY).withEndAction(() -> view.animate()
+                            .scaleX(1f).scaleY(1f).setDuration(PRESS)
+                            .setInterpolator(EASE).start()).start();
+        }
+    }
+
+    /** Deepest clickable view under a point, for activity-wide spring press feedback. */
+    static View clickableAt(View view, float x, float y) {
+        if (view == null || view.getVisibility() != View.VISIBLE || view.getAlpha() <= 0f) {
+            return null;
+        }
+        if (view instanceof android.view.ViewGroup) {
+            android.view.ViewGroup group = (android.view.ViewGroup) view;
+            for (int i = group.getChildCount() - 1; i >= 0; i--) {
+                View child = group.getChildAt(i);
+                float left = child.getX() - group.getScrollX();
+                float top = child.getY() - group.getScrollY();
+                if (x >= left && x < left + child.getWidth()
+                        && y >= top && y < top + child.getHeight()) {
+                    View target = clickableAt(child, x - left, y - top);
+                    if (target != null) {
+                        return target;
+                    }
+                }
+            }
+        }
+        if (view.isClickable() && !(view instanceof android.widget.EditText)
+                && !(view instanceof android.widget.CompoundButton)
+                && !(view instanceof android.widget.SeekBar)) {
+            return view;
+        }
+        return null;
     }
 
     private static float dp(View view, float value) {

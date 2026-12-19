@@ -158,16 +158,27 @@ Always distinguish: written but not executed; executed but not fully tested; tes
 Never claim the sandbox can access the internet, the user's device, remote services, or arbitrary local files unless the available tools actually support it. Treat sandbox files as potentially sensitive; never print credentials; respect sandbox boundaries.
 """
 
-MODULES = {  # section name -> (playbook, keywords in the user's message that call for it)
-    "a0lite_dev": (DEV, ("code", "bug", "debug", "error", "exception", "traceback", "crash",
-                         "implement", "refactor", "function", "compile", "build", "test",
-                         "gradle", "apk", "app", "android", "python", "java", "kotlin",
-                         "script", "fix", "release", "version", "commit", "git")),
+MODULES = {  # section name -> (playbook, explicit intent phrases in the user's message that call for it)
+    "a0lite_dev": (DEV, ("debug", "debugging", "refactor", "refactoring", "implement",
+                         "traceback", "compile", "bug", "gradle", "apk",
+                         "stack trace", "unit test", "code review", "pull request",
+                         "merge conflict", "fix this", "fix the bug", "fix a bug",
+                         "fix the code", "fix my code", "fix the error", "fix the build",
+                         "fix the test", "build fails", "build failed", "build error",
+                         "build the app", "build an apk", "write code", "write a function",
+                         "write a script", "write tests", "python script",
+                         "git commit", "commit changes", "git diff")),
     "a0lite_agents": (AGENTS, ("sub-agent", "sub agent", "subagent", "delegate", "spawn",
                                "investigate in parallel")),
-    "a0lite_sandbox": (SANDBOX, ("file", "directory", "folder", "terminal", "shell",
-                                 "command", "workspace", "path", "sandbox", "download",
-                                 "upload", "attachment", "artifact", "deploy", "run ")),
+    "a0lite_sandbox": (SANDBOX, ("sandbox", "workspace", "terminal", "shell",
+                                 "working directory", "current directory", "command line",
+                                 "shell command", "terminal command", "run this command",
+                                 "run a command", "run the command", "run command",
+                                 "run this script", "run the script", "run the tests",
+                                 "run tests", "execute this command", "execute the command",
+                                 "execute this script", "execute the script",
+                                 "command failed", "command not found", "exit code",
+                                 "download", "upload", "attachment", "artifact", "deploy")),
 }
 
 _attached: set[str] = set()  # modules already sent to the model; they stay for the chat
@@ -176,10 +187,10 @@ NAME = "a0lite_instructions"
 
 
 def classify(text: str) -> set[str]:
-    """The modules a user message calls for: a plain keyword match, no model call.
+    """The modules a user message calls for: a match on explicit intent phrases, no model call.
 
-    Words match on word boundaries, so "happy" does not call for the development
-    playbook; multiword phrases match as substrings.
+    Single words match on word boundaries, so "happy" does not call for the development
+    playbook; multiword phrases match as substrings. Only explicit intent attaches a playbook.
     """
     import re
 

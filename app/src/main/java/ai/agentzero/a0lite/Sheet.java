@@ -58,6 +58,17 @@ public class Sheet {
         title.setPadding(dp(context, 12), dp(context, 8), dp(context, 12), dp(context, 4));
         root.addView(title);
 
+        // the rows scroll (v0.20.12): the Font and theme sheet carries 7 rows, which is
+        // taller than a short screen and used to cut off its bottom rows with no way to reach them
+        LinearLayout body = new LinearLayout(context);
+        body.setOrientation(LinearLayout.VERTICAL);
+        MaxScrollView scroll = new MaxScrollView(context,
+                Math.round(context.getResources().getDisplayMetrics().heightPixels * 0.75f));
+        scroll.addView(body, new android.widget.FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        root.addView(scroll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
         final Dialog[] holder = new Dialog[1];
         int current = model.indexOf(model.currentId);
         for (int i = 0; i < model.rows.length; i++) {
@@ -117,7 +128,7 @@ public class Sheet {
             LinearLayout.LayoutParams rowSpan = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             rowSpan.topMargin = dp(context, 2);
-            root.addView(line, rowSpan);
+            body.addView(line, rowSpan);
         }
 
         for (String note : model.notes) {
@@ -126,7 +137,7 @@ public class Sheet {
             dim.setTextSize(11);
             dim.setTextColor(Theme.DIM);
             dim.setPadding(dp(context, 12), dp(context, 4), dp(context, 12), dp(context, 2));
-            root.addView(dim);
+            body.addView(dim);
         }
 
         TextView cancel = new TextView(context);
@@ -138,7 +149,7 @@ public class Sheet {
         cancel.setPadding(dp(context, 12), 0, dp(context, 12), 0);
         cancel.setContentDescription("Cancel, closes without changes");
         cancel.setOnClickListener(v -> holder[0].dismiss());
-        root.addView(cancel, new LinearLayout.LayoutParams(
+        body.addView(cancel, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         Dialog dialog = new Dialog(context);
@@ -168,5 +179,22 @@ public class Sheet {
         holder[0] = dialog;
         dialog.show();
         return dialog;
+    }
+
+    /** A ScrollView that never grows taller than maxHeight: short sheets stay wrap-content,
+     *  tall ones scroll inside the panel instead of running off the screen. */
+    private static final class MaxScrollView extends android.widget.ScrollView {
+        private final int maxHeight;
+
+        MaxScrollView(Context context, int maxHeight) {
+            super(context);
+            this.maxHeight = maxHeight;
+        }
+
+        @Override
+        protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+            super.onMeasure(widthMeasureSpec,
+                    MeasureSpec.makeMeasureSpec(maxHeight, MeasureSpec.AT_MOST));
+        }
     }
 }

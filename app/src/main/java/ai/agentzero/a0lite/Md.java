@@ -47,6 +47,7 @@ final class Md {
 
     private boolean inFence;
     private final StringBuilder fence = new StringBuilder();
+    private final java.util.List<String> table = new java.util.ArrayList<>(); // open | ... | block
 
     /** One chunk of markdown, in order with the chunks before it; append the result to the chat. */
     CharSequence render(String chunk) {
@@ -65,9 +66,16 @@ final class Md {
                     fence.append(line).append('\n');
                 }
             } else if (FENCE.matcher(line).lookingAt()) {
+                flushTable(out);
                 inFence = true;
                 fence.setLength(0);
+            } else if (isTableRow(line)) {
+                // table rows arrive line by line: held until the block ends so the columns
+                // can be aligned (the widths need every row), like a fenced block
+                table.add(line);
+                continue;
             } else {
+                flushTable(out);
                 out.append(renderLine(line)).append('\n');
             }
         }
@@ -77,13 +85,130 @@ final class Md {
     /** A reply that ended inside a fence: the open block back as markdown, so the caller can
      * keep it as text, render it now, and have a replay reproduce it from the same text. */
     String flush() {
-        if (!inFence) {
-            return "";
+        if (inFence) {
+            inFence = false;
+            String raw = "```\n" + fence; // re-opened: a render of this buffers it, a flush closes it
+            fence.setLength(0);
+            return raw;
         }
-        inFence = false;
-        String raw = "```\n" + fence; // re-opened: a render of this buffers it, a flush closes it
-        fence.setLength(0);
+        if (!table.isEmpty()) { // an open table at the end of a reply: back as its markdown rows
+            String raw = String.join("\n", table) + "\n";
+            table.clear();
+            return raw;
+        }
+        return "";
+    }
+
+    // --- Tables ---------------------------------------------------------------------------------
+
+    private static boolean isTableRow(String line) {
+        String t = line.strip();
+        return t.length() >= 2 && t.startsWith("|") && t.endsWith("|");
+    }
+
+    private static String[] tableCells(String line) {
+        String t = line.strip();
+        String[] raw = t.substring(1, t.length() - 1).split("\\|", -1);
+        for (int i = 0; i < raw.length; i++) {
+            raw[i] = raw[i].trim();
+        }
         return raw;
+    }
+
+    private static boolean isTableRule(String[] cells) {
+        for (String cell : cells) {
+            if (!cell.matches(":?-{1,}:?")) {
+                return false;
+            }
+        }
+        return cells.length > 0;
+    }
+
+    /** The open table as an aligned monospace block: the header row bold and accent when the
+     * markdown carried a --- rule, the rule as a dim +-+- line, every cell padded to its
+     * column's widest cell. */
+    private void flushTable(SpannableStringBuilder out) {
+        if (table.isEmpty()) {
+            return;
+        }
+        java.util.List<String[]> rows = new java.util.ArrayList<>();
+        int headerAt = -1;
+        boolean ruleAfterFirst = false;
+        for (String line : table) {
+            String[] cells = tableCells(line);
+            if (isTableRule(cells)) {
+                if (rows.size() == 1) {
+                    ruleAfterFirst = true;
+                }
+                continue;
+            }
+            rows.add(cells);
+        }
+        table.clear();
+        if (rows.isEmpty()) {
+            return;
+        }
+        if (ruleAfterFirst) {
+            headerAt = 0;
+        }
+        int cols = 0;
+        for (String[] row : rows) {
+            cols = Math.max(cols, row.length);
+        }
+        int[] width = new int[cols];
+        for (String[] row : rows) {
+            for (int c = 0; c < row.length; c++) {
+                width[c] = Math.max(width[c], row[c].length());
+            }
+        }
+        out.append('\n');
+        int blockStart = out.length();
+        int headerStart = -1;
+        int headerEnd = -1;
+        int ruleStart = -1;
+        int ruleEnd = -1;
+        for (int r = 0; r < rows.size(); r++) {
+            String[] row = rows.get(r);
+            int lineStart = out.length();
+            for (int c = 0; c < cols; c++) {
+                String cell = c < row.length ? row[c] : "";
+                out.append(cell);
+                for (int pad = cell.length(); pad < width[c]; pad++) {
+                    out.append(' ');
+                }
+                if (c < cols - 1) {
+                    out.append(" | ");
+                }
+            }
+            out.append('\n');
+            if (r == headerAt) {
+                headerStart = lineStart;
+                headerEnd = out.length() - 1;
+            }
+            if (r == headerAt) { // the markdown rule sits straight under its header
+                ruleStart = out.length();
+                for (int c = 0; c < cols; c++) {
+                    for (int dash = 0; dash < width[c]; dash++) {
+                        out.append('-');
+                    }
+                    if (c < cols - 1) {
+                        out.append("-+-");
+                    }
+                }
+                out.append('\n');
+                ruleEnd = out.length() - 1;
+            }
+        }
+        out.setSpan(new TypefaceSpan("monospace"), blockStart, out.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        out.setSpan(new BackgroundColorSpan(Theme.SURFACE_WELL), blockStart, out.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        out.setSpan(new ForegroundColorSpan(Theme.TEXT), blockStart, out.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        if (headerStart >= 0) {
+            out.setSpan(new StyleSpan(Typeface.BOLD), headerStart, headerEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            out.setSpan(new ForegroundColorSpan(Theme.ACCENT), headerStart, headerEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        }
+        if (ruleStart >= 0) {
+            out.setSpan(new ForegroundColorSpan(Theme.DIM), ruleStart, ruleEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        }
     }
 
     private static void appendBlock(SpannableStringBuilder out, String code) {

@@ -425,3 +425,12 @@ FIX: Update metadata parses the Railway ISO-8601 publishedAt string, empty SHA-2
 
 TESTS: Railway update check for installed versionCode 68 returned updateAvailable false with latestVersionCode 68; debug/release Gradle builds and APK signing verification pass. A device logcat run was not available because no Android device was connected to adb.
 
+## v0.20.28 (versionCode 70) - Dedicated FreeLLMAPI workspace
+ADD: FreeLLMAPI now has its own tab with themed status, setup, endpoint mode, authentication method, dynamic model discovery, routing choices, connection testing, and a readable test message that uses the existing streaming agent path.
+
+ADD: The tab includes a beginner guide stored in a separate editable string resource. It explains local, same-Wi-Fi and HTTPS router setup, unified tokens, routing profiles, image-generation limits and common connection errors. Saved tokens remain private and only their last four characters are shown.
+
+SECURITY: Existing provider storage and gateway protocol are reused. Remote FreeLLMAPI endpoints require HTTPS, endpoint URLs are validated before save/test, and Bearer, x-api-key and api-key authentication are supported without logging credentials.
+
+TESTS: tools/test_freellmapi_tab.py PASS (7 tests), tools/test_gateway_requests.py PASS, tools/test_android_surfaces.py PASS, tools/test_library_ui.py PASS, tools/test_android_tools.py PASS, tools/emoji_lint.py PASS, and :app:assembleDebug PASS.
+NOT RUN HERE (phone checklist): open the FreeLLMAPI tab on a small and large-font device, save a local and remote router, verify masked token state and model refresh, send the test message, open the guide checklist, and switch back to each existing provider.

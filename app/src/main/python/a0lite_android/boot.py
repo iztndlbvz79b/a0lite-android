@@ -705,9 +705,18 @@ def provider_fields(name) -> str:
         for field_name in [*provider.ask, *extra, *(["key"] if provider.key.startswith("$") else [])]:
             value = getattr(provider, field_name)
             secret = value.startswith("$")
-            fields.append({"field": field_name, "secret": secret,
-                           "label": field_name.replace("_", " "), "set": bool(os.environ.get(value[1:])) if secret else bool(value),
-                           "value": "" if secret else value})
+            is_set = bool(os.environ.get(value[1:])) if secret else bool(value)
+            row = {"field": field_name, "secret": secret,
+                   "label": field_name.replace("_", " "), "set": is_set,
+                   "value": "" if secret else value}
+            if secret and str(name) == "freellmapi" and is_set:
+                resolved = core_config.resolve(value)
+                row["last4"] = resolved[-4:] if len(resolved) >= 4 else resolved
+            fields.append(row)
+        if str(name) == "freellmapi":
+            auth_method = core_config.load().get("providers", {}).get("freellmapi", {}).get("auth", "bearer")
+            fields.append({"field": "auth", "label": "Authentication", "secret": False,
+                           "set": True, "value": auth_method})
         if entry.get("description") == "Custom gateway":
             fields.append({"field": "auth", "label": "Authentication", "secret": False,
                            "set": True, "value": entry.get("auth", "bearer")})

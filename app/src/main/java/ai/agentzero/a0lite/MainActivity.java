@@ -132,7 +132,7 @@ public class MainActivity extends Activity {
     private TextView aboutText;
     private LinearLayout connectorList;
     private LinearLayout toolsList;
-    private View[] overlayPages = new View[9]; // skills, instructions, connectors, settings, about, tools, library, terminal, browser
+    private View[] overlayPages = new View[10]; // ... browser, FreeLLMAPI
     private LinearLayout libraryList;
     private LinearLayout libraryChips;
     private EditText librarySearch;
@@ -164,6 +164,7 @@ public class MainActivity extends Activity {
     // The transcript lives in Python (a0lite_android/term_ui.py); this side polls it and paints.
     private static final int PAGE_TERMINAL = 7;
     private static final int PAGE_BROWSER = 8;
+    private static final int PAGE_FREELLMAPI = 9;
     private static final int TERMINAL_MAX_CHARS = 120_000; // the painted buffer is trimmed beyond this
     private TextView terminalCwd;
     private TextView terminalPrompt;
@@ -189,6 +190,18 @@ public class MainActivity extends Activity {
     private TextView browserEmpty;
     private android.widget.ProgressBar browserProgress;
     private WebView browserView;
+    private LinearLayout freellmapiContent;
+    private EditText freellmapiEndpoint;
+    private EditText freellmapiToken;
+    private EditText freellmapiSearch;
+    private android.widget.RadioGroup freellmapiAuth;
+    private TextView freellmapiStatus;
+    private TextView freellmapiModelsStatus;
+    private LinearLayout freellmapiModels;
+    private String freellmapiEndpointMode = "local";
+    private String freellmapiModelsJson = "[]";
+    private String freellmapiTokenLast4 = "";
+    private boolean freellmapiTestCompleted;
 
     // Session state lives with the process, not the Activity: a rotation rebuilds the
     // views, the Python session goes on, and the new views show what it says next.
@@ -363,6 +376,21 @@ public class MainActivity extends Activity {
         overlayPages[6] = findViewById(R.id.page_library);
         overlayPages[PAGE_TERMINAL] = findViewById(R.id.page_terminal);
         overlayPages[PAGE_BROWSER] = findViewById(R.id.page_browser);
+        overlayPages[PAGE_FREELLMAPI] = findViewById(R.id.page_freellmapi);
+        freellmapiContent = findViewById(R.id.freellmapi_content);
+        freellmapiStatus = findViewById(R.id.freellmapi_status);
+        freellmapiModelsStatus = findViewById(R.id.freellmapi_models_status);
+        freellmapiModels = findViewById(R.id.freellmapi_models);
+        freellmapiEndpoint = findViewById(R.id.freellmapi_endpoint);
+        freellmapiToken = findViewById(R.id.freellmapi_token);
+        freellmapiSearch = findViewById(R.id.freellmapi_search);
+        freellmapiAuth = findViewById(R.id.freellmapi_auth);
+        if (freellmapiAuth != null) {
+            ((android.widget.RadioButton) findViewById(R.id.freellmapi_auth_bearer)).setChecked(true);
+        }
+        styleFreePanel(findViewById(R.id.freellmapi_status_card));
+        styleFreePanel(findViewById(R.id.freellmapi_setup_card));
+        styleFreePanel(findViewById(R.id.freellmapi_models_card));
         findViewById(R.id.menu_button).setOnClickListener(v -> openDrawer(true));
         drawerScrim.setOnClickListener(v -> openDrawer(false));
         findViewById(R.id.drawer_new_chat).setOnClickListener(v -> {
@@ -378,14 +406,30 @@ public class MainActivity extends Activity {
         findViewById(R.id.connector_add).setOnClickListener(v -> connectorForm(null, "", null));
         findViewById(R.id.connector_browse).setOnClickListener(v -> showPage(6));
         findViewById(R.id.nav_about).setOnClickListener(v -> showPage(4));
+        findViewById(R.id.nav_freellmapi).setOnClickListener(v -> showPage(PAGE_FREELLMAPI));
+        findViewById(R.id.freellmapi_save).setOnClickListener(v -> saveFreeLLMApi());
+        findViewById(R.id.freellmapi_test).setOnClickListener(v -> testFreeLLMApi());
+        findViewById(R.id.freellmapi_message_test).setOnClickListener(v -> sendFreeLLMApiTestMessage());
+        findViewById(R.id.freellmapi_guide).setOnClickListener(v -> FreeLLMApiGuide.show(this,
+                freellmapiEndpoint != null && !freellmapiEndpoint.getText().toString().trim().isEmpty(),
+                !freellmapiTokenLast4.isEmpty(), freeModelCount(), freellmapiTestCompleted));
+        findViewById(R.id.freellmapi_mode_local).setOnClickListener(v -> setFreeLLMApiMode("local"));
+        findViewById(R.id.freellmapi_mode_wifi).setOnClickListener(v -> setFreeLLMApiMode("wifi"));
+        findViewById(R.id.freellmapi_mode_online).setOnClickListener(v -> setFreeLLMApiMode("online"));
+        freellmapiSearch.addTextChangedListener(new TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int a, int b, int c) { }
+            public void onTextChanged(CharSequence s, int a, int b, int c) { renderFreeLLMApiModels(); }
+            public void afterTextChanged(Editable e) { }
+        });
         int[] backs = {R.id.back_skills, R.id.back_instructions, R.id.back_connectors,
                 R.id.back_settings, R.id.back_about, R.id.back_tools, R.id.back_library,
-                R.id.back_terminal, R.id.back_browser};
+                R.id.back_terminal, R.id.back_browser, R.id.back_freellmapi};
         for (int id : backs) {
             final int which = id == R.id.back_skills ? 0 : id == R.id.back_instructions ? 1
                     : id == R.id.back_connectors ? 2 : id == R.id.back_settings ? 3 : 4;
             findViewById(id).setOnClickListener(v -> showPage(-1));
         }
+        findViewById(R.id.back_freellmapi).setOnClickListener(v -> showPage(-1));
         findViewById(R.id.overflow).setOnClickListener(v -> overflowMenu());
         findViewById(R.id.new_chat).setOnClickListener(v -> requestNewChat());
         chipThinking.setOnClickListener(v -> thinkingDialog());
@@ -515,7 +559,7 @@ public class MainActivity extends Activity {
                 {R.id.page_skills, BG0()}, {R.id.page_instructions, BG0()},
                 {R.id.page_settings, BG0()}, {R.id.page_about, BG0()},
                 {R.id.page_connectors, BG0()}, {R.id.page_library, BG0()},
-                {R.id.page_tools, BG0()}, {R.id.page_terminal, BG0()}, {R.id.page_browser, BG0()},
+                {R.id.page_tools, BG0()}, {R.id.page_terminal, BG0()}, {R.id.page_browser, BG0()}, {R.id.page_freellmapi, BG0()},
                 {R.id.divider_skills, STROKE()}, {R.id.divider_instructions, STROKE()},
                 {R.id.divider_settings, STROKE()}, {R.id.divider_about, STROKE()},
                 {R.id.divider_connectors, STROKE()}, {R.id.divider_library, STROKE()},
@@ -533,7 +577,7 @@ public class MainActivity extends Activity {
         // the overlay pages' header titles and back arrows take the theme text colour
         for (int pageId : new int[]{R.id.page_skills, R.id.page_instructions, R.id.page_connectors,
                 R.id.page_settings, R.id.page_about, R.id.page_tools, R.id.page_library,
-                R.id.page_terminal, R.id.page_browser}) {
+                R.id.page_terminal, R.id.page_browser, R.id.page_freellmapi}) {
             View page = findViewById(pageId);
             if (page instanceof android.view.ViewGroup && ((android.view.ViewGroup) page).getChildCount() > 0) {
                 View header = ((android.view.ViewGroup) page).getChildAt(0);
@@ -615,7 +659,7 @@ public class MainActivity extends Activity {
         TextView[] navRows = {findViewById(R.id.nav_skills), findViewById(R.id.nav_instructions),
                 findViewById(R.id.nav_terminal), findViewById(R.id.nav_browser),
                 findViewById(R.id.nav_connectors), findViewById(R.id.nav_settings),
-                findViewById(R.id.nav_about)};
+                findViewById(R.id.nav_freellmapi), findViewById(R.id.nav_about)};
         for (TextView row : navRows) {
             if (row != null) {
                 row.setTextColor(TEXT_COLOR());
@@ -640,10 +684,24 @@ public class MainActivity extends Activity {
         if (aboutText != null) {
             aboutText.setTextColor(TEXT_COLOR());
         }
+        if (freellmapiStatus != null) freellmapiStatus.setTextColor(TEXT_COLOR());
+        if (freellmapiModelsStatus != null) freellmapiModelsStatus.setTextColor(MUTED_COLOR());
+        if (freellmapiEndpoint != null) {
+            freellmapiEndpoint.setTextColor(TEXT_COLOR());
+            freellmapiEndpoint.setHintTextColor(MUTED_COLOR());
+        }
+        if (freellmapiToken != null) {
+            freellmapiToken.setTextColor(TEXT_COLOR());
+            freellmapiToken.setHintTextColor(MUTED_COLOR());
+        }
+        if (freellmapiSearch != null) {
+            freellmapiSearch.setTextColor(TEXT_COLOR());
+            freellmapiSearch.setHintTextColor(MUTED_COLOR());
+        }
         // every back arrow, from the shared style ids
         for (int id : new int[]{R.id.back_skills, R.id.back_instructions, R.id.back_connectors,
                 R.id.back_settings, R.id.back_about, R.id.back_tools, R.id.back_library,
-                R.id.back_terminal, R.id.back_browser}) {
+                R.id.back_terminal, R.id.back_browser, R.id.back_freellmapi}) {
             ImageView arrow = findViewById(id);
             if (arrow != null) {
                 arrow.setColorFilter(TEXT_COLOR());
@@ -1785,7 +1843,329 @@ public class MainActivity extends Activity {
             onTerminalShown();
         } else if (which == PAGE_BROWSER) {
             onBrowserShown();
+        } else if (which == PAGE_FREELLMAPI) {
+            refreshFreeLLMApi();
         }
+    }
+
+    private void styleFreePanel(View view) {
+        if (view == null) return;
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(SURFACE());
+        bg.setCornerRadius(dip(14));
+        bg.setStroke(dip(1), STROKE());
+        view.setBackground(bg);
+        view.setPadding(dip(14), dip(12), dip(14), dip(12));
+        ViewGroup.LayoutParams raw = view.getLayoutParams();
+        if (raw instanceof LinearLayout.LayoutParams) {
+            LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) raw;
+            lp.bottomMargin = dip(10);
+            view.setLayoutParams(lp);
+        }
+    }
+
+    private LinearLayout freeCard(String title) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dip(16), dip(14), dip(16), dip(14));
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(SURFACE());
+        bg.setCornerRadius(dip(14));
+        bg.setStroke(dip(1), STROKE());
+        card.setBackground(bg);
+        TextView head = new TextView(this);
+        head.setText(title);
+        head.setTextColor(TEXT_COLOR());
+        head.setTextSize(16);
+        head.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        card.addView(head);
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, -2);
+        p.bottomMargin = dip(10);
+        freellmapiContent.addView(card, p);
+        return card;
+    }
+
+    private TextView freeLine(String text, int size, int color) {
+        TextView line = new TextView(this);
+        line.setText(text);
+        line.setTextSize(TypedValue.COMPLEX_UNIT_SP, Math.max(11, FONT_SIZES[fontIndex] - (16 - size)));
+        line.setTextColor(color);
+        line.setLineSpacing(0, 1.15f);
+        line.setPadding(0, dip(3), 0, dip(3));
+        return line;
+    }
+
+    private void setFreeLLMApiMode(String mode) {
+        freellmapiEndpointMode = mode;
+        getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString("freellmapi_endpoint_mode", mode).apply();
+        if ("local".equals(mode)) freellmapiEndpoint.setHint("http://localhost:3001/v1");
+        else if ("wifi".equals(mode)) freellmapiEndpoint.setHint("https://router.example/v1 (LAN HTTPS)");
+        else freellmapiEndpoint.setHint("https://your-router.example/v1");
+        freellmapiStatus.setText("Endpoint mode: " + ("local".equals(mode) ? "Router on this phone" : "wifi".equals(mode) ? "Router on the same Wi-Fi" : "Online HTTPS"));
+    }
+
+    private String freeAuthValue() {
+        if (freellmapiAuth == null) return "bearer";
+        int checked = freellmapiAuth.getCheckedRadioButtonId();
+        if (checked == R.id.freellmapi_auth_xapi) return "x-api-key";
+        if (checked == R.id.freellmapi_auth_apikey) return "api-key";
+        return "bearer";
+    }
+
+    private void setFreeAuthValue(String value) {
+        if (freellmapiAuth == null) return;
+        int id = "x-api-key".equals(value) ? R.id.freellmapi_auth_xapi
+                : "api-key".equals(value) ? R.id.freellmapi_auth_apikey
+                : R.id.freellmapi_auth_bearer;
+        freellmapiAuth.check(id);
+    }
+
+    private int freeModelCount() {
+        try { return new JSONArray(freellmapiModelsJson).length(); }
+        catch (Exception ignored) { return 0; }
+    }
+
+    private String validateFreeEndpoint(String endpoint) {
+        if (endpoint == null || endpoint.trim().isEmpty()) return "Enter the FreeLLMAPI router URL.";
+        try {
+            java.net.URI uri = new java.net.URI(endpoint.trim());
+            String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(java.util.Locale.US);
+            String host = uri.getHost() == null ? "" : uri.getHost().toLowerCase(java.util.Locale.US);
+            if (!("http".equals(scheme) || "https".equals(scheme)) || host.isEmpty() || uri.getUserInfo() != null || uri.getQuery() != null) {
+                return "Use a complete http:// or https:// router URL without credentials or query parameters.";
+            }
+            boolean local = "localhost".equals(host) || "127.0.0.1".equals(host) || "::1".equals(host);
+            if ("local".equals(freellmapiEndpointMode) && !local) return "For this phone, use localhost, 127.0.0.1 or ::1.";
+            if (("wifi".equals(freellmapiEndpointMode) || "online".equals(freellmapiEndpointMode)) && !"https".equals(scheme)) {
+                return "Same Wi-Fi and online routers must use HTTPS.";
+            }
+            return "";
+        } catch (Exception ignored) {
+            return "Use a complete router URL such as http://localhost:3001/v1.";
+        }
+    }
+
+    private void refreshFreeLLMApi() {
+        if (freellmapiContent == null) return;
+        runBg(() -> {
+            String fields = "{}";
+            try { fields = boot.callAttr("provider_fields", "freellmapi").toString(); }
+            catch (Exception e) { final String msg = friendlyFreeError(e.getMessage()); runUi(() -> freellmapiStatus.setText(msg)); }
+            final String payload = fields;
+            runUi(() -> {
+                try {
+                    JSONObject data = new JSONObject(payload);
+                    org.json.JSONArray rows = data.optJSONArray("fields");
+                    for (int i = 0; rows != null && i < rows.length(); i++) {
+                        JSONObject row = rows.getJSONObject(i);
+                        if ("url".equals(row.optString("field"))) freellmapiEndpoint.setText(row.optString("value"));
+                        if ("key".equals(row.optString("field"))) {
+                            String last4 = row.optString("last4", "");
+                            if (!last4.isEmpty()) freellmapiTokenLast4 = last4;
+                            freellmapiToken.setHint(row.optBoolean("set")
+                                    ? (!last4.isEmpty() ? "Saved token: ****" + last4 : "Token saved privately; enter a new token to replace it")
+                                    : "Paste unified token");
+                        }
+                        if ("auth".equals(row.optString("field"))) setFreeAuthValue(row.optString("value", "bearer"));
+                    }
+                    String storedMode = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                            .getString("freellmapi_endpoint_mode", "");
+                    if (storedMode.isEmpty()) {
+                        String endpoint = freellmapiEndpoint.getText().toString().trim().toLowerCase(java.util.Locale.US);
+                        freellmapiEndpointMode = endpoint.startsWith("https://") ? "online" : "local";
+                    } else {
+                        freellmapiEndpointMode = storedMode;
+                    }
+                } catch (Exception ignored) { }
+                loadFreeLLMApiModels();
+            });
+        });
+    }
+
+    private void saveFreeLLMApi() {
+        JSONObject values = new JSONObject();
+        try {
+            String endpoint = freellmapiEndpoint.getText().toString().trim();
+            String endpointError = validateFreeEndpoint(endpoint);
+            if (!endpointError.isEmpty()) {
+                freellmapiStatus.setText("Needs attention: " + endpointError);
+                return;
+            }
+            if (!endpoint.isEmpty()) values.put("url", endpoint);
+            String token = freellmapiToken.getText().toString().trim();
+            if (!token.isEmpty()) values.put("key", token);
+            values.put("auth", freeAuthValue());
+            if (token.length() >= 4) freellmapiTokenLast4 = token.substring(token.length() - 4);
+        } catch (Exception ignored) { }
+        runBg(() -> {
+            String result;
+            try { result = boot.callAttr("provider_apply", "freellmapi", values.toString()).toString(); }
+            catch (Exception e) { result = "{\"ok\":false,\"error\":\"" + friendlyFreeError(e.getMessage()) + "\"}"; }
+            final String saved = result;
+            runUi(() -> {
+                if (!saved.contains("\"ok\": true")) {
+                    freellmapiStatus.setText(friendlyFreeError(saved));
+                    return;
+                }
+                freellmapiToken.setText("");
+                if (!freellmapiTokenLast4.isEmpty()) freellmapiToken.setHint("Saved token: ****" + freellmapiTokenLast4);
+                freellmapiStatus.setText("Saved. Testing the router and loading models...");
+                loadFreeLLMApiModels();
+            });
+        });
+    }
+
+    private void testFreeLLMApi() {
+        saveFreeLLMApi();
+    }
+
+    private void sendFreeLLMApiTestMessage() {
+        if (input == null) return;
+        JSONObject values = new JSONObject();
+        try {
+            String endpoint = freellmapiEndpoint.getText().toString().trim();
+            String endpointError = validateFreeEndpoint(endpoint);
+            if (!endpointError.isEmpty()) {
+                freellmapiStatus.setText("Needs attention: " + endpointError);
+                return;
+            }
+            String token = freellmapiToken.getText().toString().trim();
+            if (!endpoint.isEmpty()) values.put("url", endpoint);
+            if (!token.isEmpty()) values.put("key", token);
+            values.put("auth", freeAuthValue());
+            if (token.length() >= 4) freellmapiTokenLast4 = token.substring(token.length() - 4);
+        } catch (Exception ignored) { }
+        String testModel = "freellmapi/auto";
+        try {
+            JSONArray models = new JSONArray(freellmapiModelsJson);
+            if (models.length() > 0 && !models.optString(0, "").trim().isEmpty()) testModel = models.optString(0).trim();
+        } catch (Exception ignored) { }
+        final String chosenModel = testModel;
+        runBg(() -> {
+            String result;
+            try { result = boot.callAttr("provider_apply", "freellmapi", values.toString()).toString(); }
+            catch (Exception e) { result = "{\"ok\":false,\"error\":\"" + friendlyFreeError(e.getMessage()) + "\"}"; }
+            final String saved = result;
+            runUi(() -> {
+                boolean ok = false;
+                String error = "";
+                try {
+                    JSONObject answer = new JSONObject(saved);
+                    ok = answer.optBoolean("ok", false);
+                    error = answer.optString("error", "");
+                } catch (Exception ignored) { }
+                if (!ok) {
+                    freellmapiStatus.setText(friendlyFreeError(error));
+                    return;
+                }
+                runBg(() -> {
+                    try { boot.callAttr("model_set", chosenModel); }
+                    catch (Exception ignored) { }
+                    runUi(() -> {
+                freellmapiToken.setText("");
+                if (!freellmapiTokenLast4.isEmpty()) freellmapiToken.setHint("Saved token: ****" + freellmapiTokenLast4);
+                freellmapiTestCompleted = true;
+                input.setText("FreeLLMAPI connection test: reply with a short confirmation that the router is connected.");
+                input.setSelection(input.length());
+                submit();
+                    });
+                });
+            });
+        });
+    }
+
+    private void loadFreeLLMApiModels() {
+        freellmapiModelsStatus.setText("Loading models...");
+        runBg(() -> {
+            String result;
+            try { result = boot.callAttr("models_list", "freellmapi").toString(); }
+            catch (Exception e) { result = "{\"models\":[],\"error\":\"" + friendlyFreeError(e.getMessage()) + "\"}"; }
+            final String payload = result;
+            runUi(() -> {
+                try {
+                    JSONObject data = new JSONObject(payload);
+                    org.json.JSONArray modelArray = data.optJSONArray("models");
+                    freellmapiModelsJson = modelArray == null ? "[]" : modelArray.toString();
+                    String error = data.optString("error", "");
+                    int modelCount = modelArray == null ? 0 : modelArray.length();
+                    String endpoint = freellmapiEndpoint.getText().toString().trim();
+                    String tested = android.text.format.DateFormat.getTimeFormat(this).format(new java.util.Date());
+                    if (data.optBoolean("auth_error") || error.contains("401") || error.contains("403")) {
+                        freellmapiStatus.setText("Needs attention: token rejected. Edit the token and test again.\nEndpoint: " + endpoint + "\nLast test: " + tested);
+                    } else if (!error.isEmpty()) {
+                        freellmapiStatus.setText(friendlyFreeError(error) + "\nEndpoint: " + endpoint + "\nLast test: " + tested);
+                    } else {
+                        freellmapiStatus.setText("Connected: router answered successfully.\nEndpoint: " + endpoint + "\nModels found: " + modelCount + "\nLast test: " + tested);
+                        freellmapiTestCompleted = true;
+                    }
+                    freellmapiModelsStatus.setText(error.isEmpty() ? "Models found: " + modelCount : friendlyFreeError(error));
+                    renderFreeLLMApiModels();
+                } catch (Exception e) {
+                    freellmapiStatus.setText("Needs attention: the router returned an unreadable response.");
+                    freellmapiModelsStatus.setText("No models found");
+                }
+            });
+        });
+    }
+
+    private void renderFreeLLMApiModels() {
+        if (freellmapiModels == null) return;
+        freellmapiModels.removeAllViews();
+        String filter = freellmapiSearch == null ? "" : freellmapiSearch.getText().toString().trim().toLowerCase(java.util.Locale.US);
+        try {
+            org.json.JSONArray models = new org.json.JSONArray(freellmapiModelsJson);
+            for (int i = 0; i < models.length(); i++) {
+                String id = models.optString(i, "");
+                if (id.isEmpty() || (!filter.isEmpty() && !id.toLowerCase(java.util.Locale.US).contains(filter))) continue;
+                Button use = new Button(this);
+                use.setText("Use this model: " + id);
+                use.setTextSize(TypedValue.COMPLEX_UNIT_SP, FONT_SIZES[fontIndex]);
+                use.setTextColor(TEXT_COLOR());
+                use.setAllCaps(false);
+                use.setContentDescription("Use FreeLLMAPI model " + id);
+                use.setOnClickListener(v -> selectFreeLLMApiModel(id));
+                freellmapiModels.addView(use, new LinearLayout.LayoutParams(-1, dip(48)));
+            }
+        } catch (Exception ignored) { }
+        addFreeRoutingChoice("freellmapi/auto", "Balanced automatic routing");
+        addFreeRoutingChoice("freellmapi/auto-smart", "Smarter routing, possibly slower");
+        if (freellmapiModels.getChildCount() == 2) {
+            freellmapiModels.addView(freeLine("No matching models. Refresh the router or check its connection.", 13, MUTED_COLOR()));
+        }
+    }
+
+    private void addFreeRoutingChoice(String id, String explanation) {
+        Button use = new Button(this);
+        use.setText(id + "\n" + explanation);
+        use.setTextSize(TypedValue.COMPLEX_UNIT_SP, FONT_SIZES[fontIndex]);
+        use.setTextColor(TEXT_COLOR());
+        use.setAllCaps(false);
+        use.setContentDescription("Use routing model " + id + ". " + explanation);
+        use.setOnClickListener(v -> selectFreeLLMApiModel(id));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+        use.setMinHeight(dip(58));
+        freellmapiModels.addView(use, lp);
+    }
+
+    private void selectFreeLLMApiModel(String id) {
+        runBg(() -> {
+            String result;
+            try { result = boot.callAttr("model_set", id).toString(); }
+            catch (Exception e) { result = "{\"ok\":false}"; }
+            boolean ok = false;
+            try { ok = new JSONObject(result).optBoolean("ok", false); } catch (Exception ignored) { }
+            final boolean saved = ok;
+            runUi(() -> freellmapiStatus.setText(saved ? "Connected: using " + id : "Needs attention: could not save that model."));
+        });
+    }
+
+    private String friendlyFreeError(String error) {
+        String text = error == null ? "" : error;
+        String lower = text.toLowerCase(java.util.Locale.US);
+        if (lower.contains("401") || lower.contains("403") || lower.contains("invalid_api_key") || lower.contains("authentication")) return "Needs attention: the token was rejected. Edit the token and try again.";
+        if (lower.contains("429") || lower.contains("rate limit")) return "The router is busy or rate limited. Wait a moment and retry.";
+        if (lower.contains("timed out") || lower.contains("timeout") || lower.contains("urlopen") || lower.contains("connection")) return "Could not reach the router. Check the URL, Wi-Fi and firewall.";
+        return text.isEmpty() ? "Needs attention: check the router settings and try again." : "Needs attention: check the router settings and try again.";
     }
 
     /** The drawer slides in 180ms; the scrim catches taps outside (item 43 timing). */

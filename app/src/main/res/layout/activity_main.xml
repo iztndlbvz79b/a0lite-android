@@ -402,6 +402,11 @@
                         android:text="Settings" />
 
                     <TextView
+                        android:id="@+id/nav_freellmapi"
+                        style="@style/DrawerRow"
+                        android:text="FreeLLMAPI" />
+
+                    <TextView
                         android:id="@+id/nav_about"
                         style="@style/DrawerRow"
                         android:text="About" />
@@ -1025,5 +1030,139 @@
                 android:lineSpacingMultiplier="1.2"
                 android:padding="24dp" />
         </FrameLayout>
+    </LinearLayout>
+
+    <LinearLayout
+        android:id="@+id/page_freellmapi"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:orientation="vertical"
+        android:padding="8dp"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="48dp"
+            android:orientation="horizontal"
+            android:gravity="center_vertical">
+            <ImageView
+                android:id="@+id/back_freellmapi"
+                style="@style/BackArrow"
+                android:contentDescription="Back to the chat" />
+            <TextView
+                style="@style/PageTitle"
+                android:text="FreeLLMAPI" />
+        </LinearLayout>
+        <View style="@style/PageDivider" />
+        <ScrollView
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:fillViewport="true">
+            <LinearLayout
+                android:id="@+id/freellmapi_content"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:padding="8dp">
+                <LinearLayout
+                    android:id="@+id/freellmapi_status_card"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical"
+                    android:padding="14dp"
+                    android:background="@drawable/bg_card">
+                    <TextView
+                    android:id="@+id/freellmapi_status"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="Not connected"
+                    android:textSize="14sp"
+                    android:padding="12dp"
+                    android:contentDescription="FreeLLMAPI connection status" />
+                    <TextView
+                    android:id="@+id/freellmapi_models_status"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="No models found"
+                    android:textSize="13sp"
+                    android:padding="12dp" />
+                </LinearLayout>
+                <LinearLayout
+                    android:id="@+id/freellmapi_setup_card"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical"
+                    android:layout_marginTop="10dp"
+                    android:padding="14dp"
+                    android:background="@drawable/bg_card">
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="Setup: choose a router, paste the token, then test and save"
+                        android:textSize="15sp"
+                        android:textStyle="bold"
+                        android:paddingBottom="4dp" />
+                <EditText
+                    android:id="@+id/freellmapi_endpoint"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:hint="http://localhost:3001/v1"
+                    android:inputType="textUri"
+                    android:singleLine="true"
+                    android:textSize="14sp"
+                    android:contentDescription="FreeLLMAPI router endpoint" />
+                <EditText
+                    android:id="@+id/freellmapi_token"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:hint="Paste unified token. Saved privately; last 4 characters only"
+                    android:inputType="textPassword"
+                    android:singleLine="true"
+                    android:textSize="14sp"
+                    android:contentDescription="FreeLLMAPI unified token, masked" />
+                <RadioGroup
+                    android:id="@+id/freellmapi_auth"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="horizontal"
+                    android:contentDescription="FreeLLMAPI authentication method">
+                    <RadioButton android:id="@+id/freellmapi_auth_bearer" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Bearer" />
+                    <RadioButton android:id="@+id/freellmapi_auth_xapi" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="x-api-key" />
+                    <RadioButton android:id="@+id/freellmapi_auth_apikey" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="api-key" />
+                </RadioGroup>
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical">
+                    <Button android:id="@+id/freellmapi_mode_local" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Router on this phone" android:contentDescription="Router on this phone" />
+                    <Button android:id="@+id/freellmapi_mode_wifi" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Router on the same Wi-Fi" android:contentDescription="Router on the same Wi-Fi" />
+                    <Button android:id="@+id/freellmapi_mode_online" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Online HTTPS router" android:contentDescription="Online HTTPS router" />
+                </LinearLayout>
+                <Button android:id="@+id/freellmapi_save" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Test and save settings" android:contentDescription="Test and save FreeLLMAPI settings" />
+                <Button android:id="@+id/freellmapi_test" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Test connection" android:contentDescription="Test FreeLLMAPI connection" />
+                <Button android:id="@+id/freellmapi_message_test" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Send test message" android:contentDescription="Send a FreeLLMAPI test message" />
+                <Button android:id="@+id/freellmapi_guide" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Open FreeLLMAPI guide" android:contentDescription="Open the FreeLLMAPI setup guide" />
+                </LinearLayout>
+                <LinearLayout
+                    android:id="@+id/freellmapi_models_card"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical"
+                    android:layout_marginTop="10dp"
+                    android:padding="14dp"
+                    android:background="@drawable/bg_card">
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="Models and routing"
+                        android:textSize="15sp"
+                        android:textStyle="bold"
+                        android:paddingBottom="4dp" />
+                    <EditText android:id="@+id/freellmapi_search" android:layout_width="match_parent" android:layout_height="wrap_content" android:hint="Search models" android:singleLine="true" android:textSize="14sp" android:contentDescription="Search FreeLLMAPI models" />
+                    <LinearLayout android:id="@+id/freellmapi_models" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" />
+                </LinearLayout>
+            </LinearLayout>
+        </ScrollView>
     </LinearLayout>
 </FrameLayout>

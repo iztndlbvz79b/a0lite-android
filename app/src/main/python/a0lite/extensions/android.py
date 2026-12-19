@@ -1526,7 +1526,7 @@ def workspace_path() -> str:
 # the model on an available alternative from the first try, and never rerun a known miss.
 
 
-DEVICE_TOOLS = ["sh", "ls", "cat", "grep", "find", "head", "tail", "sed", "awk", "curl", "wget",
+DEVICE_TOOLS = ["sh", "bash", "mksh", "ls", "cat", "grep", "find", "head", "tail", "sed", "awk", "curl", "wget",
                 "tar", "unzip", "ps", "kill", "sleep", "timeout", "which", "env", "mkdir", "cp",
                 "mv", "rm", "date", "pm", "am", "python3"]
 

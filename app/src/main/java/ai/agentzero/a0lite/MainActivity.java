@@ -202,6 +202,7 @@ public class MainActivity extends Activity {
     private static final String PREF_TOOL_TIMEOUT = "tool_timeout"; // connector calls, seconds
     private static final String PREF_FREE_MODELS = "free_models"; // model picker: list free models only
     private static final String PREF_FONT = "font_size";
+    private static final String PREF_FONT_FAMILY = "font_family";
     private static final String PREF_THINKING = "thinking";
     private static final String PREF_MODE = "mode";
     private static final String[] THINKING_LEVELS = {"default", "low", "medium", "high", "max"};
@@ -209,6 +210,7 @@ public class MainActivity extends Activity {
     // (names are slugs of [a-z0-9_-], this starts with a control character)
     private static final String GATEWAY_ROW_TAG = "\u0000add-gateway";
     private int fontIndex = 1;
+    private Typeface fontTypeface = Typeface.create("sans-serif", Typeface.NORMAL);
 
     private boolean atBottom = true;
     private String lastUserText; // for the retry action under the last reply // the user reads the latest: new output may scroll
@@ -252,6 +254,7 @@ public class MainActivity extends Activity {
     }
 
     private static final int PICK_SKILL_FILE = 7001;
+    private static final int PICK_FONT_FILE = 7002;
     private String pendingSkillName = ""; // the Add dialog the picked file belongs to
     private AlertDialog addDialog; // that dialog, dismissed once the file installed
 
@@ -298,6 +301,7 @@ public class MainActivity extends Activity {
 
         SharedPreferences prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         fontIndex = Math.max(0, Math.min(FONT_SIZES.length - 1, prefs.getInt(PREF_FONT, 1)));
+        fontTypeface = loadFontTypeface(prefs.getString(PREF_FONT_FAMILY, "sans-serif"));
         chipThinking.setText(labelOf(prefs.getString(PREF_THINKING, "default")));
         leadingIcon(chipThinking, R.drawable.ic_thinking_bolt, THINK_COLOR(), 12);
         applyModeChip(prefs.getString(PREF_MODE, "build"));
@@ -422,6 +426,8 @@ public class MainActivity extends Activity {
         setupTerminal(); // bind the page fields first, so paintChrome reaches them all
         setupBrowser();
         paintChrome(); // after every page view is bound, so the theme tokens reach them all
+        applyFontFamilyTree(content);
+        watchFontFamilyTree(content);
 
         sendButton.setOnClickListener(v -> submit());
 
@@ -774,6 +780,8 @@ public class MainActivity extends Activity {
                 + (Theme.isDark(this) && prefs.getBoolean(Theme.PREF_PURE_BLACK, false)
                         ? " + pure black" : ""), v -> cycleFontSize());
         settingsAdd("Font size", "Small, medium (16sp), large", v -> cycleFontSize());
+        String fontFamily = prefs.getString(PREF_FONT_FAMILY, "sans-serif");
+        settingsAdd("Font family", fontFamilyLabel(fontFamily), v -> fontFamilyDialog());
         boolean motionOn = Motion.enabled(this);
         settingsAdd("Motion", motionOn ? "Full: entrances, pulses, transitions"
                 : "Reduced: instant transitions (system or app setting)", v -> {
@@ -1049,6 +1057,172 @@ public class MainActivity extends Activity {
         aboutText.setTextColor(TEXT_COLOR());
         aboutText.setTextSize(14);
         aboutText.setLineSpacing(0, 1.15f);
+    }
+
+    private java.io.File customFontFile() {
+        return new java.io.File(new java.io.File(getFilesDir(), "fonts"), "custom-font");
+    }
+
+    private Typeface loadFontTypeface(String family) {
+        if ("custom".equals(family)) {
+            java.io.File file = customFontFile();
+            if (file.isFile()) {
+                try {
+                    return Typeface.createFromFile(file);
+                } catch (RuntimeException ignored) {
+                }
+            }
+            return Typeface.create("sans-serif", Typeface.NORMAL);
+        }
+        return Typeface.create(family == null || family.isEmpty() ? "sans-serif" : family,
+                Typeface.NORMAL);
+    }
+
+    private String fontFamilyLabel(String family) {
+        switch (family == null ? "sans-serif" : family) {
+            case "serif": return "Serif";
+            case "monospace": return "Monospace";
+            case "sans-serif-condensed": return "Condensed sans";
+            case "casual": return "Casual";
+            case "cursive": return "Cursive";
+            case "custom": return customFontFile().isFile() ? "Imported font" : "System sans";
+            default: return "System sans";
+        }
+    }
+
+    private void applyFontFamilyTree(View view) {
+        if (view instanceof TextView) {
+            TextView text = (TextView) view;
+            Typeface old = text.getTypeface();
+            if (old != Typeface.MONOSPACE && !Typeface.MONOSPACE.equals(old)) {
+                int style = old == null ? Typeface.NORMAL : old.getStyle();
+                text.setTypeface(Typeface.create(fontTypeface, style));
+            }
+        }
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                applyFontFamilyTree(group.getChildAt(i));
+            }
+        }
+    }
+
+    private void watchFontFamilyTree(View view) {
+        if (!(view instanceof ViewGroup)) {
+            return;
+        }
+        ViewGroup group = (ViewGroup) view;
+        group.setOnHierarchyChangeListener(new ViewGroup.OnHierarchyChangeListener() {
+            @Override
+            public void onChildViewAdded(View parent, View child) {
+                watchFontFamilyTree(child);
+                applyFontFamilyTree(child);
+            }
+
+            @Override
+            public void onChildViewRemoved(View parent, View child) {
+            }
+        });
+        for (int i = 0; i < group.getChildCount(); i++) {
+            watchFontFamilyTree(group.getChildAt(i));
+        }
+    }
+
+    private void applyFontFamily(String family) {
+        getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                .putString(PREF_FONT_FAMILY, family).apply();
+        fontTypeface = loadFontTypeface(family);
+        applyFontFamilyTree(findViewById(android.R.id.content));
+        buildSettings();
+    }
+
+    private void fontFamilyDialog() {
+        String current = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .getString(PREF_FONT_FAMILY, "sans-serif");
+        java.util.List<SheetModel.Row> rows = new java.util.ArrayList<>();
+        String[][] families = {
+                {"sans-serif", "System sans", "Clean and familiar"},
+                {"serif", "Serif", "Traditional letterforms"},
+                {"monospace", "Monospace", "Fixed-width text"},
+                {"sans-serif-condensed", "Condensed sans", "More text on each line"},
+                {"casual", "Casual", "Relaxed rounded style"},
+                {"cursive", "Cursive", "Handwritten style"},
+        };
+        for (String[] family : families) {
+            rows.add(new SheetModel.Row(family[0], family[1], family[2]));
+        }
+        if (customFontFile().isFile()) {
+            rows.add(new SheetModel.Row("custom", "Imported font", "Use the font file you picked"));
+            rows.add(new SheetModel.Row("font_reset", "Remove imported font", "Return to system sans"));
+        }
+        rows.add(new SheetModel.Row("font_import", "Import font file…", "TTF, OTF or TTC (up to 12 MB)"));
+        SheetModel.Model model = new SheetModel.Model("Font family",
+                rows.toArray(new SheetModel.Row[0]), "", new String[0]);
+        Sheet.show(this, model, current, (dialog, which) -> {
+            String id = model.rows[which].id;
+            if ("font_import".equals(id)) {
+                chooseFontFile();
+            } else if ("font_reset".equals(id)) {
+                customFontFile().delete();
+                applyFontFamily("sans-serif");
+            } else {
+                applyFontFamily(id);
+            }
+        });
+    }
+
+    private void chooseFontFile() {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*");
+        intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{
+                "font/ttf", "font/otf", "application/x-font-ttf",
+                "application/x-font-opentype", "application/octet-stream"});
+        startActivityForResult(intent, PICK_FONT_FILE);
+    }
+
+    private void importFont(android.net.Uri uri) {
+        String displayName = queryName(uri);
+        String lower = displayName == null ? "" : displayName.toLowerCase(java.util.Locale.ROOT);
+        if (!(lower.endsWith(".ttf") || lower.endsWith(".otf") || lower.endsWith(".ttc"))) {
+            Toast.makeText(this, "Choose a .ttf, .otf or .ttc font file", Toast.LENGTH_LONG).show();
+            return;
+        }
+        runBg(() -> {
+            java.io.File destination = customFontFile();
+            java.io.File temporary = new java.io.File(destination.getParentFile(), "custom-font.tmp");
+            try {
+                java.io.File parent = destination.getParentFile();
+                if (!parent.exists() && !parent.mkdirs()) {
+                    throw new java.io.IOException("could not create the private fonts folder");
+                }
+                try (java.io.InputStream inputStream = getContentResolver().openInputStream(uri);
+                     java.io.FileOutputStream outputStream = new java.io.FileOutputStream(temporary)) {
+                    if (inputStream == null) throw new java.io.IOException("could not read that font file");
+                    byte[] buffer = new byte[8192];
+                    int count;
+                    long total = 0;
+                    while ((count = inputStream.read(buffer)) > 0) {
+                        total += count;
+                        if (total > 12L * 1024 * 1024) {
+                            throw new java.io.IOException("font files are limited to 12 MB");
+                        }
+                        outputStream.write(buffer, 0, count);
+                    }
+                }
+                Typeface.createFromFile(temporary); // validate before replacing the current font
+                java.nio.file.Files.move(temporary.toPath(), destination.toPath(),
+                        java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                runUi(() -> {
+                    applyFontFamily("custom");
+                    Toast.makeText(this, "Font imported: " + displayName, Toast.LENGTH_SHORT).show();
+                });
+            } catch (Exception error) {
+                temporary.delete();
+                runUi(() -> Toast.makeText(this, "Could not import font: " + pythonMessage(error),
+                        Toast.LENGTH_LONG).show());
+            }
+        });
     }
 
     private void applyFontSize() {
@@ -4735,6 +4909,12 @@ public class MainActivity extends Activity {
             }
             return;
         }
+        if (requestCode == PICK_FONT_FILE) {
+            if (resultCode == RESULT_OK && data != null && data.getData() != null) {
+                importFont(data.getData());
+            }
+            return;
+        }
         if (requestCode != PICK_SKILL_FILE || resultCode != RESULT_OK || data == null || data.getData() == null) {
             return;
         }
@@ -5943,6 +6123,12 @@ public class MainActivity extends Activity {
             }
             outputView.setText(st.thinking() ? st.thinkingText() : st.visibleOutput());
             outputView.setTextColor(st.thinking() ? THINK_COLOR() : TEXT_COLOR());
+            if ("image_generation".equals(st.tool)) {
+                attachGeneratedPreview(outputView, st.output);
+            } else {
+                outputView.setCompoundDrawables(null, null, null, null);
+                outputView.setOnClickListener(null);
+            }
             int more = st.moreLines();
             moreView.setText("show " + more + " more lines");
             leadingIcon(moreView, R.drawable.ic_chevron_down, TAB_COLOR(), 11);
@@ -6067,6 +6253,9 @@ public class MainActivity extends Activity {
         card.segment = segment; // the ToolCard field: the replay sees the end state through it
         if (state != null && !state.isEmpty()) {
             card.st.state = state;
+        }
+        if ("image_generation".equals(card.st.tool) && "ok".equals(card.st.state)) {
+            card.st.expanded = true;
         }
         if (outputText != null && !outputText.isEmpty() && !card.st.running()) {
             card.st.output = outputText;
@@ -7313,6 +7502,45 @@ public class MainActivity extends Activity {
     }
 
     /** One file card: thumbnail or text preview, name and size, Open, Share, Save to Downloads. */
+    /** When the agent generated an image, show a thumbnail in its tool card and open it on tap. */
+    private void attachGeneratedPreview(TextView target, String output) {
+        File generated = null;
+        for (String line : (output == null ? "" : output).split("\\n")) {
+            if (line.startsWith("Image file: ")) {
+                try {
+                    File candidate = new File(line.substring("Image file: ".length()).trim()).getCanonicalFile();
+                    String path = candidate.getPath();
+                    if (path.contains(File.separator + "generated_images" + File.separator)
+                            && path.matches("(?i).*\\.(png|jpe?g|webp)$") && candidate.isFile()) {
+                        generated = candidate;
+                    }
+                } catch (Exception ignored) {
+                }
+                break;
+            }
+        }
+        if (generated == null) {
+            target.setCompoundDrawables(null, null, null, null);
+            target.setOnClickListener(null);
+            return;
+        }
+        final File imageFile = generated;
+        Bitmap thumbnail = decodeSampled(imageFile, dip(240));
+        if (thumbnail == null) {
+            return;
+        }
+        android.graphics.drawable.BitmapDrawable drawable =
+                new android.graphics.drawable.BitmapDrawable(getResources(), thumbnail);
+        float ratio = Math.min(1f, (getResources().getDisplayMetrics().widthPixels - dip(56))
+                / (float) Math.max(1, thumbnail.getWidth()));
+        drawable.setBounds(0, 0, Math.round(thumbnail.getWidth() * ratio),
+                Math.round(thumbnail.getHeight() * ratio));
+        target.setCompoundDrawablePadding(dip(8));
+        target.setCompoundDrawables(null, drawable, null, null);
+        target.setContentDescription("Generated image preview. Tap to open full size.");
+        target.setOnClickListener(v -> viewFullScreen(decodeSampled(imageFile, 1568)));
+    }
+
     private LinearLayout fileCardView(String payload) {
         if (workspaceDir == null) { // replayed cards after a rotation, before any attach: ask once
             try {

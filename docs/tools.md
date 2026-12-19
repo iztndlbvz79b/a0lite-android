@@ -18,6 +18,7 @@ modeled on the vendor tools so trained models find them familiar.
 | OpenAI `shell` | Responses API built-in tools | persistent shell, output caps, timeout kill | runs the app's persistent sh via the terminal extension, no PTY framing beyond sentinel exit-code capture |
 | OpenAI/Anthropic `web_search` | web search tool docs | `query`, `max_results` | backends are user-configured (Brave REST, SearXNG, or an MCP connector); OpenRouter's own web plugin is server-side (see below) |
 | Anthropic `web_fetch` | web fetch tool docs | `url`, `max_chars`, HTML-to-text | HTTPS-only, 20 s, 300 KB, no cookies, SSRF guard (private/link-local refused, also after redirects and DNS) |
+| OpenAI Images API | Images generations endpoint | `prompt`, `model`, `size` | OFF by default; uses current provider's `/images/generations`, asks before each call, saves PNG/JPEG/WebP under `generated_images/` |
 | OpenAI `code_interpreter` / Anthropic `code_execution` | code execution tool docs | `code` argument, 60 s, output cap | OFF by default; confirmation card with the full code on every run; not a security boundary |
 
 ## Web search backend decision (item 2.5a)
@@ -55,9 +56,10 @@ allow-for-chat). Blocked in Plan mode.
 | `web_fetch` | Anthropic web_fetch | `url`, `max_chars` | ask once per chat | allowed | ~110 |
 | `web_search` | vendor web search | `query`, `max_results` (5, max 8) | ask once per chat (needs setup) | allowed | ~100 |
 | `memory` | Anthropic memory_20250818 | `command`, `path`, `file_text`/`old_str`/`new_str`/`insert_line`/`new_path` | ask once per chat; OFF by default | `view` only | ~200 |
+| `image_generation` | OpenAI Images API | `prompt`, `model` (`gpt-image-1`), `size` | ask before each generation; OFF by default; provider must support `/images/generations` | blocked | ~100 |
 | `code_execution` | OpenAI code_interpreter | `code` | ask every time; OFF by default | blocked | ~90 |
 | `tool_search` | Anthropic tool search | `query` | allowed | allowed | ~60 (only when schemas exceed ~3K tokens) |
-| computer use, image generation | vendor tools | - | **Not available on Android** (needs accessibility/screen capture; no image API on-device) | - | - |
+| `computer_use` | vendor computer-use tools | - | **Not available on Android** (needs accessibility and screen capture) | - | - |
 
 \* schema estimates; live per-tool numbers are in Settings > Tools (bytes/4 heuristic).
 

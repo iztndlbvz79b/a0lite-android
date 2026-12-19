@@ -41,7 +41,7 @@ import extensions.android  # noqa: E402  (first: registers the no-fcntl config l
 import extensions.android_tools as at  # noqa: E402
 from a0lite_android import bridge  # noqa: E402
 from core import config  # noqa: E402
-from extensions import android, terminal, tools  # noqa: E402
+from extensions import android, llm, terminal, tools  # noqa: E402
 
 failures = 0
 skips = 0
@@ -541,8 +541,17 @@ def part14():
           at.permission("bash") == "ask" and at.permission("text_editor") == "allow"
           and at.permission("code_execution_123") == "ask"
           and at.permission("subagent_bash") == "ask"
-          and at.permission("subagent") == "allow",
-          [at.permission(n) for n in ("bash", "text_editor", "code_execution_123", "subagent_bash", "subagent")])
+          and at.permission("subagent") == "allow"
+          and at.permission("image_generation") == "ask",
+          [at.permission(n) for n in ("bash", "text_editor", "code_execution_123", "subagent_bash", "subagent", "image_generation")])
+    check("14 image generation is off by default and registered as a costed write tool",
+          at.enabled("image_generation") is False
+          and at._CONFIG_DEFAULTS["image_generation"][2] == "off"
+          and "image_generation" in at._WRITE_TOOLS,
+          at._CONFIG_DEFAULTS.get("image_generation"))
+    image_disabled = run(at.image_generation("a small blue bird"))
+    check("14 disabled image generation makes no provider request",
+          "off in Settings > Tools" in text(image_disabled), text(image_disabled))
     rows = {row["name"]: row for row in json.loads(at.tools_overview())["tools"]}
     check("14 overview reports each tool's permission",
           rows["bash"]["permission"] == "ask" and rows["text_editor"]["permission"] == "allow"
@@ -744,11 +753,61 @@ def part16():
         config.forget("tools")
 
 
+def part17():
+    """Image generation calls the active provider, saves a supported image, and keeps charging gated."""
+    import base64
+
+    real_current, real_fetch = llm.current, llm.fetch
+    png = b"\x89PNG\r\n\x1a\n"
+    calls = []
+
+    class Response:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def __iter__(self):
+            return iter([json.dumps({"data": [{"b64_json": base64.b64encode(png).decode()}]}).encode()])
+
+        def read(self, *args):
+            return b"".join(iter(self))
+
+    class FakeProvider:
+        name = "image-test"
+
+    def fake_fetch(provider, path, body=None, timeout=600):
+        calls.append((provider.name, path, body, timeout))
+        return Response()
+
+    try:
+        config.save({"tools": {"image_generation": {"enabled": True, "permission": "ask"}}})
+        llm.current = lambda: (FakeProvider(), "chat-model")
+        llm.fetch = fake_fetch
+        result = run(at.image_generation("a blue bird", model="image-test", size="1024x1024"))
+        said = text(result)
+        path_line = next((line for line in said.splitlines() if line.startswith("Image file: ")), "")
+        output_path = path_line.removeprefix("Image file: ")
+        check("17 image generation uses active provider Images endpoint and model",
+              len(calls) == 1 and calls[0][1] == "/images/generations"
+              and calls[0][2]["model"] == "image-test" and calls[0][2]["prompt"] == "a blue bird", calls)
+        check("17 generated PNG is saved in the workspace and linked for preview",
+              bool(output_path) and os.path.isfile(output_path)
+              and output_path.startswith(os.path.join(WORKSPACE, "generated_images"))
+              and "Generated image:" in said, said)
+        if output_path and os.path.isfile(output_path):
+            os.remove(output_path)
+    finally:
+        llm.current, llm.fetch = real_current, real_fetch
+        config.forget("tools")
+
+
 def main():
     global failures
     parts = [(1, part1), (2, part2), (3, part3), (4, part4), (5, part5), (6, part6),
              (7, part7), (8, part8), (9, part9), (10, part10), (11, part11), (12, part12),
-             (13, part13), (14, part14), (15, part15), (16, part16)]
+             (13, part13), (14, part14), (15, part15), (16, part16), (17, part17)]
     for num, fn in parts:
         pre = failures
         try:

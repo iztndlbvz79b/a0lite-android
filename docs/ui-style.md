@@ -26,7 +26,7 @@ line and chips); `tab-link #89B4FA` stays reserved for in-text links only.
 
 ## Type
 
-- Chat body: Roboto, 15 sp (small 13 / medium 15 / large 17 via the Aa control).
+- Chat body: Android sans by default, 15 sp (small 14 / medium 16 / large 18); Settings also offers system font families and imported TTF/OTF/TTC fonts, with Android script fallback.
 - Cards, code, tool lines: Roboto Mono. Card header 13 sp, output 12 sp.
 - Status ("Done ✔") 12 sp muted; system notes 12 sp muted italic.
 

@@ -113,7 +113,7 @@ public class MainActivity extends Activity {
 
     private LinearLayout chatList; // one view per segment; cards fold by visibility, never by re-appending
     private final java.util.IdentityHashMap<String[], View> blockOf = new java.util.IdentityHashMap<>();
-    private TextView mdBlock; // the reply being streamed: consecutive md segments land in one view
+    private MarkdownBlockView mdBlock; // the reply being streamed: consecutive md segments land in one view
     private final java.util.HashMap<String, ToolCard> cards = new java.util.HashMap<>();
     private final java.util.HashMap<String, SubagentCard> subagentCards = new java.util.HashMap<>();
     private EditText input;
@@ -158,7 +158,6 @@ public class MainActivity extends Activity {
     private AlertDialog updateDialog;
     private AlertDialog downloadDialog;
     private File pendingUpdateInstall;
-    private Md markdown; // the renderer, replayed and continued in order with the segments
 
     // --- Terminal page ----------------------------------------------------------------------------
     // The transcript lives in Python (a0lite_android/term_ui.py); this side polls it and paints.
@@ -319,7 +318,6 @@ public class MainActivity extends Activity {
         attachChips = findViewById(R.id.attach_chips);
         findViewById(R.id.attach).setOnClickListener(v -> attachMenu());
         applySendMode(); // a rotation mid-turn must not leave a green Send that would stop the turn
-        markdown = new Md();
 
         SharedPreferences prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         fontIndex = Math.max(0, Math.min(FONT_SIZES.length - 1, prefs.getInt(PREF_FONT, 1)));
@@ -1729,7 +1727,6 @@ public class MainActivity extends Activity {
         chatList.removeAllViews();
         planOffered = false;
         stopThinking();
-        markdown = new Md();
         atBottom = true;
         if (jumpLatest != null) {
             jumpLatest.setVisibility(View.GONE);
@@ -6066,13 +6063,6 @@ public class MainActivity extends Activity {
                 MainActivity me = current;
                 if (me != null) {
                     me.setTurnBusy(false); // nothing runs anymore: Send comes back
-                    if (me.markdown != null) {
-                        String rest = me.markdown.flush(); // the open block back as markdown
-                        if (!rest.isEmpty()) {
-                            me.append(rest, K_MD, null, null, null); // stored and painted: the render re-buffers it
-                            me.append(null, K_MD, me.markdown.flush(), null, null); // closed for the live view now
-                        }
-                    }
                 }
             });
             try { // a session that ended cleanly is not an unclean exit, whatever happens next
@@ -6194,7 +6184,6 @@ public class MainActivity extends Activity {
 
     /** The kept chat, replayed into the fresh view after a rotation or a tab switch. */
     private void replaySegments() {
-        markdown = new Md();
         mdBlock = null;
         replaying = true; // restored rows join silently: no entrance animation over a whole transcript
         openGroup = null; // the replay rebuilds its own grouping from the kept segments
@@ -6208,14 +6197,6 @@ public class MainActivity extends Activity {
             replaying = false;
         }
         startSubagentTickerIfRunning();
-        CharSequence rest = markdown.flush(); // a reply that ended inside a fence renders whole again
-        if (rest.length() > 0) {
-            if (mdBlock != null) {
-                mdBlock.append(rest);
-            } else {
-                addBlock(textView(rest.toString(), TEXT_COLOR(), true, false), null, false);
-            }
-        }
         scroll.post(() -> {
             scroll.fullScroll(View.FOCUS_DOWN);
             updateBottom();
@@ -6248,14 +6229,11 @@ public class MainActivity extends Activity {
      * fenced block that arrives in pieces still renders as one. */
     private void paintMd(final String[] segment, final String text) {
         if (mdBlock == null) {
-                TextView view = textView("", TEXT_COLOR(), true, false);
+            MarkdownBlockView view = new MarkdownBlockView(this, FONT_SIZES[fontIndex]);
             mdBlock = view;
             addBlock(view, segment, false);
         }
-        CharSequence rendered = markdown.render(text);
-        if (rendered.length() > 0) {
-            mdBlock.append(rendered);
-        }
+        mdBlock.append(text);
     }
 
     private TextView textView(String text, int color, boolean selectable, boolean small) {

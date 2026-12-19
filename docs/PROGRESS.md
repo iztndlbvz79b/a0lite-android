@@ -439,3 +439,9 @@ FIX: The OTA verifier now requests both Android signature APIs, compares the cur
 
 TESTS: Debug and release Gradle builds pass; APK signing remains verified with the same certificate as v0.20.27 and v0.20.28.
 NOT RUN HERE (phone checklist): update an installed v0.20.27 device through Settings, confirm the signer preflight succeeds, and complete Android's native installer.
+
+## v0.20.30 (versionCode 72) - Render assistant markdown tables
+FIX: Assistant replies now parse GFM tables with or without outer pipes, accept psql-style plus separators, render tables in horizontally scrollable themed views, and apply inline bold, italic and code formatting inside cells. Incomplete or malformed streamed tables fall back to the normal inline renderer.
+
+TESTS: tools/test_markdown_tables.py PASS, tools/test_android_surfaces.py PASS, tools/test_library_ui.py PASS, tools/test_android_tools.py PASS, tools/test_gateway_requests.py PASS, tools/test_freellmapi_tab.py PASS, tools/emoji_lint.py PASS, and debug Java compilation PASS.
+NOT RUN HERE (phone checklist): open a streamed table reply on a small Android device, swipe wide tables horizontally, verify large-font cells remain readable, and confirm selectable text works inside cells.

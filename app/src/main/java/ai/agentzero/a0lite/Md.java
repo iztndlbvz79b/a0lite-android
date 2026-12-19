@@ -14,10 +14,18 @@ import android.text.style.StrikethroughSpan;
 import android.text.style.StyleSpan;
 import android.text.style.TypefaceSpan;
 import android.view.View;
+import android.view.ViewGroup;
+import android.text.method.LinkMovementMethod;
+import android.widget.HorizontalScrollView;
+import android.widget.LinearLayout;
+import android.widget.TextView;
 import android.widget.Toast;
 
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
 
 /**
  * Markdown of the agent's reply as styled text, one chunk at a time.
@@ -338,4 +346,166 @@ final class Md {
 
     public Md() {
     }
+    /** Rebuild a streamed assistant reply as ordinary markdown blocks and real table views. */
+    static void renderDocument(Context context, LinearLayout container, float fontSize, String source) {
+        container.removeAllViews();
+        container.setOrientation(LinearLayout.VERTICAL);
+        String body = source == null ? "" : source.replace("\r", "");
+        List<String> lines = Arrays.asList(body.split("\n", -1));
+        SpannableStringBuilder text = new SpannableStringBuilder();
+        StringBuilder code = new StringBuilder();
+        boolean inFence = false;
+        for (int i = 0; i < lines.size(); i++) {
+            String line = lines.get(i);
+            if (inFence) {
+                if (FENCE.matcher(line).lookingAt()) {
+                    inFence = false;
+                    appendTextBlock(context, container, fontSize, text);
+                    text = new SpannableStringBuilder();
+                    appendCodeBlock(context, container, fontSize, code.toString());
+                    code.setLength(0);
+                } else {
+                    code.append(line).append('\n');
+                }
+                continue;
+            }
+            if (FENCE.matcher(line).lookingAt()) {
+                appendTextBlock(context, container, fontSize, text);
+                text = new SpannableStringBuilder();
+                inFence = true;
+                code.setLength(0);
+                continue;
+            }
+            TableData table = parseTable(lines, i);
+            if (table != null) {
+                appendTextBlock(context, container, fontSize, text);
+                text = new SpannableStringBuilder();
+                appendTable(context, container, fontSize, table);
+                i = table.end;
+            } else {
+                text.append(renderLine(line)).append('\n');
+            }
+        }
+        if (inFence) {
+            appendTextBlock(context, container, fontSize, text);
+            appendCodeBlock(context, container, fontSize, code.toString());
+        } else {
+            appendTextBlock(context, container, fontSize, text);
+        }
+    }
+
+    private static void appendTextBlock(Context context, LinearLayout container, float fontSize,
+                                        SpannableStringBuilder text) {
+        if (text == null || text.length() == 0) return;
+        TextView view = new TextView(context);
+        view.setText(text);
+        view.setTextColor(Theme.TEXT);
+        view.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, fontSize);
+        view.setLineSpacing(0f, 1.4f);
+        view.setTextIsSelectable(true);
+        view.setMovementMethod(LinkMovementMethod.getInstance());
+        container.addView(view, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+    }
+
+    private static void appendCodeBlock(Context context, LinearLayout container, float fontSize,
+                                        String code) {
+        SpannableStringBuilder rendered = new SpannableStringBuilder();
+        appendBlock(rendered, code);
+        appendTextBlock(context, container, fontSize, rendered);
+    }
+
+    private static final class TableData {
+        final List<String[]> rows;
+        final int end;
+        TableData(List<String[]> rows, int end) { this.rows = rows; this.end = end; }
+    }
+
+    private static TableData parseTable(List<String> lines, int headerAt) {
+        if (headerAt + 1 >= lines.size()) return null;
+        String[] header = splitCellsLenient(lines.get(headerAt));
+        String[] rule = splitCellsLenient(lines.get(headerAt + 1));
+        if (header.length < 2 || rule.length != header.length || !isTableRuleLenient(rule)) {
+            return null;
+        }
+        List<String[]> rows = new ArrayList<>();
+        rows.add(header);
+        int end = headerAt + 1;
+        for (int i = headerAt + 2; i < lines.size(); i++) {
+            String rowLine = lines.get(i).trim();
+            if (rowLine.isEmpty() || !looksLikeTableRow(rowLine)) break;
+            String[] row = splitCellsLenient(rowLine);
+            if (row.length != header.length) return null;
+            rows.add(row);
+            end = i;
+        }
+        return new TableData(rows, end);
+    }
+
+    private static boolean looksLikeTableRow(String line) {
+        return line.indexOf('|') >= 0 || (line.startsWith("|") && line.endsWith("|"));
+    }
+
+    private static String[] splitCellsLenient(String line) {
+        String value = line == null ? "" : line.trim();
+        if (value.startsWith("|")) value = value.substring(1);
+        if (value.endsWith("|")) value = value.substring(0, value.length() - 1);
+        String delimiter = value.indexOf('|') >= 0 ? "\\|"
+                : value.indexOf('+') >= 0 ? "\\+" : null;
+        if (delimiter == null) return new String[] {value.trim()};
+        String[] cells = value.split(delimiter, -1);
+        for (int i = 0; i < cells.length; i++) cells[i] = cells[i].trim();
+        return cells;
+    }
+
+    private static boolean isTableRuleLenient(String[] cells) {
+        if (cells == null || cells.length < 2) return false;
+        for (String cell : cells) {
+            if (!cell.matches(":?-{3,}:?")) return false;
+        }
+        return true;
+    }
+
+    private static void appendTable(Context context, LinearLayout container, float fontSize,
+                                    TableData table) {
+        HorizontalScrollView scroll = new HorizontalScrollView(context);
+        scroll.setHorizontalScrollBarEnabled(true);
+        scroll.setFillViewport(false);
+        scroll.setContentDescription("Scrollable markdown table");
+        LinearLayout rows = new LinearLayout(context);
+        rows.setOrientation(LinearLayout.VERTICAL);
+        rows.setBackgroundColor(Theme.SURFACE_WELL);
+        for (int r = 0; r < table.rows.size(); r++) {
+            LinearLayout row = new LinearLayout(context);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            for (String cellText : table.rows.get(r)) {
+                TextView cell = new TextView(context);
+                cell.setText(inline(cellText));
+                cell.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, fontSize);
+                cell.setTextColor(r == 0 ? Theme.ACCENT : Theme.TEXT);
+                if (r == 0) cell.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+                int pad = dp(context, 10);
+                cell.setPadding(pad, dp(context, 7), pad, dp(context, 7));
+                cell.setMinWidth(dp(context, 72));
+                cell.setTextIsSelectable(true);
+                cell.setMovementMethod(LinkMovementMethod.getInstance());
+                row.addView(cell, new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            }
+            rows.addView(row, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        }
+        scroll.addView(rows, new HorizontalScrollView.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        params.topMargin = dp(context, 4);
+        params.bottomMargin = dp(context, 4);
+        container.addView(scroll, params);
+    }
+
+    private static int dp(Context context, int value) {
+        return Math.round(value * context.getResources().getDisplayMetrics().density);
+    }
+
 }

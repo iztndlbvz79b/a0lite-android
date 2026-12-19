@@ -491,7 +491,13 @@ def part15():
 
     real_attach = agent_mod.attach
     real_meta = dict(chat_mod.meta)
-    real_attached = set(android_builtin._attached)
+
+    def set_attached(modules, chat_id=None):
+        chat_id = chat_id or chat_mod.meta.get("id")
+        if chat_id:
+            chat_mod.meta["builtin"] = {"chat": chat_id, "modules": sorted(modules)}
+        else:
+            chat_mod.meta.pop("builtin", None)
 
     # a: the core is registered, compact, and holds the safety essentials
     parts = agent_mod.sections()
@@ -525,16 +531,16 @@ def part15():
     check("15 coding message calls for the dev playbook", "a0lite_dev" in wanted, wanted)
 
     # e: attached modules ride the prompt; the dev playbook holds the reporting rules
-    android_builtin._attached.clear()
-    android_builtin._attached.update(wanted)
+    chat_mod.meta["builtin"] = {"chat": chat_mod.meta.get("id"), "modules": sorted(wanted)}
     try:
         parts = agent_mod.sections()
         check("15 dev playbook attached as a section", "a0lite_dev" in parts, list(parts))
         dev = parts.get("a0lite_dev", "")
         for sentinel in ("Never declare a bug fixed merely because the application compiles",
-                         "Never claim tests passed unless they were actually executed",
                          "Identify the actual root cause before modifying code"):
             check("15 dev playbook holds: " + sentinel[:34], sentinel in dev, "")
+        check("15 dev does not repeat the core's testing rule",
+              "Never claim tests passed" not in dev and "Never invent test results" not in dev, "")
         prompt = agent_mod.system_prompt()
         check("15 prompt carries the playbook once",
               prompt.count("<a0lite_dev>") == 1, prompt.count("<a0lite_dev>"))
@@ -544,6 +550,7 @@ def part15():
         agent_mod.attach = lambda part: attached.append(part)
         chat_mod.meta.clear()
         chat_mod.meta["id"] = "part15"  # told() only notes checksums for a live chat
+        set_attached(wanted, "part15")  # the chat carries its attached playbooks
         opening = agent_mod.opening()
         check("15 opening is the system message", opening.get("role") == "system", opening.get("role"))
         check("15 opening carries core and playbook once",
@@ -565,8 +572,6 @@ def part15():
               any("<a0lite_dev>" in t for t in texts), len(texts))
     finally:
         agent_mod.attach = real_attach
-        android_builtin._attached.clear()
-        android_builtin._attached.update(real_attached)
         chat_mod.meta.clear()
         chat_mod.meta.update(real_meta)
 
@@ -577,13 +582,15 @@ def part17():
     sections() chars//4 as the token yardstick."""
     import extensions.agent as agent_mod
     from extensions import android_builtin
+    from extensions import chat as chat_mod
     from extensions import tools as tools_mod
     from extensions import android_tools as at
 
-    real_attached = set(android_builtin._attached)
+    real_meta = dict(chat_mod.meta)
     try:
         # a: trivial request - core only, measured budget
-        android_builtin._attached.clear()
+        chat_mod.meta.clear()
+        chat_mod.meta["id"] = "part17"
         parts = agent_mod.sections()
         trivial = len(agent_mod.system_prompt())
         core_tokens = len(parts["a0lite_instructions"]) // 4
@@ -591,7 +598,8 @@ def part17():
         check("17 core budget under ~900 tokens", core_tokens < 900, core_tokens)
 
         # b: coding request - dev playbook attached, still bounded
-        android_builtin._attached.update(android_builtin.classify("fix this bug in the code and run the tests"))
+        chat_mod.meta["builtin"] = {"chat": "part17", "modules": sorted(
+            android_builtin.classify("fix this bug in the code and run the tests"))}
         parts = agent_mod.sections()
         coding = len(agent_mod.system_prompt())
         check("17 coding prompt carries the playbook", "a0lite_dev" in parts, list(parts))
@@ -628,8 +636,8 @@ def part17():
         tail = env.split("Installed skills", 1)[-1]
         check("17 android env no longer duplicates skill lines", "  - " not in tail, tail[:80])
     finally:
-        android_builtin._attached.clear()
-        android_builtin._attached.update(real_attached)
+        chat_mod.meta.clear()
+        chat_mod.meta.update(real_meta)
         at.set_enabled("memory", False)
 
 def part16():

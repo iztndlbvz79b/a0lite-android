@@ -726,6 +726,13 @@ def part_gateway_core():
     from core.extensions import Call
     from extensions import llm
 
+    check("Unicode request headers are encoded as UTF-8 bytes",
+          llm._http_header_value("模型 key") == "模型 key".encode("utf-8"),
+          llm._http_header_value("模型 key"))
+    check("ASCII request headers stay ordinary strings",
+          llm._http_header_value("Bearer api-key") == "Bearer api-key",
+          llm._http_header_value("Bearer api-key"))
+
     class FakeResponse:
         def __init__(self, payload):
             self._payload = json.dumps(payload).encode()

@@ -93,11 +93,30 @@ def auth(provider: Provider) -> dict[str, str]:
     return {"Authorization": f"Bearer {key}"} if key else {}
 
 
+def _http_header_value(value):
+    """Keep normal headers as text; put non-Latin-1 values on the wire as UTF-8 bytes.
+
+    urllib/http.client encodes string header values as Latin-1. Some gateways issue
+    Unicode API keys or require Unicode custom header values, which otherwise fail
+    before the request is sent with UnicodeEncodeError. HTTP headers are bytes on the
+    wire, so encode those values explicitly as UTF-8 while leaving standard headers
+    unchanged.
+    """
+    if not isinstance(value, str):
+        return value
+    try:
+        value.encode("latin-1")
+        return value
+    except UnicodeEncodeError:
+        return value.encode("utf-8")
+
+
 @extensible
 def fetch(provider: Provider, path: str, body: dict | None = None, timeout: int = 600):
     """Open a request to the provider, a POST when there is a body; blocks, so call it from a thread."""
     headers = {"Content-Type": "application/json", "User-Agent": "a0lite", **auth(provider)}
     headers.update({name: config.resolve(value) for name, value in provider.headers.items()})
+    headers = {name: _http_header_value(value) for name, value in headers.items()}
     data = json.dumps(body).encode() if body else None
     try:
         return urllib.request.urlopen(urllib.request.Request(provider.url.rstrip("/") + path, data, headers), timeout=timeout)

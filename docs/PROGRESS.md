@@ -336,3 +336,8 @@ FIX: selecting models from a Responses API gateway failed with `UnicodeEncodeErr
 TESTS: `tools/emoji_lint.py` OK, `tools/test_library_ui.py` PASS, `tools/test_android_surfaces.py` PASS (Unicode and ASCII header checks), `:app:assembleDebug` and `:app:assembleRelease` exit=0.
 NOT RUN HERE (phone checklist): reload OpenMinds models and select `gpt-6.1-sol`; send a request and confirm the gateway accepts the UTF-8 API key/header. If the service requires an ASCII credential, replace it with the exact key from its dashboard.
 
+## v0.20.15 (versionCode 57) - More motion on pages and settings
+UI: opening a full-screen overlay (Skills, Instructions, Connectors, Settings, About, Tools, Library, Terminal, Browser) now fades and slides it up 12dp over 280ms; switching pages cancels and resets the old animation so a hidden page cannot retain a partial alpha/translation. Clickable Settings rows enter with a 6dp fade/slide and short 18ms stagger, capped at 220ms; callbacks check that the row and Settings page are still visible. All use `Motion.enter`, so System animation scale 0 and Settings > Motion > Reduced keep these entrances instant. Existing drawer, chat block, card, welcome and press animations remain.
+TESTS: `tools/emoji_lint.py` OK, `tools/test_library_ui.py` PASS, `tools/test_android_surfaces.py` PASS, `:app:assembleDebug` and `:app:assembleRelease` exit=0.
+NOT RUN HERE (phone checklist): open and switch through overlay pages (smooth fade/slide), open Settings (brief staggered row reveal), switch Motion to Reduced and confirm pages/settings appear immediately; verify no animation callbacks appear when leaving Settings quickly.
+

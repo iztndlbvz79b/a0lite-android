@@ -903,6 +903,15 @@ public class MainActivity extends Activity {
             row.setOnClickListener(open);
         }
         settingsList.addView(row);
+        if (open != null && Motion.enabled(this)) {
+            int delay = Math.min(220, settingsList.getChildCount() * 18);
+            row.postDelayed(() -> {
+                if (row.getParent() == settingsList && settingsList.getVisibility() == View.VISIBLE
+                        && overlayPages[3].getVisibility() == View.VISIBLE) {
+                    Motion.enter(row, 6, Motion.SMALL);
+                }
+            }, delay);
+        }
     }
 
     private void editToolTimeout() {
@@ -1294,7 +1303,16 @@ public class MainActivity extends Activity {
     /** Opens one full-screen page over the chat, or closes them all for -1 (item 32). */
     private void showPage(int which) {
         for (int i = 0; i < overlayPages.length; i++) {
-            overlayPages[i].setVisibility(i == which ? View.VISIBLE : View.GONE);
+            View page = overlayPages[i];
+            page.animate().cancel();
+            if (i == which) {
+                page.setVisibility(View.VISIBLE);
+                Motion.enter(page, 12, Motion.ENTRANCE); // each overlay settles in from the chat
+            } else {
+                page.setVisibility(View.GONE);
+                page.setAlpha(1f);
+                page.setTranslationY(0f);
+            }
         }
         openDrawer(false);
         if (which == 0) {

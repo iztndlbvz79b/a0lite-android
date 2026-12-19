@@ -8,7 +8,6 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Paths;
 import java.security.KeyStore;
-import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -134,11 +133,28 @@ public final class Secrets {
             for (Map.Entry<String, String> entry : values.entrySet()) {
                 plain.append(entry.getKey()).append('=').append(entry.getValue()).append('\n');
             }
-            byte[] nonce = new byte[12];
-            new SecureRandom().nextBytes(nonce);
+            byte[] data = plain.toString().getBytes(StandardCharsets.UTF_8);
             Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
-            cipher.init(Cipher.ENCRYPT_MODE, key(), new GCMParameterSpec(128, nonce));
-            byte[] blob = cipher.doFinal(plain.toString().getBytes(StandardCharsets.UTF_8));
+            byte[] nonce;
+            byte[] blob;
+            try {
+                // AndroidKeyStore AES keys are created with randomized encryption required:
+                // the Keystore generates the IV, and init() with a caller-supplied IV on
+                // ENCRYPT_MODE throws InvalidAlgorithmParameterException. getIV() is that
+                // generated (12-byte) nonce, written as the file prefix for decryption.
+                cipher.init(Cipher.ENCRYPT_MODE, key());
+                nonce = cipher.getIV();
+                blob = cipher.doFinal(data);
+            } catch (Exception first) {
+                // the stored key can no longer encrypt (invalidated or a foreign entry):
+                // a fresh key rewrites the whole store from the in-memory values
+                Log.w("a0lite-secrets", "secret key unusable, regenerating: " + first);
+                resetKey();
+                cipher = Cipher.getInstance("AES/GCM/NoPadding");
+                cipher.init(Cipher.ENCRYPT_MODE, key());
+                nonce = cipher.getIV();
+                blob = cipher.doFinal(data);
+            }
             byte[] out = new byte[nonce.length + blob.length];
             System.arraycopy(nonce, 0, out, 0, nonce.length);
             System.arraycopy(blob, 0, out, nonce.length, blob.length);
@@ -147,6 +163,17 @@ public final class Secrets {
         } catch (Exception e) {
             Log.e("a0lite-secrets", "could not save the secret store: " + e);
             cache = null;
+        }
+    }
+
+    private static void resetKey() {
+        try {
+            KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
+            ks.load(null);
+            if (ks.containsAlias(KEY_ALIAS)) {
+                ks.deleteEntry(KEY_ALIAS);
+            }
+        } catch (Exception ignored) {
         }
     }
 

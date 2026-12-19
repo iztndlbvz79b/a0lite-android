@@ -369,3 +369,9 @@ FIX: gateway credentials are normalized (quotes, whitespace and an accidental `B
 TESTS: `tools/emoji_lint.py` OK, `tools/test_library_ui.py` PASS, `tools/test_android_surfaces.py` PASS, `tools/test_gateway_requests.py` PASS (3 tests), `:app:assembleDebug` and `:app:assembleRelease` PASS.
 NOT RUN HERE (phone checklist): swipe through Chat, Browser and long settings pages to confirm no content bounce; add an Astra/OpenAI-compatible gateway, choose Bearer or the gateway's documented header, verify `/models`, then send a short request.
 
+## v0.20.21 (versionCode 63) - Handle image generation on unsupported gateways
+FIX: Image generation now checks the active provider API before requesting `/images/generations`. Codex, Responses, Anthropic and Gemini providers return a clear provider-switch message without sending an unsupported request. A chat-compatible provider that answers with `unsupported_endpoint` or a 404 is mapped to the same actionable message instead of exposing a raw gateway exception.
+
+TESTS: `tools/emoji_lint.py` OK, `tools/test_android_tools.py` PASS (113 checks, including Codex and unsupported endpoint cases), `tools/test_library_ui.py` PASS, `tools/test_android_surfaces.py` PASS, `tools/test_gateway_requests.py` PASS, `:app:assembleDebug` and `:app:assembleRelease` PASS.
+NOT RUN HERE (phone checklist): enable Image generation, choose OpenAI or an image-capable OpenAI-compatible gateway, then generate a test image; verify Codex/CLI gateways show the provider-switch message without a network request.
+

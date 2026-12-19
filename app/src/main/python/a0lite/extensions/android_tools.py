@@ -1027,8 +1027,16 @@ async def image_generation(prompt: str, model: str = "gpt-image-1", size: str = 
     if not image_model:
         return Result("Error: an image model id is required.", False)
 
+    provider = None
     try:
         provider, _chat_model = llm.current()
+        provider_api = str(getattr(provider, "api", "chat") or "chat").lower()
+        if provider_api in {"codex", "responses", "anthropic", "gemini"}:
+            return Result(
+                f"Error: {provider.name} uses the {provider_api} API, which does not provide the OpenAI Images endpoint. "
+                "Switch to an OpenAI-compatible provider that supports POST /images/generations, such as OpenAI or an image-capable gateway.",
+                False,
+            )
         response = await asyncio.to_thread(
             llm.fetch, provider, "/images/generations",
             {"model": image_model, "prompt": description, "size": dimensions, "n": 1}, 180)
@@ -1075,6 +1083,17 @@ async def image_generation(prompt: str, model: str = "gpt-image-1", size: str = 
         output.write_bytes(image_bytes)
         return (f"Generated image: {output.relative_to(root).as_posix()} ({mime}, {len(image_bytes)} bytes).\n"
                 f"Image file: {output}")
+    except RuntimeError as exc:
+        message = str(exc)
+        lowered = message.lower()
+        provider_name = getattr(provider, "name", "The current provider")
+        if "unsupported_endpoint" in lowered or "404" in lowered and "images/generations" in lowered:
+            return Result(
+                f"Error: {provider_name} does not support POST /images/generations. "
+                "Use an image-capable OpenAI-compatible provider or switch providers before using image generation.",
+                False,
+            )
+        return Result(f"Error generating image: RuntimeError: {message}", False)
     except Exception as exc:
         return Result(f"Error generating image: {type(exc).__name__}: {exc}", False)
 

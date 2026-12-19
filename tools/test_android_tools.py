@@ -776,6 +776,7 @@ def part17():
 
     class FakeProvider:
         name = "image-test"
+        api = "chat"
 
     def fake_fetch(provider, path, body=None, timeout=600):
         calls.append((provider.name, path, body, timeout))
@@ -798,6 +799,29 @@ def part17():
               and "Generated image:" in said, said)
         if output_path and os.path.isfile(output_path):
             os.remove(output_path)
+
+        class CodexProvider:
+            name = "gpt"
+            api = "codex"
+
+        calls.clear()
+        llm.current = lambda: (CodexProvider(), "gpt-5")
+        blocked = text(run(at.image_generation("a blue bird")))
+        check("17 Codex provider blocks unsupported image endpoint",
+              "does not provide the OpenAI Images endpoint" in blocked and not calls, blocked)
+
+        class GatewayProvider:
+            name = "gpt"
+            api = "chat"
+
+        def unsupported_fetch(provider, path, body=None, timeout=600):
+            raise RuntimeError("gpt answered 404: {\"error\":{\"code\":\"unsupported_endpoint\"}}")
+
+        llm.current = lambda: (GatewayProvider(), "gpt-5")
+        llm.fetch = unsupported_fetch
+        mapped = text(run(at.image_generation("a blue bird")))
+        check("17 unsupported Images endpoint gets an actionable error",
+              "does not support POST /images/generations" in mapped and "unsupported_endpoint" not in mapped, mapped)
     finally:
         llm.current, llm.fetch = real_current, real_fetch
         config.forget("tools")

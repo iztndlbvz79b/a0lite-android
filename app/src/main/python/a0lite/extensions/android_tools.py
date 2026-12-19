@@ -45,6 +45,9 @@ _READONLY = {"file_search", "list_dir", "web_search", "web_fetch", "tool_search"
 _READ_TOOLS = _READONLY | {"bash"}
 _WRITE_TOOLS = {"text_editor", "apply_patch", "memory", "code_execution"}
 _ASK_ONCE = {"bash", "web_fetch", "web_search", "memory"}  # policy: ask once per chat
+_SUBAGENT_ASK = {"bash": "subagent_bash", "apply_patch": "subagent_apply_patch",
+                 "terminal": "subagent_terminal"}  # extra tools a subagent may be given: separate grants
+_ASK_KEYS = _ASK_ONCE | set(_SUBAGENT_ASK.values())
 _CONFIG_DEFAULTS = {  # Settings > Tools: name -> (default on?, one-line description, status)
     "bash": (True, "Run commands in a persistent shell", "ready"),
     "text_editor": (True, "View, create and edit files", "ready"),
@@ -178,7 +181,7 @@ async def ask_once(name: str, arguments: dict, readonly: bool = False) -> bool:
     """Ask the app the first time a tool is used in this chat; overwrites of big or
     attached files always ask. With nobody to ask (headless bench) the ask is skipped,
     so host tests can call the tools directly."""
-    if name not in _ASK_ONCE or name in _allowed_chat or bridge.sink is None:
+    if name not in _ASK_KEYS or name in _allowed_chat or bridge.sink is None:
         return True
     request_id = f"tperm{int(time.time() * 1000) % 1_000_000}"
     future: asyncio.Future = asyncio.get_running_loop().create_future()
@@ -217,6 +220,11 @@ def answer_permission(request_id: str, decision: str) -> str:
     except RuntimeError:
         settle()
     return json.dumps({"ok": True})
+
+
+def subagent_ask_key(tool: str) -> str:
+    """The approval key a subagent's extra tool asks under: one per tool, kept apart from the parent's own."""
+    return _SUBAGENT_ASK.get(tool, f"subagent_{tool}")
 
 
 @before("extensions.agent.restart")

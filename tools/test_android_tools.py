@@ -477,10 +477,68 @@ def part12():
          "no pty on Windows: _PipeShell runs one cmd.exe per command, `cd` cannot persist by design")
 
 
+# (13) subagent extra-tool approvals: each of bash / apply_patch / terminal asks under its
+# own key, so approving one for a child never grants the others, nor the parent's own tools
+def part13():
+    from extensions import subagent as subagent_mod
+
+    asks = []
+
+    class Sink:
+        def permissionRequest(self, request_id, connector, tool, arguments, readonly=False):
+            asks.append(tool)
+            at.answer_permission(request_id, "chat" if tool == "subagent_bash" else "deny")
+
+        def __getattr__(self, name):
+            return lambda *a, **k: None
+
+    async def fake_run(**kwargs):
+        return "ran"
+
+    fake = {name: tools.Tool(name, name, {"type": "object", "properties": {}}, fake_run)
+            for name in ("bash", "apply_patch", "terminal")}
+    calls = {"bash": {"function": {"name": "bash", "arguments": json.dumps({"command": "x"})}},
+             "apply_patch": {"function": {"name": "apply_patch", "arguments": json.dumps({"patch": "p"})}},
+             "terminal": {"function": {"name": "terminal", "arguments": json.dumps({"command": "x"})}}}
+
+    async def scenario():
+        record = {"id": "s1", "task": "t", "status": "running", "turns": 0, "summary": "", "transcript": ""}
+        names = ["bash", "apply_patch", "terminal"]
+        first = [await subagent_mod._invoke(record, names, calls[n]) for n in names]
+        again = await subagent_mod._invoke(record, names, calls["bash"])
+        return first, again
+
+    real_sink, real_list = bridge.sink, tools.list_tools
+    at._allowed_chat.clear()
+    try:
+        bridge.sink = Sink()
+        tools.list_tools = lambda: fake
+        first, again = run(scenario())
+        check("13 approving bash for a child still prompts for apply_patch and terminal",
+              asks[:3] == ["subagent_bash", "subagent_apply_patch", "subagent_terminal"], asks)
+        check("13 the approved tool runs, the refused ones do not",
+              first[0] == "ran" and "did not allow" in first[1] and "did not allow" in first[2], first)
+        check("13 bash granted for the chat does not prompt again",
+              again == "ran" and asks == ["subagent_bash", "subagent_apply_patch", "subagent_terminal"], asks)
+        check("13 the grant is one key only, not bash or the others",
+              at._allowed_chat == {"subagent_bash"}, at._allowed_chat)
+        check("13 the parent's policy keys are unchanged",
+              at._ASK_ONCE == {"bash", "web_fetch", "web_search", "memory"}, at._ASK_ONCE)
+        denied = run(at.ask_once("bash", {"command": "echo hi"}))
+        check("13 the parent's own bash approval is asked and not pre-granted",
+              denied is False and asks[-1] == "bash" and "bash" not in at._allowed_chat,
+              (denied, asks[-1:]))
+    finally:
+        bridge.sink = real_sink
+        tools.list_tools = real_list
+        at._allowed_chat.clear()
+
+
 def main():
     global failures
     parts = [(1, part1), (2, part2), (3, part3), (4, part4), (5, part5), (6, part6),
-             (7, part7), (8, part8), (9, part9), (10, part10), (11, part11), (12, part12)]
+             (7, part7), (8, part8), (9, part9), (10, part10), (11, part11), (12, part12),
+             (13, part13)]
     for num, fn in parts:
         pre = failures
         try:

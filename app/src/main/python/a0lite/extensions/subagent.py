@@ -195,10 +195,11 @@ async def _invoke(record: dict, names: list[str], call: dict) -> str:
         if isinstance(arguments.get("view_range"), list):
             kept["view_range"] = arguments["view_range"]
         arguments = kept
-    if name in EXTRA_TOOLS:  # the same approval card as the parent's tools, once per chat
+    if name in EXTRA_TOOLS:  # the same approval card as the parent's tools, once per chat, one key per tool
         allowed = await android_tools.ask_once(
-            "bash", {"subagent": record.get("id", ""), "tool": name,
-                     "arguments": json.dumps(arguments, ensure_ascii=True)[:1500]})
+            android_tools.subagent_ask_key(name),
+            {"subagent": record.get("id", ""), "tool": name,
+             "arguments": json.dumps(arguments, ensure_ascii=True)[:1500]})
         if not allowed:
             return "Error: the user did not allow this tool for a subagent."
     found = tools.list_tools().get(name)

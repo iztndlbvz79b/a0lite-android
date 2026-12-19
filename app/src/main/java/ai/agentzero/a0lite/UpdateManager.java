@@ -1,6 +1,7 @@
 package ai.agentzero.a0lite;
 
 import android.content.Context;
+import android.content.ClipData;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageInfo;
@@ -276,6 +277,7 @@ public final class UpdateManager {
         Intent intent = new Intent(Intent.ACTION_INSTALL_PACKAGE);
         intent.setDataAndType(uri, "application/vnd.android.package-archive");
         intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+        intent.setClipData(ClipData.newRawUri("A0 Lite update", uri));
         context.startActivity(intent);
         return true;
     }
@@ -366,8 +368,10 @@ public final class UpdateManager {
             }
         }
         PackageManager manager = context.getPackageManager();
-        int flags = Build.VERSION.SDK_INT >= 28
-                ? PackageManager.GET_SIGNING_CERTIFICATES : PackageManager.GET_SIGNATURES;
+        int flags = PackageManager.GET_SIGNATURES;
+        if (Build.VERSION.SDK_INT >= 28) {
+            flags |= PackageManager.GET_SIGNING_CERTIFICATES;
+        }
         PackageInfo installed = manager.getPackageInfo(context.getPackageName(), flags);
         PackageInfo candidate = manager.getPackageArchiveInfo(apk.getAbsolutePath(), flags);
         if (candidate == null || !context.getPackageName().equals(candidate.packageName)) {
@@ -380,7 +384,14 @@ public final class UpdateManager {
             apk.delete();
             throw new IOException("The downloaded APK is not newer than the installed version");
         }
-        if (!signatureDigests(installed).equals(signatureDigests(candidate))) {
+        Set<String> installedSigners = signatureDigests(installed);
+        Set<String> candidateSigners = signatureDigests(candidate);
+        Log.d(TAG, "signature installed=" + installedSigners + " candidate=" + candidateSigners);
+        if (installedSigners.isEmpty() || candidateSigners.isEmpty()) {
+            apk.delete();
+            throw new IOException("Could not read the APK signing certificate");
+        }
+        if (!installedSigners.equals(candidateSigners)) {
             apk.delete();
             throw new IOException("The APK signing certificate does not match this installation");
         }
@@ -391,7 +402,10 @@ public final class UpdateManager {
         if (Build.VERSION.SDK_INT >= 28 && info.signingInfo != null) {
             signatures = info.signingInfo.hasMultipleSigners()
                     ? info.signingInfo.getApkContentsSigners()
-                    : info.signingInfo.getSigningCertificateHistory();
+                    : info.signingInfo.getApkContentsSigners();
+            if (signatures == null || signatures.length == 0) {
+                signatures = info.signingInfo.getSigningCertificateHistory();
+            }
         } else {
             signatures = info.signatures;
         }

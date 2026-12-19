@@ -434,3 +434,8 @@ SECURITY: Existing provider storage and gateway protocol are reused. Remote Free
 
 TESTS: tools/test_freellmapi_tab.py PASS (7 tests), tools/test_gateway_requests.py PASS, tools/test_android_surfaces.py PASS, tools/test_library_ui.py PASS, tools/test_android_tools.py PASS, tools/emoji_lint.py PASS, and :app:assembleDebug PASS.
 NOT RUN HERE (phone checklist): open the FreeLLMAPI tab on a small and large-font device, save a local and remote router, verify masked token state and model refresh, send the test message, open the guide checklist, and switch back to each existing provider.
+## v0.20.29 (versionCode 71) - Fix updater signer preflight
+FIX: The OTA verifier now requests both Android signature APIs, compares the current APK signer instead of requiring identical signing-history sets, logs the installed and candidate certificate digests, and explicitly attaches the FileProvider URI grant to the native installer intent. This avoids false signing-mismatch rejections on Android package archives while retaining package, version and checksum checks.
+
+TESTS: Debug and release Gradle builds pass; APK signing remains verified with the same certificate as v0.20.27 and v0.20.28.
+NOT RUN HERE (phone checklist): update an installed v0.20.27 device through Settings, confirm the signer preflight succeeds, and complete Android's native installer.

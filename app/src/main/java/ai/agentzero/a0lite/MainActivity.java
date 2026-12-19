@@ -309,6 +309,20 @@ public class MainActivity extends Activity {
         drawerScrim = findViewById(R.id.drawer_scrim);
         historyList = findViewById(R.id.history_list);
         drawerSearch = findViewById(R.id.drawer_search);
+        // Edge-to-edge devices draw the drawer under the gesture bar: pad the scroll column by
+        // the system-bar inset so the last nav row (About) is never cut off.
+        View drawerBody = findViewById(R.id.drawer_scroll_body);
+        if (drawerBody != null) {
+            final int drawerBaseBottom = drawerBody.getPaddingBottom();
+            drawerBody.setOnApplyWindowInsetsListener((v, insets) -> {
+                int bottom = Build.VERSION.SDK_INT >= 30
+                        ? insets.getInsets(android.view.WindowInsets.Type.systemBars()).bottom
+                        : insets.getSystemWindowInsetBottom();
+                v.setPadding(v.getPaddingLeft(), v.getPaddingTop(), v.getPaddingRight(),
+                        drawerBaseBottom + Math.max(0, bottom));
+                return insets;
+            });
+        }
         emptyState = findViewById(R.id.empty_state);
         emptyProvider = findViewById(R.id.empty_provider);
         settingsList = findViewById(R.id.settings_list);

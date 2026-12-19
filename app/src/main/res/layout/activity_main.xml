@@ -297,99 +297,117 @@
             android:textSize="14sp" />
 
         <ScrollView
+            android:id="@+id/drawer_scroll"
             android:layout_width="match_parent"
             android:layout_height="0dp"
             android:layout_weight="1"
+            android:fillViewport="true"
             android:scrollbars="vertical">
 
+            <!-- Everything below the pinned header scrolls as one column: the chat list,
+                 then the nav rows. On a short landscape screen the nav rows stay reachable. -->
             <LinearLayout
-                android:id="@+id/history_list"
+                android:id="@+id/drawer_scroll_body"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:orientation="vertical"
-                android:paddingTop="4dp" />
+                android:paddingBottom="8dp">
+
+                <LinearLayout
+                    android:id="@+id/history_list"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical"
+                    android:paddingTop="4dp" />
+
+                <View
+                    android:layout_width="match_parent"
+                    android:layout_height="0dp"
+                    android:layout_weight="1" />
+
+                <LinearLayout
+                    android:id="@+id/history_undo_bar"
+                    android:layout_width="match_parent"
+                    android:layout_height="48dp"
+                    android:orientation="horizontal"
+                    android:gravity="center_vertical"
+                    android:paddingStart="16dp"
+                    android:paddingEnd="8dp"
+                    android:visibility="gone">
+
+                    <TextView
+                        android:id="@+id/history_undo_text"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:textSize="13sp"
+                        android:singleLine="true"
+                        android:ellipsize="end"
+                        android:contentDescription="@null" />
+
+                    <TextView
+                        android:id="@+id/history_undo"
+                        android:layout_width="wrap_content"
+                        android:layout_height="48dp"
+                        android:gravity="center"
+                        android:minWidth="48dp"
+                        android:paddingStart="12dp"
+                        android:paddingEnd="12dp"
+                        android:text="UNDO"
+                        android:textSize="13sp"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:contentDescription="Undo the deletion" />
+                </LinearLayout>
+
+                <View
+                    android:layout_width="match_parent"
+                    android:layout_height="1dp" />
+
+                <LinearLayout
+                    android:id="@+id/drawer_nav"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical"
+                    android:paddingBottom="8dp">
+
+                    <TextView
+                        android:id="@+id/nav_skills"
+                        style="@style/DrawerRow"
+                        android:text="Skills" />
+
+                    <TextView
+                        android:id="@+id/nav_instructions"
+                        style="@style/DrawerRow"
+                        android:text="Instructions" />
+
+                    <TextView
+                        android:id="@+id/nav_terminal"
+                        style="@style/DrawerRow"
+                        android:text="Terminal" />
+
+                    <TextView
+                        android:id="@+id/nav_browser"
+                        style="@style/DrawerRow"
+                        android:text="Browser" />
+
+                    <TextView
+                        android:id="@+id/nav_connectors"
+                        style="@style/DrawerRow"
+                        android:text="Connectors" />
+
+                    <TextView
+                        android:id="@+id/nav_settings"
+                        style="@style/DrawerRow"
+                        android:text="Settings" />
+
+                    <TextView
+                        android:id="@+id/nav_about"
+                        style="@style/DrawerRow"
+                        android:text="About" />
+                </LinearLayout>
+            </LinearLayout>
         </ScrollView>
-
-        <LinearLayout
-            android:id="@+id/history_undo_bar"
-            android:layout_width="match_parent"
-            android:layout_height="48dp"
-            android:orientation="horizontal"
-            android:gravity="center_vertical"
-            android:paddingStart="16dp"
-            android:paddingEnd="8dp"
-            android:visibility="gone">
-
-            <TextView
-                android:id="@+id/history_undo_text"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:textSize="13sp"
-                android:singleLine="true"
-                android:ellipsize="end"
-                android:contentDescription="@null" />
-
-            <TextView
-                android:id="@+id/history_undo"
-                android:layout_width="wrap_content"
-                android:layout_height="48dp"
-                android:gravity="center"
-                android:minWidth="48dp"
-                android:paddingStart="12dp"
-                android:paddingEnd="12dp"
-                android:text="UNDO"
-                android:textSize="13sp"
-                android:clickable="true"
-                android:focusable="true"
-                android:contentDescription="Undo the deletion" />
-        </LinearLayout>
-
-        <View
-            android:layout_width="match_parent"
-            android:layout_height="1dp" />
-
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:orientation="vertical"
-            android:paddingBottom="8dp">
-
-            <TextView
-                android:id="@+id/nav_skills"
-                style="@style/DrawerRow"
-                android:text="Skills" />
-
-            <TextView
-                android:id="@+id/nav_instructions"
-                style="@style/DrawerRow"
-                android:text="Instructions" />
-
-            <TextView
-                android:id="@+id/nav_terminal"
-                style="@style/DrawerRow"
-                android:text="Terminal" />
-
-            <TextView
-                android:id="@+id/nav_browser"
-                style="@style/DrawerRow"
-                android:text="Browser" />
-
-            <TextView
-                android:id="@+id/nav_connectors"
-                style="@style/DrawerRow"
-                android:text="Connectors" />
-
-            <TextView
-                android:id="@+id/nav_settings"
-                style="@style/DrawerRow"
-                android:text="Settings" />
-
-            <TextView
-                android:id="@+id/nav_about"
-                style="@style/DrawerRow"
-                android:text="About" />
-        </LinearLayout>
     </LinearLayout>
 
     <!-- Full-screen pages over the chat, each with a back arrow (item 32). -->

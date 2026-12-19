@@ -645,11 +645,110 @@ def part15():
         chat_mod.meta.update(real_meta)
 
 
+# (16) per-chat grants follow the tool row, Settings changes apply at once, bash asks
+def part16():
+    asks = []
+
+    class Sink:
+        def permissionRequest(self, request_id, connector, tool, arguments, readonly=False):
+            asks.append(tool)
+            at.answer_permission(request_id, "chat")
+
+        def __getattr__(self, name):
+            return lambda *a, **k: None
+
+    async def fake_run(**kwargs):
+        return "ran"
+
+    fake_te = tools.Tool("text_editor", "s", {"type": "object", "properties": {}}, fake_run)
+    fake_bash = tools.Tool("bash", "s", {"type": "object", "properties": {}}, fake_run)
+    real_sink = bridge.sink
+    config.forget("tools")
+    try:
+        bridge.sink = Sink()
+        at._allowed_chat.clear()
+        config.save({"tools": {"text_editor": {"enabled": True, "permission": "ask"}}})
+        run(tools.invoke(fake_te, {"command": "view"}))
+        check("16 an Allow card on a tool row grants the whole row for the chat",
+              asks == ["text_editor"] and at._allowed_chat == {"text_editor"}, (asks, at._allowed_chat))
+        quiet = run(at.ask_once("text_editor_overwrite", {"path": "a", "size": 30000}))
+        check("16 the row grant covers the big-overwrite ask inside text_editor",
+              quiet is True and asks == ["text_editor"], (quiet, asks))
+        at.set_permission("text_editor", "ask")
+        check("16 changing the permission clears the chat grant it revokes",
+              "text_editor" not in at._allowed_chat, at._allowed_chat)
+        run(at.ask_once("text_editor_overwrite", {"path": "a", "size": 30000}))
+        check("16 after the change the overwrite asks again",
+              asks == ["text_editor", "text_editor_overwrite"], asks)
+
+        at.set_permission("bash", "ask")
+        asks.clear()
+        at._allowed_chat.clear()
+        first = run(at.bash("echo hi"))
+        second = run(at.bash("echo again"))
+        check("16 bash in Ask mode shows the card once per chat and then runs",
+              asks == ["bash"] and "hi" in str(first) and "again" in str(second),
+              (asks, str(first)[:60], str(second)[:60]))
+
+        at.set_permission("bash", "deny")
+        token = at.mark_approved("bash")
+        try:
+            blocked = run(tools.invoke(fake_bash, {"command": "x"}))
+            check("16 Deny still refuses a call approved from outside",
+                  "denied" in getattr(blocked, "text", ""), blocked)
+        finally:
+            at.unmark_approved(token)
+
+        at._allowed_chat.add("text_editor")
+        at.chat_grants_cleared(type("C", (), {"args": ("abc",), "kwargs": {"check": True}})())
+        check("16 a validation probe of another chat keeps the grants",
+              "text_editor" in at._allowed_chat, at._allowed_chat)
+        at.chat_grants_cleared(type("C", (), {"args": ("abc",), "kwargs": {}})())
+        check("16 loading another chat clears the grants", not at._allowed_chat, at._allowed_chat)
+
+        at._allowed_chat.add("subagent_bash")
+        at.grants_cleared(None)
+        check("16 a new chat clears subagent grants too", not at._allowed_chat, at._allowed_chat)
+
+        at.set_permission("bash", "ask")  # the card stays unanswered, as on screen
+        asks.clear()
+
+        class Silent:
+            def permissionRequest(self, request_id, connector, tool, arguments, readonly=False):
+                asks.append(tool)
+
+            def __getattr__(self, name):
+                return lambda *a, **k: None
+
+        bridge.sink = Silent()
+
+        async def pending_ask():
+            task = asyncio.ensure_future(at.ask_once("bash", {"command": "x"}))
+            for _ in range(200):  # wait until the request reached the sink
+                if at._pending:
+                    break
+                await asyncio.sleep(0.005)
+            at.grants_cleared(None)
+            return await task
+
+        said = run(pending_ask())
+        check("16 a card still open from the old chat is answered no", said is False, said)
+        check("16 subagent extra tools keep separate grant keys",
+              at._grant_key("subagent_bash") == "subagent_bash"
+              and at._grant_key("bash") == "bash"
+              and at._grant_key("text_editor_overwrite") == "text_editor",
+              [at._grant_key(n) for n in ("subagent_bash", "bash", "text_editor_overwrite")])
+    finally:
+        bridge.sink = real_sink
+        at._allowed_chat.clear()
+        config.forget("tools")
+
+
 def main():
     global failures
     parts = [(1, part1), (2, part2), (3, part3), (4, part4), (5, part5), (6, part6),
              (7, part7), (8, part8), (9, part9), (10, part10), (11, part11), (12, part12),
-             (13, part13), (14, part14), (15, part15)]
+             (13, part13), (14, part14), (15, part15), (16, part16)]
     for num, fn in parts:
         pre = failures
         try:

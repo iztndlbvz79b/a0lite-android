@@ -12,6 +12,25 @@
         <item name="android:colorAccent">#B69CFF</item>
         <item name="android:windowAnimationStyle">@style/DialogMotion</item>
     </style>
+    <!-- The light variant, applied in MainActivity.onCreate when the app is set to Light or
+         System (day) and Android chooses its light widget and dialog styling. -->
+    <style name="AppThemeLight" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">#FAFAF8</item>
+        <item name="android:statusBarColor">#FAFAF8</item>
+        <item name="android:navigationBarColor">#FAFAF8</item>
+        <item name="android:colorAccent">#6D28D9</item>
+        <item name="android:alertDialogTheme">@style/AppDialogLight</item>
+        <item name="android:dialogTheme">@style/AppDialogLight</item>
+    </style>
+    <style name="AppDialogLight" parent="@android:style/Theme.Material.Light.Dialog.Alert">
+        <item name="android:colorAccent">#6D28D9</item>
+        <item name="android:windowAnimationStyle">@style/DialogMotion</item>
+    </style>
+    <!-- The 1dp stroke under every overlay page header; the color is painted in paintChrome(). -->
+    <style name="PageDivider">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">1dp</item>
+    </style>
     <!-- Dialog motion: short fade and scale; the bottom sheet keeps its own anim. -->
     <style name="DialogMotion">
         <item name="android:windowEnterAnimation">@anim/dialog_in</item>

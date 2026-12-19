@@ -113,6 +113,12 @@ def _owner(name: str) -> str:
     return name
 
 
+def _grant_key(name: str) -> str:
+    """The per-chat allowance key: one per tool row, but a subagent's extra tools keep their own."""
+    name = str(name)
+    return name if name.startswith("subagent_") else _owner(name)
+
+
 def permission(name: str) -> str:
     """A tool's permission in Settings > Tools: allow (runs straight away), ask (the Allow
     card first) or deny (refused). Without a saved choice the earlier policies hold: the
@@ -142,6 +148,10 @@ def set_permission(name: str, mode: str) -> None:
             entry.update({"backend": "", "url": ""})
         said[name] = entry
     config.save({"tools": said})
+    # a new choice applies at once, also in the chat where the tool was allowed for the chat
+    for key in list(_allowed_chat):
+        if key == name or _grant_key(key) == name or _owner(key) == name:
+            _allowed_chat.discard(key)
 
 
 def _secrets():
@@ -234,8 +244,7 @@ async def ask_once(name: str, arguments: dict, readonly: bool = False) -> bool:
         return True
     if mode == "deny":
         return False
-    owner = _owner(name)
-    if bridge.sink is None or name in _allowed_chat or _APPROVED.get() == owner:
+    if bridge.sink is None or _grant_key(name) in _allowed_chat or _APPROVED.get():
         return True
     request_id = f"tperm{int(time.time() * 1000) % 1_000_000}"
     future: asyncio.Future = asyncio.get_running_loop().create_future()
@@ -261,7 +270,7 @@ def answer_permission(request_id: str, decision: str) -> str:
     future, name = entry
     said = str(decision)
     if said == "chat" and _owner(name) != "code_execution":
-        _allowed_chat.add(name)  # the rest of this chat (never for code_execution: it asks every run)
+        _allowed_chat.add(_grant_key(name))  # the rest of this chat (never for code_execution: it asks every run)
     allowed = said in ("once", "chat")
 
     def settle():
@@ -283,7 +292,7 @@ def subagent_ask_key(tool: str) -> str:
 
 def mark_approved(name: str):
     """Settle the permission of the call running now (a subagent approved under its own key); returns a token."""
-    return _APPROVED.set(_owner(name))
+    return _APPROVED.set(_grant_key(name) or "approved")
 
 
 def unmark_approved(token) -> None:
@@ -304,11 +313,13 @@ async def permission_gate(call, proceed):
     mode = permission(name)
     if mode == "deny":
         return Result(f"Error: the {name} tool is denied in Settings > Tools.", False)
+    if _APPROVED.get():  # an outer permission (gate or subagent) already settled this call
+        return await proceed()
     if mode == "ask" and name not in _OWN_ASK and _owner(name) not in _OWN_ASK:
         if not await ask_once(name, arguments if isinstance(arguments, dict) else {},
                               readonly=name in _READONLY):
             return Result(f"Error: the user declined the {name} tool.", False)
-        token = _APPROVED.set(_owner(name))
+        token = _APPROVED.set(_grant_key(name) or "approved")
         try:
             return await proceed()
         finally:
@@ -320,6 +331,22 @@ async def permission_gate(call, proceed):
 def grants_cleared(call) -> None:
     """New chat: the per-chat allowances go, the connectors' do the same."""
     _allowed_chat.clear()
+    for future, _name in list(_pending.values()):  # a card still open from the old chat answers no
+        if not future.done():
+            try:
+                future.get_loop().call_soon_threadsafe(
+                    lambda f=future: f.done() or f.set_result(False))
+            except RuntimeError:
+                if not future.done():
+                    future.set_result(False)
+
+
+@before("extensions.chat.load")
+def chat_grants_cleared(call) -> None:
+    """A loaded chat starts with no allowances either; a validation probe changes nothing."""
+    check = call.kwargs.get("check", False)
+    if not check and len(call.args) < 2:
+        grants_cleared(call)
 
 
 # --- bash: the terminal extension's Shell, framed with an exit-code sentinel ---------------------
@@ -342,6 +369,8 @@ async def bash(command: str = "", restart: bool = False, timeout_s: int = DEFAUL
         return Result("Error: bash needs a command.", False)
     if not enabled("bash"):
         return Result("Error: the bash tool is off in Settings > Tools.", False)
+    if not await ask_once("bash", {"command": str(command)[:2000]}):
+        return Result("Error: the user did not allow this command.", False)
     from extensions import terminal
 
     seconds = max(1, min(int(timeout_s or DEFAULT_TIMEOUT), MAX_TIMEOUT))

@@ -607,6 +607,21 @@ def connectors_oauth_status(cid) -> dict:
 def grants_cleared(call) -> None:
     """New chat: the 'allow for this chat' grants die with it (in-flight calls close too)."""
     _allowed_chat.clear()
+    for future, _name in list(_pending.values()):  # a card still open from the old chat answers no
+        if not future.done():
+            try:
+                future.get_loop().call_soon_threadsafe(
+                    lambda f=future: f.done() or f.set_result(False))
+            except RuntimeError:
+                if not future.done():
+                    future.set_result(False)
+
+
+@before("extensions.chat.load")
+def chat_grants_cleared(call) -> None:
+    """A loaded chat starts with no connector allowances either; a validation probe changes nothing."""
+    if not call.kwargs.get("check", False):
+        grants_cleared(call)
 
 
 def set_tool_timeout(seconds) -> str:

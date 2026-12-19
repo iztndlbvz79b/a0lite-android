@@ -63,8 +63,10 @@ allow-for-chat). Blocked in Plan mode.
 
 The Policy column shows the defaults: each tool's row in Settings > Tools also has a
 permission choice of Allow (runs at once), Ask (the Allow card first, once per chat;
-code_execution asks every run) or Deny (its calls are refused). Saved per tool as
-`tools.<name>.permission` in the config, beside the on/off switch. Subagents run as many
+code_execution asks every run) or Deny (its calls are refused; Deny always wins, also for a
+subagent). Saved per tool as `tools.<name>.permission` in the config, beside the on/off
+switch. "Allow for this chat" covers the whole row (a big text overwrite too) and dies when
+another chat opens or the tool's permission changes. Subagents run as many
 at once as the model asks for (no fixed concurrency cap); only the turns per child
 (MAX_TURNS) and its time limit apply.
 

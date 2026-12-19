@@ -366,6 +366,16 @@
                 android:text="Instructions" />
 
             <TextView
+                android:id="@+id/nav_terminal"
+                style="@style/DrawerRow"
+                android:text="Terminal" />
+
+            <TextView
+                android:id="@+id/nav_browser"
+                style="@style/DrawerRow"
+                android:text="Browser" />
+
+            <TextView
                 android:id="@+id/nav_connectors"
                 style="@style/DrawerRow"
                 android:text="Connectors" />
@@ -781,5 +791,219 @@
                 android:orientation="vertical"
                 android:padding="4dp" />
         </ScrollView>
+    </LinearLayout>
+
+    <!-- The Terminal screen: a live shell transcript and a command line. The current
+         directory, the transcript and the colors are set by MainActivity. -->
+    <LinearLayout
+        android:id="@+id/page_terminal"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:orientation="vertical"
+        android:padding="8dp"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="48dp"
+            android:orientation="horizontal"
+            android:gravity="center_vertical">
+
+            <ImageView
+                android:id="@+id/back_terminal"
+                style="@style/BackArrow"
+                android:contentDescription="Back to the chat" />
+
+            <TextView
+                style="@style/PageTitle"
+                android:text="Terminal" />
+
+            <View
+                android:layout_width="0dp"
+                android:layout_height="1dp"
+                android:layout_weight="1" />
+
+            <ImageView
+                android:id="@+id/terminal_clear"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:padding="12dp"
+                android:src="@drawable/ic_trash"
+                android:contentDescription="Clear the terminal output"
+                android:importantForAccessibility="yes" />
+
+            <ImageView
+                android:id="@+id/terminal_reset"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:padding="12dp"
+                android:src="@drawable/ic_retry"
+                android:contentDescription="Start a new shell session"
+                android:importantForAccessibility="yes" />
+        </LinearLayout>
+
+        <View
+            android:id="@+id/divider_terminal"
+            style="@style/PageDivider" />
+
+        <TextView
+            android:id="@+id/terminal_cwd"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:singleLine="true"
+            android:ellipsize="middle"
+            android:textSize="11sp"
+            android:paddingLeft="12dp"
+            android:paddingRight="12dp"
+            android:paddingTop="6dp"
+            android:paddingBottom="6dp" />
+
+        <ScrollView
+            android:id="@+id/terminal_scroll"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:fillViewport="true"
+            android:scrollbars="vertical">
+
+            <TextView
+                android:id="@+id/terminal_output"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:padding="12dp"
+                android:textSize="12sp"
+                android:typeface="monospace"
+                android:textIsSelectable="true"
+                android:lineSpacingMultiplier="1.15"
+                android:importantForAccessibility="no" />
+        </ScrollView>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:gravity="center_vertical"
+            android:paddingLeft="12dp"
+            android:paddingRight="6dp"
+            android:paddingTop="4dp"
+            android:paddingBottom="4dp">
+
+            <TextView
+                android:id="@+id/terminal_prompt"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="$"
+                android:textSize="15sp"
+                android:typeface="monospace"
+                android:paddingRight="6dp"
+                android:importantForAccessibility="no" />
+
+            <EditText
+                android:id="@+id/terminal_input"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:hint="Run a command"
+                android:inputType="textNoSuggestions|textMultiLine"
+                android:maxLines="4"
+                android:typeface="monospace"
+                android:background="@null"
+                android:textSize="14sp"
+                android:paddingTop="10dp"
+                android:paddingBottom="10dp"
+                android:imeOptions="actionSend|flagNoExtractUi" />
+
+            <ImageView
+                android:id="@+id/terminal_send"
+                android:layout_width="44dp"
+                android:layout_height="44dp"
+                android:padding="10dp"
+                android:src="@drawable/ic_send"
+                android:contentDescription="Run the command"
+                android:importantForAccessibility="yes" />
+        </LinearLayout>
+    </LinearLayout>
+
+    <!-- The Browser screen: an in-app web view with a URL/search bar. The address-well
+         paint and the placeholder text color are set by MainActivity. -->
+    <LinearLayout
+        android:id="@+id/page_browser"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:orientation="vertical"
+        android:padding="8dp"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="48dp"
+            android:orientation="horizontal"
+            android:gravity="center_vertical">
+
+            <ImageView
+                android:id="@+id/back_browser"
+                style="@style/BackArrow"
+                android:contentDescription="Back to the chat" />
+
+            <EditText
+                android:id="@+id/browser_url"
+                android:layout_width="0dp"
+                android:layout_height="40dp"
+                android:layout_weight="1"
+                android:layout_marginLeft="4dp"
+                android:layout_marginRight="4dp"
+                android:hint="Search or type a URL"
+                android:inputType="textUri"
+                android:singleLine="true"
+                android:textSize="14sp"
+                android:imeOptions="actionGo"
+                android:importantForAccessibility="yes"
+                android:background="@null"
+                android:paddingLeft="12dp"
+                android:paddingRight="12dp" />
+
+            <ImageView
+                android:id="@+id/browser_reload"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:padding="12dp"
+                android:src="@drawable/ic_refresh"
+                android:contentDescription="Reload the page"
+                android:importantForAccessibility="yes" />
+        </LinearLayout>
+
+        <View
+            android:id="@+id/divider_browser"
+            style="@style/PageDivider" />
+
+        <ProgressBar
+            android:id="@+id/browser_progress"
+            style="?android:attr/progressBarStyleHorizontal"
+            android:layout_width="match_parent"
+            android:layout_height="3dp"
+            android:max="100"
+            android:progress="0"
+            android:visibility="gone" />
+
+        <FrameLayout
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1">
+
+            <WebView
+                android:id="@+id/browser_view"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent" />
+
+            <TextView
+                android:id="@+id/browser_empty"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:gravity="center"
+                android:text="Search or type a URL"
+                android:textSize="14sp"
+                android:padding="24dp"
+                android:importantForAccessibility="no" />
+        </FrameLayout>
     </LinearLayout>
 </FrameLayout>

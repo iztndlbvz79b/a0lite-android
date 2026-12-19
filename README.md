@@ -19,6 +19,8 @@ The complete <a href="https://github.com/agent0ai/a0lite">Agent Zero Lite</a> �
 - **Dark terminal-style chat UI** — a single-Activity, Java-only interface built around the agent's plain-text protocol.
 - **One new extension, minimal footprint** — `a0lite/extensions/android.py` bridges `ui.read`/`ui.write` to the chat views, shims config locking (no `fcntl` on Android), and disables the session-socket machinery (single-process app).
 - **Batteries-included agent loop** — the agent's terminal tool runs on-device via Android's toybox shell.
+- **Terminal page** — a plain shell beside the chat (drawer → Terminal): run commands in the workspace, `cd` persists between commands, feed input to a running command, stop it, clear or reset the session. Colors mark commands, output, notes and errors; the working directory is shown above the output.
+- **Browser page** — an in-app browser (drawer → Browser): one bar takes a URL or a search, reload doubles as Go for a new address, links stay in the page or hand off to another app (`mailto:`, `tel:`, ...), and Back walks the page history before closing the page. Pages render inside the app's theme (algorithmic darkening follows the theme on Android 10 and later).
 
 ## Quick start
 
@@ -81,6 +83,7 @@ a0lite-android/
 │   │   └── extensions/
 │   │       └── android.py     # the one new extension: Android adapter
 │   └── a0lite_android/        # boot code + Java bridge
+│       └── term_ui.py         # the Terminal page's shell session (transcript, cwd, stop)
 ```
 
 - `android.py` replaces `ui.read`/`ui.write` with a bridge into the app's chat views, shims config locking (Android has no `fcntl`), and disables the session-socket machinery since the app is single-process.
@@ -91,6 +94,7 @@ a0lite-android/
 
 - `/provider` — pick an AI provider and enter its API key (plain-text prompts, first run). Includes the Slexer gateway preset; use "Add gateway..." in the provider picker to add your own named gateways (chat-completions or Anthropic-Messages protocol, key stored in `.env`, never in the config or chat).
 - `/help` — list all commands
+- Drawer entries: **Skills**, **Instructions**, **Terminal** (a shell in the workspace, separate from the agent's own shells), **Browser** (in-app pages, URL or search), **Connectors**, **Settings**, **About**.
 - Everything else: just talk to the agent. It reads, writes, and runs commands through the on-device terminal tool.
 
 ## Crash reporting
@@ -103,8 +107,9 @@ a0lite-android/
 
 ## Limitations
 
-- The terminal tool runs Android's **toybox** (`ls`, `cat`, `grep`, ...) — far more limited than a desktop shell; many familiar tools are missing or reduced.
+- The terminal tool runs Android's **toybox** (`ls`, `cat`, `grep`, ...) — far more limited than a desktop shell; many familiar tools are missing or reduced. The Terminal page uses the same device shell, one command per line.
 - No TUI: a0lite's terminal interface is replaced with a plain-text chat UI.
+- The Browser page is a single WebView: no tabs, no downloads manager (file links open another app), and no private mode. It shares the app's network access (`INTERNET` only).
 - Releases are **debug-signed** builds.
 - Connector (MCP) servers are **remote only** (a URL); stdio servers cannot run on Android. OAuth is not supported yet — use a bearer token if the server offers one. Server resources and prompts are not offered; tools are.
 - Prompt-injection defense is framing, not a sandbox: every connector result is delivered to the model wrapped as untrusted data, but a model can still be fooled — only add servers you trust.

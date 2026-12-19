@@ -18,6 +18,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.text.Editable;
 import android.text.SpannableString;
+import android.text.SpannableStringBuilder;
 import android.text.Spanned;
 import android.text.TextWatcher;
 import android.text.method.LinkMovementMethod;
@@ -29,6 +30,14 @@ import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputMethodManager;
+import android.webkit.WebChromeClient;
+import android.webkit.WebResourceError;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.HorizontalScrollView;
@@ -122,7 +131,7 @@ public class MainActivity extends Activity {
     private TextView aboutText;
     private LinearLayout connectorList;
     private LinearLayout toolsList;
-    private View[] overlayPages = new View[7]; // skills, instructions, connectors, settings, about, tools, library
+    private View[] overlayPages = new View[9]; // skills, instructions, connectors, settings, about, tools, library, terminal, browser
     private LinearLayout libraryList;
     private LinearLayout libraryChips;
     private EditText librarySearch;
@@ -139,6 +148,36 @@ public class MainActivity extends Activity {
     private PyObject boot;
     private PyObject manage;
     private Md markdown; // the renderer, replayed and continued in order with the segments
+
+    // --- Terminal page ----------------------------------------------------------------------------
+    // The transcript lives in Python (a0lite_android/term_ui.py); this side polls it and paints.
+    private static final int PAGE_TERMINAL = 7;
+    private static final int PAGE_BROWSER = 8;
+    private static final int TERMINAL_MAX_CHARS = 120_000; // the painted buffer is trimmed beyond this
+    private TextView terminalCwd;
+    private TextView terminalPrompt;
+    private TextView terminalOutput;
+    private ScrollView terminalScroll;
+    private EditText terminalInput;
+    private ImageView terminalSend;
+    private final SpannableStringBuilder terminalSpans = new SpannableStringBuilder();
+    private boolean terminalRunning;
+    private boolean terminalPolling;
+    private boolean terminalNeedSync = true; // the next poll takes a full snapshot (since 0)
+    private int terminalSeq; // the highest transcript entry id painted
+    private int terminalEpoch; // bumped in onDestroy: a poll in flight drops its result
+    private final Handler terminalTicker = new Handler(Looper.getMainLooper());
+    private final Runnable terminalTick = new Runnable() {
+        public void run() {
+            terminalPoll();
+        }
+    };
+
+    // --- Browser page -----------------------------------------------------------------------------
+    private EditText browserUrl;
+    private TextView browserEmpty;
+    private android.widget.ProgressBar browserProgress;
+    private WebView browserView;
 
     // Session state lives with the process, not the Activity: a rotation rebuilds the
     // views, the Python session goes on, and the new views show what it says next.
@@ -286,6 +325,8 @@ public class MainActivity extends Activity {
         libraryChips = findViewById(R.id.library_chips);
         librarySearch = findViewById(R.id.library_search);
         overlayPages[6] = findViewById(R.id.page_library);
+        overlayPages[PAGE_TERMINAL] = findViewById(R.id.page_terminal);
+        overlayPages[PAGE_BROWSER] = findViewById(R.id.page_browser);
         findViewById(R.id.menu_button).setOnClickListener(v -> openDrawer(true));
         drawerScrim.setOnClickListener(v -> openDrawer(false));
         findViewById(R.id.drawer_new_chat).setOnClickListener(v -> {
@@ -296,11 +337,14 @@ public class MainActivity extends Activity {
         findViewById(R.id.nav_instructions).setOnClickListener(v -> showPage(1));
         findViewById(R.id.nav_connectors).setOnClickListener(v -> showPage(2));
         findViewById(R.id.nav_settings).setOnClickListener(v -> showPage(3));
+        findViewById(R.id.nav_terminal).setOnClickListener(v -> showPage(PAGE_TERMINAL));
+        findViewById(R.id.nav_browser).setOnClickListener(v -> showPage(PAGE_BROWSER));
         findViewById(R.id.connector_add).setOnClickListener(v -> connectorForm(null, "", null));
         findViewById(R.id.connector_browse).setOnClickListener(v -> showPage(6));
         findViewById(R.id.nav_about).setOnClickListener(v -> showPage(4));
         int[] backs = {R.id.back_skills, R.id.back_instructions, R.id.back_connectors,
-                R.id.back_settings, R.id.back_about, R.id.back_tools, R.id.back_library};
+                R.id.back_settings, R.id.back_about, R.id.back_tools, R.id.back_library,
+                R.id.back_terminal, R.id.back_browser};
         for (int id : backs) {
             final int which = id == R.id.back_skills ? 0 : id == R.id.back_instructions ? 1
                     : id == R.id.back_connectors ? 2 : id == R.id.back_settings ? 3 : 4;
@@ -353,6 +397,8 @@ public class MainActivity extends Activity {
         findViewById(R.id.instructions_reset).setOnClickListener(v -> resetInstructions());
         findViewById(R.id.skill_add).setOnClickListener(v -> addSkillDialog());
         paintChrome(); // after every page view is bound, so the theme tokens reach them all
+        setupTerminal();
+        setupBrowser();
 
         sendButton.setOnTouchListener((v, ev) -> { // scale feedback only; never consumes the click
             int a = ev.getActionMasked();
@@ -391,11 +437,12 @@ public class MainActivity extends Activity {
                 {R.id.page_skills, BG0()}, {R.id.page_instructions, BG0()},
                 {R.id.page_settings, BG0()}, {R.id.page_about, BG0()},
                 {R.id.page_connectors, BG0()}, {R.id.page_library, BG0()},
-                {R.id.page_tools, BG0()},
+                {R.id.page_tools, BG0()}, {R.id.page_terminal, BG0()}, {R.id.page_browser, BG0()},
                 {R.id.divider_skills, STROKE()}, {R.id.divider_instructions, STROKE()},
                 {R.id.divider_settings, STROKE()}, {R.id.divider_about, STROKE()},
                 {R.id.divider_connectors, STROKE()}, {R.id.divider_library, STROKE()},
-                {R.id.divider_tools, STROKE()},
+                {R.id.divider_tools, STROKE()}, {R.id.divider_terminal, STROKE()},
+                {R.id.divider_browser, STROKE()},
                 {R.id.attach_scroll, BG0()},
                 {R.id.drawer, SURFACE()}, {R.id.drawer_scrim, 0x66000000},
         };
@@ -407,7 +454,8 @@ public class MainActivity extends Activity {
         }
         // the overlay pages' header titles and back arrows take the theme text colour
         for (int pageId : new int[]{R.id.page_skills, R.id.page_instructions, R.id.page_connectors,
-                R.id.page_settings, R.id.page_about, R.id.page_tools, R.id.page_library}) {
+                R.id.page_settings, R.id.page_about, R.id.page_tools, R.id.page_library,
+                R.id.page_terminal, R.id.page_browser}) {
             View page = findViewById(pageId);
             if (page instanceof android.view.ViewGroup && ((android.view.ViewGroup) page).getChildCount() > 0) {
                 View header = ((android.view.ViewGroup) page).getChildAt(0);
@@ -487,6 +535,7 @@ public class MainActivity extends Activity {
         applySendMode();
         // Pages, drawer rows, empty state.
         TextView[] navRows = {findViewById(R.id.nav_skills), findViewById(R.id.nav_instructions),
+                findViewById(R.id.nav_terminal), findViewById(R.id.nav_browser),
                 findViewById(R.id.nav_connectors), findViewById(R.id.nav_settings),
                 findViewById(R.id.nav_about)};
         for (TextView row : navRows) {
@@ -515,13 +564,15 @@ public class MainActivity extends Activity {
         }
         // every back arrow, from the shared style ids
         for (int id : new int[]{R.id.back_skills, R.id.back_instructions, R.id.back_connectors,
-                R.id.back_settings, R.id.back_about, R.id.back_tools, R.id.back_library}) {
+                R.id.back_settings, R.id.back_about, R.id.back_tools, R.id.back_library,
+                R.id.back_terminal, R.id.back_browser}) {
             ImageView arrow = findViewById(id);
             if (arrow != null) {
                 arrow.setColorFilter(TEXT_COLOR());
             }
         }
-        for (int id : new int[]{R.id.drawer_search, R.id.input, R.id.instructions}) {
+        for (int id : new int[]{R.id.drawer_search, R.id.input, R.id.instructions,
+                R.id.terminal_input, R.id.browser_url}) {
             EditText box = findViewById(id);
             if (box != null) {
                 box.setTextColor(TEXT_COLOR());
@@ -532,7 +583,47 @@ public class MainActivity extends Activity {
             drawerSearch.setBackground(searchWell());
             drawerSearch.setPadding(dip(12), 0, dip(12), 0);
         }
+        paintTerminalAndBrowser();
         applyFontSize(); // chat blocks repaint with the new tokens
+    }
+
+    /** The Terminal and Browser pages' colours, from the same tokens as the rest of the chrome. */
+    private void paintTerminalAndBrowser() {
+        if (terminalCwd != null) {
+            terminalCwd.setTextColor(MUTED_COLOR());
+        }
+        if (terminalOutput != null) {
+            terminalOutput.setTextColor(TEXT_COLOR());
+        }
+        if (terminalPrompt != null) {
+            terminalPrompt.setTextColor(OK_COLOR());
+        }
+        if (terminalInput != null) {
+            terminalInput.setTextColor(TEXT_COLOR());
+            terminalInput.setHintTextColor(MUTED_COLOR());
+        }
+        for (int id : new int[]{R.id.terminal_clear, R.id.terminal_reset, R.id.browser_reload}) {
+            ImageView icon = findViewById(id);
+            if (icon != null) {
+                icon.setColorFilter(TEXT_COLOR());
+            }
+        }
+        paintTerminalSend();
+        if (browserUrl != null) {
+            browserUrl.setBackground(searchWell());
+            browserUrl.setPadding(dip(12), 0, dip(12), 0);
+        }
+        if (browserEmpty != null) {
+            browserEmpty.setTextColor(MUTED_COLOR());
+        }
+        if (browserProgress != null) {
+            browserProgress.setProgressTintList(android.content.res.ColorStateList.valueOf(OK_COLOR()));
+            browserProgress.setProgressBackgroundTintList(
+                    android.content.res.ColorStateList.valueOf(SURFACE_WELL()));
+        }
+        if (browserView != null) {
+            browserView.setBackgroundColor(BG0());
+        }
     }
 
     private void skillAddPaint() {
@@ -1194,6 +1285,10 @@ public class MainActivity extends Activity {
             refreshTools();
         } else if (which == 6) {
             refreshLibrary();
+        } else if (which == PAGE_TERMINAL) {
+            onTerminalShown();
+        } else if (which == PAGE_BROWSER) {
+            onBrowserShown();
         }
     }
 
@@ -6401,6 +6496,13 @@ public class MainActivity extends Activity {
 
     @Override
     public void onBackPressed() {
+        // The browser walks its own history before the back key closes the page.
+        if (overlayPages[PAGE_BROWSER] != null
+                && overlayPages[PAGE_BROWSER].getVisibility() == View.VISIBLE
+                && browserView != null && browserView.canGoBack()) {
+            browserView.goBack();
+            return;
+        }
         for (View page : overlayPages) {
             if (page != null && page.getVisibility() == View.VISIBLE) {
                 showPage(-1);
@@ -6439,9 +6541,20 @@ public class MainActivity extends Activity {
     protected void onDestroy() {
         stopHomeMotion();
         ticker.removeCallbacks(subagentTick);
+        terminalTicker.removeCallbacks(terminalTick);
+        terminalEpoch++;
+        terminalPolling = false;
         if (pulseAnim != null) {
             pulseAnim.cancel();
             pulseAnim = null;
+        }
+        if (browserView != null) { // a WebView outliving its window would leak the activity
+            try {
+                browserView.stopLoading();
+                browserView.destroy();
+            } catch (Throwable ignored) {
+            }
+            browserView = null;
         }
         super.onDestroy();
         addDialog = null;
@@ -7220,6 +7333,571 @@ public class MainActivity extends Activity {
             Toast.makeText(this, file.getName() + " saved to Downloads", Toast.LENGTH_SHORT).show();
         } catch (Exception e) {
             chatNote("Could not save to Downloads: " + e.getMessage());
+        }
+    }
+
+    // --- Terminal page ----------------------------------------------------------------------------
+    //
+    // A plain shell session beside the chat, its own shells apart from the agent's. The
+    // transcript and the running process live in Python (a0lite_android/term_ui.py); this
+    // side polls it while the page is open (or a command runs) and paints the entries.
+
+    private void setupTerminal() {
+        terminalCwd = findViewById(R.id.terminal_cwd);
+        terminalPrompt = findViewById(R.id.terminal_prompt);
+        terminalOutput = findViewById(R.id.terminal_output);
+        terminalScroll = findViewById(R.id.terminal_scroll);
+        terminalInput = findViewById(R.id.terminal_input);
+        terminalSend = findViewById(R.id.terminal_send);
+        if (terminalSend != null) {
+            terminalSend.setOnClickListener(v -> terminalSubmit());
+        }
+        if (terminalInput != null) {
+            terminalInput.setOnEditorActionListener((v, actionId, event) -> {
+                if (actionId == EditorInfo.IME_ACTION_SEND || actionId == EditorInfo.IME_ACTION_DONE
+                        || actionId == EditorInfo.IME_ACTION_GO
+                        || (event != null && event.getKeyCode() == KeyEvent.KEYCODE_ENTER
+                        && event.getAction() == KeyEvent.ACTION_DOWN && !event.isShiftPressed())) {
+                    terminalSubmit();
+                    return true;
+                }
+                return false;
+            });
+            terminalInput.addTextChangedListener(new TextWatcher() {
+                public void beforeTextChanged(CharSequence s, int a, int b, int c) {
+                }
+
+                public void onTextChanged(CharSequence s, int a, int b, int c) {
+                    paintTerminalSend();
+                }
+
+                public void afterTextChanged(Editable s) {
+                }
+            });
+        }
+        View clear = findViewById(R.id.terminal_clear);
+        if (clear != null) {
+            clear.setOnClickListener(v -> terminalClear());
+        }
+        View reset = findViewById(R.id.terminal_reset);
+        if (reset != null) {
+            reset.setOnClickListener(v -> terminalReset());
+        }
+        paintTerminalSend();
+    }
+
+    /** The send button is STOP while a command runs and nothing is typed; SEND otherwise. */
+    private void paintTerminalSend() {
+        if (terminalSend == null) {
+            return;
+        }
+        boolean hasText = terminalInput != null && !terminalInput.getText().toString().trim().isEmpty();
+        if (terminalRunning && !hasText) {
+            terminalSend.setImageResource(R.drawable.ic_stop);
+            terminalSend.setColorFilter(ERROR_COLOR());
+            terminalSend.setContentDescription("Stop the command");
+        } else {
+            terminalSend.setImageResource(R.drawable.ic_send);
+            terminalSend.setColorFilter(hasText ? OK_COLOR() : MUTED_COLOR());
+            terminalSend.setContentDescription(terminalRunning ? "Send this line to the command" : "Run the command");
+        }
+        if (terminalPrompt != null) {
+            terminalPrompt.setText(terminalRunning ? ">" : "$");
+        }
+    }
+
+    /** Opens the page: the next poll takes a full snapshot, then it follows the cursor. */
+    private void onTerminalShown() {
+        terminalNeedSync = true;
+        ensureTerminalPolling();
+    }
+
+    private void ensureTerminalPolling() {
+        if (terminalPolling) {
+            return;
+        }
+        terminalPolling = true;
+        scheduleTerminalPoll(0);
+    }
+
+    private void scheduleTerminalPoll(long delay) {
+        terminalTicker.removeCallbacks(terminalTick);
+        terminalTicker.postDelayed(terminalTick, delay);
+    }
+
+    private void terminalPoll() {
+        if (boot == null || isDestroyed()) {
+            terminalPolling = false;
+            return;
+        }
+        final boolean rebuild = terminalNeedSync;
+        terminalNeedSync = false;
+        final int since = rebuild ? 0 : terminalSeq;
+        final int epoch = terminalEpoch;
+        runBg(() -> {
+            JSONObject result = null;
+            try {
+                result = new JSONObject(String.valueOf(boot.callAttr("term_poll", since)));
+            } catch (Exception ignored) {
+            }
+            final JSONObject payload = result;
+            runUi(() -> {
+                if (epoch != terminalEpoch || isDestroyed()) {
+                    return;
+                }
+                if (payload != null) {
+                    applyTerminalPoll(payload, rebuild);
+                }
+                boolean visible = overlayPages[PAGE_TERMINAL] != null
+                        && overlayPages[PAGE_TERMINAL].getVisibility() == View.VISIBLE;
+                if (terminalRunning || visible) {
+                    scheduleTerminalPoll(terminalRunning ? 150 : 500);
+                } else {
+                    terminalPolling = false;
+                    terminalNeedSync = true; // reopening the page takes a fresh snapshot
+                }
+            });
+        });
+    }
+
+    private void applyTerminalPoll(JSONObject payload, boolean rebuild) {
+        if (rebuild) {
+            terminalSpans.clear();
+            terminalSeq = 0;
+        }
+        boolean wasBottom = rebuild || terminalAtBottom();
+        boolean added = false;
+        JSONArray entries = payload.optJSONArray("entries");
+        if (entries != null) {
+            for (int i = 0; i < entries.length(); i++) {
+                JSONObject entry = entries.optJSONObject(i);
+                if (entry == null) {
+                    continue;
+                }
+                if (!rebuild && entry.optInt("i", 0) <= terminalSeq) {
+                    continue;
+                }
+                appendTerminalEntry(entry.optString("k"), entry.optString("t"));
+                added = true;
+            }
+        }
+        if (payload.has("seq")) {
+            terminalSeq = Math.max(terminalSeq, payload.optInt("seq", terminalSeq));
+        }
+        terminalRunning = payload.optBoolean("running", terminalRunning);
+        setTerminalCwd(payload.optString("cwd", ""));
+        paintTerminalSend();
+        if (rebuild || added) {
+            refreshTerminalOutput(wasBottom);
+        }
+    }
+
+    /** Appends one transcript entry to the painted buffer in its kind's colour. */
+    private void appendTerminalEntry(String kind, String text) {
+        int color;
+        String lead;
+        switch (kind == null ? "" : kind) {
+            case "cmd":
+                color = OK_COLOR();
+                lead = "$ ";
+                break;
+            case "in":
+                color = MUTED_COLOR();
+                lead = "> ";
+                break;
+            case "err":
+                color = ERROR_COLOR();
+                lead = "";
+                break;
+            case "note":
+                color = MUTED_COLOR();
+                lead = "";
+                break;
+            default:
+                color = TEXT_COLOR();
+                lead = "";
+                break;
+        }
+        int start = terminalSpans.length();
+        terminalSpans.append(lead).append(text == null ? "" : text);
+        if (terminalSpans.length() == start || terminalSpans.charAt(terminalSpans.length() - 1) != '\n') {
+            terminalSpans.append('\n');
+        }
+        terminalSpans.setSpan(new ForegroundColorSpan(color), start, terminalSpans.length(),
+                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+    }
+
+    /** Pushes the painted buffer to the view, trimmed to its bound, scrolled if asked. */
+    private void refreshTerminalOutput(boolean toBottom) {
+        if (terminalOutput == null) {
+            return;
+        }
+        if (terminalSpans.length() > TERMINAL_MAX_CHARS) {
+            int cut = terminalSpans.length() - TERMINAL_MAX_CHARS;
+            while (cut < terminalSpans.length() && terminalSpans.charAt(cut) != '\n') {
+                cut++;
+            }
+            terminalSpans.delete(0, Math.min(cut + 1, terminalSpans.length()));
+        }
+        terminalOutput.setText(terminalSpans, TextView.BufferType.SPANNABLE);
+        if (toBottom && terminalScroll != null) {
+            terminalScroll.post(() -> {
+                if (terminalScroll != null) {
+                    terminalScroll.fullScroll(View.FOCUS_DOWN);
+                }
+            });
+        }
+    }
+
+    private boolean terminalAtBottom() {
+        if (terminalScroll == null || terminalOutput == null) {
+            return true;
+        }
+        int limit = terminalScroll.getHeight() - terminalScroll.getPaddingTop() - terminalScroll.getPaddingBottom();
+        return limit <= 0 || terminalScroll.getScrollY() + limit >= terminalOutput.getHeight() - dip(32);
+    }
+
+    private void setTerminalCwd(String cwd) {
+        if (terminalCwd == null) {
+            return;
+        }
+        String shown = cwd == null ? "" : cwd;
+        File home = getFilesDir();
+        if (home != null && shown.startsWith(home.getAbsolutePath())) {
+            shown = "~" + shown.substring(home.getAbsolutePath().length());
+        }
+        terminalCwd.setText(shown.isEmpty() ? "" : "cwd: " + shown);
+        terminalCwd.setContentDescription("Working directory " + shown);
+    }
+
+    private void terminalNote(String text) {
+        appendTerminalEntry("note", "[" + text + "]");
+        refreshTerminalOutput(true);
+    }
+
+    /** Run the typed command; while one runs, the same input feeds its stdin. Empty + running stops it. */
+    private void terminalSubmit() {
+        if (boot == null || terminalInput == null) {
+            return;
+        }
+        String text = terminalInput.getText().toString();
+        boolean running = terminalRunning;
+        if (text.trim().isEmpty()) {
+            if (!text.isEmpty()) {
+                terminalInput.setText("");
+            }
+            if (running) {
+                terminalStop();
+            }
+            return;
+        }
+        terminalInput.setText("");
+        ensureTerminalPolling();
+        final int epoch = terminalEpoch;
+        if (running) {
+            final String line = text.endsWith("\n") ? text.substring(0, text.length() - 1) : text;
+            runBg(() -> {
+                try {
+                    boot.callAttr("term_input", line);
+                } catch (Exception ignored) {
+                }
+            });
+            scheduleTerminalPoll(150);
+            return;
+        }
+        final String command = text.endsWith("\n") ? text.substring(0, text.length() - 1) : text;
+        runBg(() -> {
+            String error = null;
+            try {
+                JSONObject result = new JSONObject(String.valueOf(boot.callAttr("term_exec", command)));
+                if (!result.optBoolean("ok", true)) {
+                    error = result.optString("error", "could not run the command");
+                }
+            } catch (Exception e) {
+                error = pythonMessage(e);
+            }
+            final String message = error;
+            runUi(() -> {
+                if (epoch != terminalEpoch || isDestroyed()) {
+                    return;
+                }
+                if (message != null) {
+                    terminalNote(message);
+                    terminalRunning = false;
+                    paintTerminalSend();
+                    scheduleTerminalPoll(300);
+                    return;
+                }
+                terminalRunning = true;
+                paintTerminalSend();
+                scheduleTerminalPoll(80);
+            });
+        });
+        scheduleTerminalPoll(80);
+    }
+
+    private void terminalStop() {
+        if (boot == null) {
+            return;
+        }
+        ensureTerminalPolling();
+        runBg(() -> {
+            try {
+                boot.callAttr("term_stop");
+            } catch (Exception ignored) {
+            }
+        });
+        scheduleTerminalPoll(150);
+    }
+
+    private void terminalClear() {
+        if (boot == null) {
+            return;
+        }
+        final int epoch = terminalEpoch;
+        runBg(() -> {
+            int seq = -1;
+            try {
+                JSONObject result = new JSONObject(String.valueOf(boot.callAttr("term_clear")));
+                seq = result.optInt("seq", -1);
+            } catch (Exception ignored) {
+            }
+            final int cleared = seq;
+            runUi(() -> {
+                if (epoch != terminalEpoch || isDestroyed()) {
+                    return;
+                }
+                terminalSpans.clear();
+                if (cleared >= 0) {
+                    terminalSeq = Math.max(terminalSeq, cleared);
+                }
+                refreshTerminalOutput(false);
+            });
+        });
+    }
+
+    private void terminalReset() {
+        if (boot == null) {
+            return;
+        }
+        final int epoch = terminalEpoch;
+        ensureTerminalPolling();
+        runBg(() -> {
+            try {
+                boot.callAttr("term_reset");
+            } catch (Exception ignored) {
+            }
+            runUi(() -> {
+                if (epoch != terminalEpoch || isDestroyed()) {
+                    return;
+                }
+                terminalNeedSync = true; // replay the transcript: it now holds [new session]
+                scheduleTerminalPoll(0);
+            });
+        });
+    }
+
+    // --- Browser page -----------------------------------------------------------------------------
+
+    @SuppressWarnings("deprecation")
+    private void setupBrowser() {
+        browserUrl = findViewById(R.id.browser_url);
+        browserEmpty = findViewById(R.id.browser_empty);
+        browserProgress = findViewById(R.id.browser_progress);
+        browserView = findViewById(R.id.browser_view);
+        if (browserUrl != null) {
+            browserUrl.setOnEditorActionListener((v, actionId, event) -> {
+                if (actionId == EditorInfo.IME_ACTION_GO || actionId == EditorInfo.IME_ACTION_DONE
+                        || actionId == EditorInfo.IME_ACTION_SEND
+                        || (event != null && event.getKeyCode() == KeyEvent.KEYCODE_ENTER
+                        && event.getAction() == KeyEvent.ACTION_DOWN)) {
+                    browserGo();
+                    return true;
+                }
+                return false;
+            });
+        }
+        ImageView reload = findViewById(R.id.browser_reload);
+        if (reload != null) {
+            reload.setOnClickListener(v -> browserReloadOrGo());
+        }
+        if (browserView == null) {
+            return;
+        }
+        WebSettings settings = browserView.getSettings();
+        settings.setJavaScriptEnabled(true);
+        settings.setDomStorageEnabled(true);
+        settings.setUseWideViewPort(true);
+        settings.setLoadWithOverviewMode(true);
+        settings.setSupportZoom(true);
+        settings.setBuiltInZoomControls(true);
+        settings.setDisplayZoomControls(false);
+        settings.setAllowFileAccess(false);
+        settings.setAllowContentAccess(false);
+        if (Build.VERSION.SDK_INT >= 33) {
+            settings.setAlgorithmicDarkeningAllowed(Theme.isDark(this));
+        } else if (Build.VERSION.SDK_INT >= 29) {
+            settings.setForceDark(Theme.isDark(this) ? WebSettings.FORCE_DARK_ON : WebSettings.FORCE_DARK_OFF);
+        }
+        browserView.setWebViewClient(new WebViewClient() {
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                String url = request.getUrl().toString();
+                if (BrowserUrls.inApp(url)) {
+                    return false;
+                }
+                openExternalUrl(url);
+                return true;
+            }
+
+            @Override
+            public void onPageStarted(WebView view, String url, Bitmap favicon) {
+                if (browserEmpty != null) {
+                    browserEmpty.setVisibility(View.GONE);
+                }
+                if (browserProgress != null) {
+                    browserProgress.setVisibility(View.VISIBLE);
+                    browserProgress.setProgress(0);
+                }
+                showBrowserUrl(url);
+            }
+
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                if (browserProgress != null) {
+                    browserProgress.setVisibility(View.GONE);
+                }
+                showBrowserUrl(url);
+            }
+
+            @Override
+            public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
+                if (request == null || !request.isForMainFrame()) {
+                    return;
+                }
+                browserFailed(request.getUrl().toString(), String.valueOf(error.getDescription()));
+            }
+        });
+        browserView.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public void onProgressChanged(WebView view, int newProgress) {
+                if (browserProgress == null) {
+                    return;
+                }
+                if (newProgress >= 100) {
+                    browserProgress.setVisibility(View.GONE);
+                } else {
+                    browserProgress.setVisibility(View.VISIBLE);
+                    browserProgress.setProgress(newProgress);
+                }
+            }
+        });
+        // A link to a file the WebView cannot render goes to another app instead of doing nothing.
+        browserView.setDownloadListener((url, userAgent, contentDisposition, mimetype, contentLength) ->
+                openExternalUrl(url));
+    }
+
+    /** Opens the page; nothing to reset, the WebView keeps whatever it last showed. */
+    private void onBrowserShown() {
+        if (browserView != null && browserView.getUrl() == null && browserEmpty != null) {
+            browserEmpty.setText("Search or type a URL");
+            browserEmpty.setVisibility(View.VISIBLE);
+        }
+    }
+
+    /** Loads what the address bar says: a URL when it looks like one, a search otherwise. */
+    private void browserGo() {
+        if (browserUrl == null || browserView == null) {
+            return;
+        }
+        String url = BrowserUrls.resolve(browserUrl.getText().toString());
+        if (url.isEmpty()) {
+            return;
+        }
+        if (!BrowserUrls.inApp(url)) {
+            openExternalUrl(url);
+            return;
+        }
+        browserUrl.setText(url);
+        browserUrl.clearFocus();
+        hideKeyboard(browserUrl);
+        if (browserEmpty != null) {
+            browserEmpty.setVisibility(View.GONE);
+        }
+        browserView.loadUrl(url);
+    }
+
+    /** The reload button: reloads the current page, or loads a different address typed in the bar. */
+    private void browserReloadOrGo() {
+        if (browserView == null) {
+            return;
+        }
+        String typed = browserUrl == null ? "" : BrowserUrls.resolve(browserUrl.getText().toString());
+        String current = browserView.getUrl() == null ? "" : browserView.getUrl();
+        if (!typed.isEmpty() && !typed.equals(current)) {
+            browserGo();
+            return;
+        }
+        if (current.isEmpty()) {
+            return;
+        }
+        browserView.reload();
+    }
+
+    private void showBrowserUrl(String url) {
+        if (browserUrl == null || url == null || url.isEmpty() || browserUrl.hasFocus()) {
+            return; // the user is editing: never overwrite the bar under their cursor
+        }
+        if (!url.equals(browserUrl.getText().toString())) {
+            browserUrl.setText(url);
+        }
+    }
+
+    private void browserFailed(String url, String description) {
+        if (browserProgress != null) {
+            browserProgress.setVisibility(View.GONE);
+        }
+        if (browserEmpty == null) {
+            return;
+        }
+        String host = "";
+        try {
+            host = android.net.Uri.parse(url).getHost();
+        } catch (Throwable ignored) {
+        }
+        if (host == null || host.isEmpty()) {
+            host = url;
+        }
+        String why = description == null || description.isEmpty() || "null".equals(description)
+                ? "" : "\n" + description;
+        browserEmpty.setText("Could not load " + host + why);
+        browserEmpty.setVisibility(View.VISIBLE);
+    }
+
+    /** Hands a URL the page cannot show to another app; schemes no browser should open are refused. */
+    private void openExternalUrl(String url) {
+        if (url == null) {
+            return;
+        }
+        String scheme = BrowserUrls.scheme(url);
+        if (scheme.isEmpty() || "javascript".equals(scheme) || "file".equals(scheme)
+                || "content".equals(scheme) || "data".equals(scheme) || "about".equals(scheme)) {
+            return;
+        }
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)));
+        } catch (Exception e) {
+            Toast.makeText(this, "No app can open this link", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void hideKeyboard(View view) {
+        try {
+            InputMethodManager imm = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+            if (imm != null && view != null) {
+                imm.hideSoftInputFromWindow(view.getWindowToken(), 0);
+            }
+        } catch (Throwable ignored) {
         }
     }
 }

@@ -951,6 +951,68 @@ def gateway_add(title, url, api, key) -> str:
         return fail("%s: %s" % (type(e).__name__, str(e).replace('"', "'")))
 
 
+# --- The Terminal page: a shell session of the user's own, called from the app's threads ----------
+
+def term_exec(command) -> str:
+    """The Terminal page: run a command in the user's shell session; JSON {"ok": bool, ...}."""
+    try:
+        from a0lite_android import term_ui
+
+        return str(term_ui.term_exec(command))
+    except Exception as e:
+        return '{"ok": false, "error": "%s"}' % str(e).replace('"', "'")
+
+
+def term_input(text) -> str:
+    """The Terminal page: type a line into the running command; JSON {"ok": bool, ...}."""
+    try:
+        from a0lite_android import term_ui
+
+        return str(term_ui.term_input(text))
+    except Exception as e:
+        return '{"ok": false, "error": "%s"}' % str(e).replace('"', "'")
+
+
+def term_stop() -> str:
+    """The Terminal page: stop the running command like Ctrl+C; JSON {"ok": bool}."""
+    try:
+        from a0lite_android import term_ui
+
+        return str(term_ui.term_stop())
+    except Exception:
+        return '{"ok": false}'
+
+
+def term_reset() -> str:
+    """The Terminal page: stop what runs and go back to the workspace; JSON {"ok": bool, "cwd": "..."}."""
+    try:
+        from a0lite_android import term_ui
+
+        return str(term_ui.term_reset())
+    except Exception as e:
+        return '{"ok": false, "cwd": "", "error": "%s"}' % str(e).replace('"', "'")
+
+
+def term_clear() -> str:
+    """The Terminal page: empty the transcript; JSON {"ok": bool, "seq": <int>}."""
+    try:
+        from a0lite_android import term_ui
+
+        return str(term_ui.term_clear())
+    except Exception as e:
+        return '{"ok": false, "seq": 0, "error": "%s"}' % str(e).replace('"', "'")
+
+
+def term_poll(since=0) -> str:
+    """The Terminal page: running flag, cwd, last entry number and the entries after `since`, as JSON."""
+    try:
+        from a0lite_android import term_ui
+
+        return str(term_ui.term_poll(since))
+    except Exception:
+        return '{"running": false, "cwd": "", "seq": 0, "entries": []}'
+
+
 # --- The self-check: every function MainActivity may call on this module exists ---------------------
 
 JAVA_SURFACE = ("submit", "start", "reattach", "chat_busy", "new_chat", "set_thinking",
@@ -970,7 +1032,8 @@ JAVA_SURFACE = ("submit", "start", "reattach", "chat_busy", "new_chat", "set_thi
                 "memory_delete", "memory_clear",
                 "subagent_list", "subagent_transcript", "subagent_cancel",
                 "providers_list", "provider_fields", "provider_apply",
-                "models_list", "model_set", "gateway_add")
+                "models_list", "model_set", "gateway_add",
+                "term_exec", "term_input", "term_stop", "term_reset", "term_clear", "term_poll")
 
 
 def _self_check() -> None:

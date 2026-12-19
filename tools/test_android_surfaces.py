@@ -1056,6 +1056,10 @@ def part_gateway_bridge():
     said = json.loads(boot.provider_apply("bridge-one", json.dumps({"api": "grpc"})))
     check("19f invalid protocol refused by provider_apply",
           said.get("ok") is False and "protocol" in said.get("error", ""), said)
+    said = json.loads(boot.provider_apply("bridge-one", json.dumps({"api": "responses"})))
+    check("19f responses protocol applied (v0.20.13)",
+          said.get("ok") is True
+          and core_config.load().get("providers", {}).get("bridge-one", {}).get("api") == "responses", said)
     core_config.save({"providers": {"plainp": {"title": "Plain", "url": "https://plain.example/v1"}}})
     env_names.append("PLAINP_API_KEY")  # providers() derives $PLAINP_API_KEY by default
     fields_plain = {f["field"] for f in json.loads(boot.provider_fields("plainp")).get("fields", [])}

@@ -193,3 +193,7 @@ async def responses(provider: llm.Provider, model: str, messages: list[dict], on
 
 llm.PRESETS["codex"] = PRESET
 llm.APIS["codex"] = responses
+# any API-key provider with "api": "responses" talks to POST <base>/responses the same
+# way (v0.20.13): servers that only offer the Responses API (wire_api = "responses"),
+# such as openminds.one, instead of Chat Completions
+llm.APIS["responses"] = responses

@@ -702,7 +702,7 @@ def provider_fields(name) -> str:
         from core import config as core_config
 
         entry = core_config.load().get("providers", {}).get(str(name), {})
-        extra = ["api"] if entry.get("description") == "Custom gateway" and entry.get("api") in ("chat", "anthropic") else []
+        extra = ["api"] if entry.get("description") == "Custom gateway" and entry.get("api") in ("chat", "anthropic", "responses") else []
         for field_name in [*provider.ask, *extra, *(["key"] if provider.key.startswith("$") else [])]:
             value = getattr(provider, field_name)
             secret = value.startswith("$")
@@ -741,8 +741,8 @@ def provider_apply(name, values) -> str:
             new_key = None
             if "api" in given and str(given["api"]).strip():
                 api_value = str(given["api"]).strip()
-                if api_value not in ("chat", "anthropic"):
-                    return '{"ok": false, "error": "the protocol must be chat or anthropic"}'
+                if api_value not in ("chat", "anthropic", "responses"):
+                    return '{"ok": false, "error": "the protocol must be chat, anthropic or responses"}'
             for field_name in provider.ask:
                 if field_name not in given:
                     continue
@@ -873,7 +873,7 @@ def gateway_add(title, url, api, key) -> str:
     """Add a named custom gateway provider and make it current; JSON only, never a crash.
 
     `title` is the display name and yields the provider's slug (lowercase [a-z0-9_-]*),
-    `url` must be an http(s) endpoint, `api` exactly "chat" or "anthropic", and `key`
+    `url` must be an http(s) endpoint, `api` exactly "chat", "anthropic" or "responses", and `key`
     the optional API key: it goes to the environment under $<SLUG>_API_KEY, while the
     config keeps the placeholder only - the key itself never lands in config.json, a
     response, a note or a log. Like provider_apply, this makes the gateway current on
@@ -907,8 +907,8 @@ def gateway_add(title, url, api, key) -> str:
                 return fail("the base URL must start with http:// or https://")
             if not urlparse(clean_url).netloc:
                 return fail("the base URL has no host")
-            if clean_api not in ("chat", "anthropic"):
-                return fail("the protocol must be chat or anthropic")
+            if clean_api not in ("chat", "anthropic", "responses"):
+                return fail("the protocol must be chat, anthropic or responses")
             from core import config as core_config
 
             if live:

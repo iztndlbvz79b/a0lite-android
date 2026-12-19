@@ -1924,7 +1924,7 @@ public class MainActivity extends Activity {
         EditText urlField = field(box, "https://example.com/v1", "");
 
         fieldLabel(box, "Protocol");
-        // an EXPLICIT two-choice picker, not free text: the values are fixed on both sides
+        // an EXPLICIT picker, not free text: the values are fixed on both sides
         android.widget.RadioGroup proto = new android.widget.RadioGroup(this);
         android.widget.RadioButton chatChoice = new android.widget.RadioButton(this);
         chatChoice.setText("OpenAI-compatible (chat completions)");
@@ -1934,8 +1934,13 @@ public class MainActivity extends Activity {
         anthropicChoice.setText("Anthropic Messages");
         anthropicChoice.setTextColor(TEXT_COLOR());
         anthropicChoice.setTextSize(14);
+        android.widget.RadioButton responsesChoice = new android.widget.RadioButton(this);
+        responsesChoice.setText("Responses API (wire_api = responses)");
+        responsesChoice.setTextColor(TEXT_COLOR());
+        responsesChoice.setTextSize(14);
         proto.addView(chatChoice);
         proto.addView(anthropicChoice);
+        proto.addView(responsesChoice);
         chatChoice.setChecked(true);
         box.addView(proto);
 
@@ -1960,7 +1965,8 @@ public class MainActivity extends Activity {
         dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
             String title = nameField.getText().toString().trim();
             String url = urlField.getText().toString().trim();
-            String api = anthropicChoice.isChecked() ? "anthropic" : "chat";
+            String api = anthropicChoice.isChecked() ? "anthropic"
+                    : responsesChoice.isChecked() ? "responses" : "chat";
             if (title.isEmpty()) {
                 Toast.makeText(this, "A display name is required", Toast.LENGTH_SHORT).show();
                 return;
@@ -2048,14 +2054,26 @@ public class MainActivity extends Activity {
                             anthropicChoice.setText("Anthropic Messages");
                             anthropicChoice.setTextColor(TEXT_COLOR());
                             anthropicChoice.setTextSize(14);
+                            android.widget.RadioButton responsesChoice = new android.widget.RadioButton(this);
+                            responsesChoice.setText("Responses API (wire_api = responses)");
+                            responsesChoice.setTextColor(TEXT_COLOR());
+                            responsesChoice.setTextSize(14);
                             proto.addView(chatChoice);
                             proto.addView(anthropicChoice);
-                            boolean isAnthropic = "anthropic".equals(f.optString("value"));
-                            (isAnthropic ? anthropicChoice : chatChoice).setChecked(true);
-                            android.widget.RadioButton[] buttons = {chatChoice, anthropicChoice};
+                            proto.addView(responsesChoice);
+                            String currentApi = f.optString("value");
+                            if ("anthropic".equals(currentApi)) {
+                                anthropicChoice.setChecked(true);
+                            } else if ("responses".equals(currentApi)) {
+                                responsesChoice.setChecked(true);
+                            } else {
+                                chatChoice.setChecked(true);
+                            }
                             proto.setOnCheckedChangeListener((g, id2) ->
-                                    apiChoice[0] = buttons[0].isChecked() ? "chat" : "anthropic");
-                            apiChoice[0] = isAnthropic ? "anthropic" : "chat";
+                                    apiChoice[0] = responsesChoice.isChecked() ? "responses"
+                                            : anthropicChoice.isChecked() ? "anthropic" : "chat");
+                            apiChoice[0] = "responses".equals(currentApi) ? "responses"
+                                    : "anthropic".equals(currentApi) ? "anthropic" : "chat";
                             box.addView(proto);
                             continue; // no EditText for this one; apiChoice rides the Save below
                         }

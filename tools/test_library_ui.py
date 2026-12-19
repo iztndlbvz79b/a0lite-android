@@ -224,6 +224,12 @@ def part_render_tables():
     check("table block flushed into the reply", "flushTable" in md and "table.clear()" in md)
     check("sheet body scrolls inside a capped ScrollView",
           "MaxScrollView" in sheet and "0.75f" in sheet)
+    codex = read("app/src/main/python/a0lite/plugins/a0lite/codex/extensions/codex.py")
+    check("responses API registered as an API-key protocol",
+          'llm.APIS["responses"] = responses' in codex)
+    check("gateway protocol picker offers Responses API",
+          '"Responses API (wire_api = responses)"' in MAIN
+          and 'responsesChoice.isChecked() ? "responses"' in MAIN)
 
 
 def part_no_emoji():

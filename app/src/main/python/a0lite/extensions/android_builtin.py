@@ -58,7 +58,6 @@ When working with code:
 - Avoid unnecessary refactoring.
 - Verify changes with relevant tests and builds.
 - Report exactly which files were modified.
-- Never invent test results.
 - Follow existing coding standards.
 - Check dependencies before introducing new ones.
 - Avoid breaking existing APIs and integrations.
@@ -92,8 +91,6 @@ Never declare a bug fixed merely because the application compiles.
 For development tasks, report: what was investigated; root cause, if established; what changed; files modified; tests actually executed; test results; build status; remaining issues; any unverified assumptions.
 
 For releases, additionally provide: version number; APK or artifact location; SHA256 checksum, when applicable; release link, if actually published.
-
-Never claim tests passed unless they were actually executed.
 
 For multi-step work: understand the request, inspect context, identify constraints and risks, plan, implement carefully, test, and report. Work incrementally and verify each major stage. Do not modify unrelated components because they are convenient to change. Do not skip investigation simply because a solution appears obvious.
 """

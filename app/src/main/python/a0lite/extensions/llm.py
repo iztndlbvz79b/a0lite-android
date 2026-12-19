@@ -39,9 +39,10 @@ class AuthenticationError(RuntimeError):
             code = json.loads(response_body).get("code", "")
         except (ValueError, AttributeError):
             code = ""
+        self.code = str(code or "")
         hint = " The INVALID_API_KEY code usually means the gateway expects its x-api-key header; "
-        hint += "select x-api-key in Authentication settings and retry." if code == "INVALID_API_KEY" else ""
-        detail = f" ({code})" if code and re.fullmatch(r"[A-Za-z0-9_-]{1,64}", str(code)) else ""
+        hint += "select x-api-key in Authentication settings and retry." if self.code == "INVALID_API_KEY" else ""
+        detail = f" ({self.code})" if self.code and re.fullmatch(r"[A-Za-z0-9_-]{1,64}", self.code) else ""
         super().__init__(f"{provider.name} rejected authentication (HTTP {status}{detail}). Check the API key, "
                          f"base URL and authentication method in provider settings.{hint}")
 
@@ -131,7 +132,7 @@ def current() -> tuple[Provider, str]:
 def auth(provider: Provider) -> dict[str, str]:
     """The headers that carry the provider's key: a bearer token; none without a key."""
     key = clean_key(config.resolve(provider.key))
-    method = config.load().get("providers", {}).get(provider.name, {}).get("auth", "bearer")
+    method = getattr(provider, "_extras", {}).get("auth") or config.load().get("providers", {}).get(provider.name, {}).get("auth", "bearer")
     if method not in ("bearer", "x-api-key", "api-key"):
         raise ValueError("unsupported authentication method")
     if not key:

@@ -1052,7 +1052,7 @@ def new_chat() -> None:
     def job() -> None:
         async def run():
             from core import kernel
-            from extensions import agent, subagent, terminal
+            from extensions import agent, input as input_mod, subagent, terminal
             from extensions import chat as chat_mod
 
             turn = kernel.turn
@@ -1072,6 +1072,7 @@ def new_chat() -> None:
             chat_mod.new(chat_mod.identifier())
             chat_mod.events.clear()
             chat_mod.saved = False
+            input_mod.box.history[:] = []
         asyncio.ensure_future(run())
 
     if not schedule_on_loop(job):

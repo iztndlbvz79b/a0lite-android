@@ -92,13 +92,25 @@ def history_capture() -> dict:
 
     messages = [m for m in agent.messages if m.get("role") != "system"]
     title = ""
+    for message in messages:
+        if message.get("role") != "user":
+            continue
+        content = message.get("content", "")
+        if isinstance(content, list):
+            content = " ".join(str(part.get("text", "")) for part in content
+                               if isinstance(part, dict) and part.get("text"))
+        candidate = " ".join(str(content).split())
+        if candidate and not candidate.startswith("/"):
+            title = candidate
+            break
     try:
         from extensions.input import box
 
-        for text in box.history:
-            if not text.startswith("/"):
-                title = text.strip()
-                break
+        if not title:
+            for text in box.history:
+                if not text.startswith("/"):
+                    title = text.strip()
+                    break
     except Exception:
         pass
     reasonings = []

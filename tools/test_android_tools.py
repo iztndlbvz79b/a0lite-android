@@ -790,7 +790,8 @@ def part17():
         return Response()
 
     try:
-        config.save({"tools": {"image_generation": {"enabled": True, "permission": "ask"}}})
+        config.save({"tools": {"image_generation": {"enabled": True, "permission": "ask"}},
+                    "providers": {"gpt": {"auth": "bearer", "key": "test-key"}}})
         llm.current = lambda: (FakeProvider(), "chat-model")
         llm.fetch = fake_fetch
         result = run(at.image_generation("a blue bird", model="image-test", size="1024x1024"))
@@ -810,6 +811,7 @@ def part17():
         class ResponsesProvider:
             name = "gpt"
             api = "responses"
+            _extras = {}
 
         def responses_fetch(provider, path, body=None, timeout=600):
             calls.append((provider.name, path, body, timeout))
@@ -817,6 +819,8 @@ def part17():
 
         async def responses_events(provider, path, body):
             calls.append((provider.name, path, body, 0))
+            if provider._extras.get("auth") != "x-api-key":
+                raise llm.AuthenticationError(provider, 403, '{"code":"INVALID_API_KEY"}')
             yield {"type": "response.output_item.done", "item": {
                 "type": "image_generation_call",
                 "result": base64.b64encode(png).decode(),
@@ -830,11 +834,13 @@ def part17():
         response_path_line = next((line for line in response_result.splitlines() if line.startswith("Image file: ")), "")
         response_output_path = response_path_line.removeprefix("Image file: ")
         check("17 Responses API uses image_generation tool and current chat model",
-              len(calls) == 1 and calls[0][1] == "/responses"
+              len(calls) == 2 and calls[0][1] == "/responses" and calls[1][1] == "/responses"
               and calls[0][2]["model"] == "gpt-5"
               and calls[0][2]["input"] == "a red fox"
               and calls[0][2]["tools"] == [{"type": "image_generation"}]
               and calls[0][2]["stream"] is True, calls)
+        check("17 Responses image auth retries with x-api-key after INVALID_API_KEY",
+              len(calls) == 2, calls)
         check("17 Responses API image data is saved for preview",
               bool(response_output_path) and os.path.isfile(response_output_path)
               and "Generated image:" in response_result, response_result)

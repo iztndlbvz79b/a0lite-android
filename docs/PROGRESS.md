@@ -387,3 +387,11 @@ FIX: Responses API image generation now sends `stream: true` and consumes stream
 TESTS: `tools/emoji_lint.py` OK, `tools/test_android_tools.py` PASS (115 checks, including streamed Responses image generation), `tools/test_library_ui.py` PASS, `tools/test_android_surfaces.py` PASS, `tools/test_gateway_requests.py` PASS, `:app:assembleDebug` and `:app:assembleRelease` PASS.
 NOT RUN HERE (phone checklist): generate an image through the configured Responses gateway and confirm the streamed request completes and the preview opens.
 
+## v0.20.24 (versionCode 66) - Image auth fallback and chat history separation
+FIX: Responses image generation retries an `INVALID_API_KEY` response with the alternate supported authentication headers (`x-api-key`, `api-key`, and Bearer), starting with the configured method. Normal model-list requests keep their existing no-retry behavior.
+
+FIX: conversation titles now come from each chat's own first user message instead of stale global input history. Starting a new chat also clears the prior input history, preventing prompts and titles from clustering across conversations.
+
+TESTS: `tools/emoji_lint.py` OK, `tools/test_android_tools.py` PASS (116 checks, including authentication fallback), `tools/test_android_surfaces.py` PASS (including per-chat titles), `tools/test_gateway_requests.py` PASS, `tools/test_library_ui.py` PASS.
+NOT RUN HERE (phone checklist): use the configured Responses gateway to generate an image with the gateway's expected key header and create two new chats with different first prompts; verify both images and history entries load independently.
+

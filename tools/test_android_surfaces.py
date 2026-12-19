@@ -1364,11 +1364,32 @@ def part22():
         llm.fetch = real_fetch
 
 
+def part23():
+    """A chat title comes from that chat's first user message, even if input history is stale."""
+    import extensions.agent as agent
+    import extensions.android_history as ah
+    import extensions.chat as chat_mod
+
+    real_messages = list(agent.messages)
+    real_meta = dict(chat_mod.meta)
+    try:
+        agent.messages[:] = [{"role": "user", "content": "the second chat's own title"},
+                             {"role": "assistant", "content": "reply"}]
+        chat_mod.meta["id"] = "part23-second-chat"
+        captured = ah.history_capture()
+        check("23 history title follows the current chat message",
+              captured["title"] == "the second chat's own title", captured)
+    finally:
+        agent.messages[:] = real_messages
+        chat_mod.meta.clear()
+        chat_mod.meta.update(real_meta)
+
+
 PARTS = [(1, part1), (2, part2), (3, part3), (4, part4), (5, part5),
          (6, part6), (7, part7), (8, part8), (9, part9), (10, part10), (11, part11),
          (12, part12), (13, part13), (14, part14),
          (15, part15), (16, part16), (17, part17), (18, part_gateway_core),
-         (19, part_gateway_bridge), (20, part20), (21, part21), (22, part22)]
+         (19, part_gateway_bridge), (20, part20), (21, part21), (22, part22), (23, part23)]
 
 
 def main():

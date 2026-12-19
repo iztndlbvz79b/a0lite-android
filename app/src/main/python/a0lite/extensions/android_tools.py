@@ -1040,19 +1040,31 @@ async def image_generation(prompt: str, model: str = "gpt-image-1", size: str = 
         image_bytes = b""
         mime = "image/png"
         if provider_api == "responses":
-            response = await asyncio.to_thread(
-                llm.fetch, provider, "/responses",
-                {"model": chat_model, "input": description,
-                 "tools": [{"type": "image_generation"}],
-                 "tool_choice": {"type": "image_generation"}, "store": False}, 180)
-            with response:
-                payload = json.load(response)
-            outputs = payload.get("output") if isinstance(payload, dict) else None
-            item = (next((candidate for candidate in outputs
-                          if isinstance(candidate, dict) and candidate.get("type") == "image_generation_call"), {})
-                    if isinstance(outputs, list) else {})
-            encoded = ((item.get("result") or item.get("b64_json"))
-                       if isinstance(item, dict) else None)
+            body = {"model": chat_model, "input": description,
+                    "tools": [{"type": "image_generation"}],
+                    "tool_choice": {"type": "image_generation"},
+                    "store": False, "stream": True}
+            encoded = None
+            async for event in llm.events(provider, "/responses", body):
+                if not isinstance(event, dict):
+                    continue
+                if event.get("type") == "error":
+                    error = event.get("error") or event
+                    raise RuntimeError(f"{provider.name} answered {error}")
+                candidates = []
+                item = event.get("item")
+                if isinstance(item, dict):
+                    candidates.append(item)
+                response = event.get("response")
+                if isinstance(response, dict) and isinstance(response.get("output"), list):
+                    candidates.extend(response["output"])
+                for candidate in candidates:
+                    if isinstance(candidate, dict) and candidate.get("type") == "image_generation_call":
+                        encoded = candidate.get("result") or candidate.get("b64_json")
+                        if encoded:
+                            break
+                if encoded:
+                    break
             if not encoded:
                 return Result("Error: the Responses API returned no image data. Use an image-capable Responses provider.", False)
             image_bytes = base64.b64decode(str(encoded), validate=True)

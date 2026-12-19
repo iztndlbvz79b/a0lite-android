@@ -757,7 +757,7 @@ def part17():
     """Image generation calls the active provider, saves a supported image, and keeps charging gated."""
     import base64
 
-    real_current, real_fetch = llm.current, llm.fetch
+    real_current, real_fetch, real_events = llm.current, llm.fetch, llm.events
     png = b"\x89PNG\r\n\x1a\n"
     calls = []
 
@@ -815,9 +815,17 @@ def part17():
             calls.append((provider.name, path, body, timeout))
             return ResponsesResponse()
 
+        async def responses_events(provider, path, body):
+            calls.append((provider.name, path, body, 0))
+            yield {"type": "response.output_item.done", "item": {
+                "type": "image_generation_call",
+                "result": base64.b64encode(png).decode(),
+            }}
+
         calls.clear()
         llm.current = lambda: (ResponsesProvider(), "gpt-5")
         llm.fetch = responses_fetch
+        llm.events = responses_events
         response_result = text(run(at.image_generation("a red fox")))
         response_path_line = next((line for line in response_result.splitlines() if line.startswith("Image file: ")), "")
         response_output_path = response_path_line.removeprefix("Image file: ")
@@ -825,7 +833,8 @@ def part17():
               len(calls) == 1 and calls[0][1] == "/responses"
               and calls[0][2]["model"] == "gpt-5"
               and calls[0][2]["input"] == "a red fox"
-              and calls[0][2]["tools"] == [{"type": "image_generation"}], calls)
+              and calls[0][2]["tools"] == [{"type": "image_generation"}]
+              and calls[0][2]["stream"] is True, calls)
         check("17 Responses API image data is saved for preview",
               bool(response_output_path) and os.path.isfile(response_output_path)
               and "Generated image:" in response_result, response_result)
@@ -855,7 +864,7 @@ def part17():
         check("17 unsupported Images endpoint gets an actionable error",
               "does not support POST /images/generations" in mapped and "unsupported_endpoint" not in mapped, mapped)
     finally:
-        llm.current, llm.fetch = real_current, real_fetch
+        llm.current, llm.fetch, llm.events = real_current, real_fetch, real_events
         config.forget("tools")
 
 

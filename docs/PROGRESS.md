@@ -381,3 +381,9 @@ FIX: providers using the OpenAI Responses API now request the standard `image_ge
 TESTS: `tools/emoji_lint.py` OK, `tools/test_android_tools.py` PASS (115 checks, including Responses API image generation), `tools/test_library_ui.py` PASS, `tools/test_android_surfaces.py` PASS, `tools/test_gateway_requests.py` PASS, `:app:assembleDebug` and `:app:assembleRelease` PASS.
 NOT RUN HERE (phone checklist): enable Image generation with a Responses API provider whose model supports `image_generation`, generate a test image, and confirm the inline preview and full-screen image open.
 
+## v0.20.23 (versionCode 65) - Stream Responses image requests
+FIX: Responses API image generation now sends `stream: true` and consumes streamed `image_generation_call` events. This supports gateways that reject non-streaming Responses requests with `stream_required` while preserving the existing image save and inline preview behavior.
+
+TESTS: `tools/emoji_lint.py` OK, `tools/test_android_tools.py` PASS (115 checks, including streamed Responses image generation), `tools/test_library_ui.py` PASS, `tools/test_android_surfaces.py` PASS, `tools/test_gateway_requests.py` PASS, `:app:assembleDebug` and `:app:assembleRelease` PASS.
+NOT RUN HERE (phone checklist): generate an image through the configured Responses gateway and confirm the streamed request completes and the preview opens.
+

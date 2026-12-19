@@ -576,37 +576,135 @@ async def memory(command: str, path: str, **arguments) -> str | Result:
 
 _SKIP_DIRS = {".git", "node_modules", "build", "dist", "cache", "__pycache__", ".gradle", "attachments"}
 _SKIP_FILES = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".pdf", ".zip", ".apk", ".bin", ".so", ".jar"}
+MAX_INDEX_FILES = 10_000  # files a search reads at most, in sorted order; more are left out
+MAX_INDEX_BYTES = 40_000_000  # text bytes the keyword index keeps before it stops reading
 
 
-def _walk_files(base: Path) -> list[Path]:
-    out = []
-    for root, dirs, files in os.walk(base):
-        dirs[:] = [d for d in dirs if d not in _SKIP_DIRS and not d.startswith(".")]
-        for name in files:
-            if name.startswith(".") or Path(name).suffix.lower() in _SKIP_FILES:
+def _walk_files(base: Path) -> tuple[list[tuple[Path, int, int]], bool]:
+    """Text files under base as (path, mtime_ns, size), in sorted order, at most MAX_INDEX_FILES.
+
+    scandir hands out each file's stat (mtime is the index cache's stamp) without a second
+    pass; the flag says the walk stopped at the cap.
+    """
+    found: list[tuple[Path, int, int]] = []
+    todo = [str(base)]
+    while todo:
+        folder = todo.pop()
+        try:
+            with os.scandir(folder) as scan:
+                entries = sorted(scan, key=lambda entry: entry.name)
+        except OSError:
+            continue
+        subdirs = []
+        for entry in entries:
+            name = entry.name
+            if name.startswith("."):
                 continue
-            path = Path(root) / name
             try:
-                if path.stat().st_size <= 200_000:
-                    out.append(path)
+                if entry.is_dir(follow_symlinks=False):
+                    if name not in _SKIP_DIRS:
+                        subdirs.append(entry.path)
+                elif entry.is_file() and Path(name).suffix.lower() not in _SKIP_FILES:
+                    stat = entry.stat()
+                    if stat.st_size <= 200_000:
+                        if len(found) >= MAX_INDEX_FILES:
+                            return found, True
+                        found.append((Path(entry.path), stat.st_mtime_ns, stat.st_size))
             except OSError:
                 pass
-    return out
+        todo.extend(reversed(subdirs))
+    return found, False
 
 
-_index_cache: tuple[float, list[tuple[Path, str]]] | None = None
+def _read_text(path: Path) -> str:
+    """A file's text as read_text gives it (UTF-8, replacement chars, text-mode newlines);
+    os.open/read skips the buffered file wrapper, which costs a lot over many small files."""
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        chunks = []
+        while chunk := os.read(fd, 1 << 16):
+            chunks.append(chunk)
+    finally:
+        os.close(fd)
+    text = b"".join(chunks).decode("utf-8", "replace")
+    return text.replace("\r\n", "\n").replace("\r", "\n") if "\r" in text else text
 
 
-def _index() -> list[tuple[Path, str]]:
-    """The workspace's text files, read once and cached until a file changes."""
+_index_lock = threading.Lock()
+_index_cache: tuple[tuple, list[tuple[Path, str, str]], bool] | None = None
+
+
+def _index() -> tuple[list[tuple[Path, str, str]], bool]:
+    """The workspace's text files as (path, text, lowercase), cached until a file changes.
+
+    The cache is keyed by the walk's own (path, mtime, size) entries; (files, capped) comes back.
+    """
     global _index_cache
-    base = _base()
-    stamp = max((p.stat().st_mtime for p in base.rglob("*") if p.is_file()), default=0.0)
-    if _index_cache and _index_cache[0] == stamp:
-        return _index_cache[1]
-    files = [(p, p.read_text("utf-8", "replace")) for p in _walk_files(base)]
-    _index_cache = (stamp, files)
-    return files
+    entries, capped = _walk_files(_base())
+    stamp = tuple((str(path), mtime, size) for path, mtime, size in entries)
+    with _index_lock:
+        if _index_cache and _index_cache[0] == stamp:
+            return _index_cache[1], _index_cache[2]
+        files, total = [], 0
+        for path, _mtime, size in entries:
+            if total + size > MAX_INDEX_BYTES:
+                capped = True
+                break
+            try:
+                text = _read_text(path)
+            except (OSError, UnicodeError):
+                continue
+            files.append((path, text, text.lower()))
+            total += size
+        _index_cache = (stamp, files, capped)
+        return files, capped
+
+
+def _with_note(text: str, capped: bool) -> str:
+    if not capped:
+        return text
+    return (f"{text}\n[... search capped at {MAX_INDEX_FILES} files / {MAX_INDEX_BYTES} bytes: "
+            "results cover only the first files.]")
+
+
+def _regex_search(base: Path, finder: re.Pattern, glob: str, cap: int) -> str:
+    rows = []
+    entries, capped = _walk_files(base)
+    for p, _mtime, _size in entries:
+        if glob and not p.match(glob):
+            continue
+        try:
+            for no, line in enumerate(_read_text(p).split("\n"), 1):
+                if finder.search(line):
+                    rows.append(f"{p.relative_to(_base())}:{no}: {line.strip()[:200]}")
+                    if len(rows) >= cap:
+                        return "\n".join(rows)
+        except (OSError, UnicodeError):
+            continue
+    return _with_note("\n".join(rows) or "No matches.", capped)
+
+
+def _keyword_search(terms: list[str], cap: int) -> str:
+    import math
+
+    files, capped = _index()
+    n_docs = max(1, len(files))
+    df = {term: sum(1 for _p, _text, low in files if term in low) for term in terms}
+    idf = {term: math.log(1 + n_docs / (1 + df[term])) for term in terms}
+    scored = []
+    for p, _text, low in files:
+        score, hits = 0.0, []
+        for term in terms:
+            tf = low.count(term)
+            if not tf:
+                continue
+            score += tf * idf[term]
+            hits.append(term)
+        if score:
+            scored.append((score, p, hits))
+    scored.sort(key=lambda row: -row[0])
+    rows = [f"{p.relative_to(_base())} (score {score:.1f}, {' '.join(hits)})" for score, p, hits in scored[:cap]]
+    return _with_note("\n".join(rows) or "No matches.", capped)
 
 
 @tool("file_search", "Search workspace files. Commands: regex (pattern, optional path and glob) or "
@@ -624,44 +722,16 @@ async def file_search(command: str, pattern: str, path: str = "", glob: str = ""
         base = scoped(path) if path else _base()
         if command == "regex":
             finder = re.compile(pattern)
-            rows = []
-            for p in _walk_files(base):
-                if glob and not p.match(glob):
-                    continue
-                try:
-                    for no, line in enumerate(p.read_text("utf-8", "replace").split("\n"), 1):
-                        if finder.search(line):
-                            rows.append(f"{p.relative_to(_base())}:{no}: {line.strip()[:200]}")
-                            if len(rows) >= cap:
-                                return "\n".join(rows)
-                except (OSError, UnicodeError):
-                    continue
-            return "\n".join(rows) or "No matches."
-        if command == "keyword":
+            work = lambda: _regex_search(base, finder, glob, cap)
+        elif command == "keyword":
             terms = [t for t in re.findall(r"\w+", pattern.lower()) if len(t) > 1]
             if not terms:
                 return Result("Error: keyword search needs words.", False)
-            scored = []
-            files = _index()
-            n_docs = max(1, len(files))
-            import math
-
-            for p, text in files:
-                low = text.lower()
-                score, hits = 0.0, []
-                for term in terms:
-                    tf = low.count(term)
-                    if not tf:
-                        continue
-                    idf = math.log(1 + n_docs / (1 + sum(1 for _, t2 in files if term in t2.lower())))
-                    score += tf * idf
-                    hits.append(term)
-                if score:
-                    scored.append((score, p, hits))
-            scored.sort(key=lambda row: -row[0])
-            rows = [f"{p.relative_to(_base())} (score {score:.1f}, {' '.join(hits)})" for score, p, hits in scored[:cap]]
-            return "\n".join(rows) or "No matches."
-        return Result("Error: unknown file_search command (regex, keyword).", False)
+            work = lambda: _keyword_search(terms, cap)
+        else:
+            return Result("Error: unknown file_search command (regex, keyword).", False)
+        # the walk, file reads and scoring run in a worker thread: the event loop stays free
+        return await asyncio.get_running_loop().run_in_executor(None, work)
     except (PermissionError, re.error) as e:
         return Result(f"Error: {e}", False)
 

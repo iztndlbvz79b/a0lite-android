@@ -7,6 +7,7 @@
         <item name="android:colorAccent">#B69CFF</item>
         <item name="android:alertDialogTheme">@style/AppDialog</item>
         <item name="android:dialogTheme">@style/AppDialog</item>
+        <item name="android:popupMenuStyle">@style/AppPopup</item>
     </style>
     <style name="AppDialog" parent="@android:style/Theme.Material.Dialog.Alert">
         <item name="android:colorAccent">#B69CFF</item>
@@ -25,6 +26,7 @@
         <item name="android:colorAccent">#6D28D9</item>
         <item name="android:alertDialogTheme">@style/AppDialogLight</item>
         <item name="android:dialogTheme">@style/AppDialogLight</item>
+        <item name="android:popupMenuStyle">@style/AppPopupLight</item>
     </style>
     <style name="AppDialogLight" parent="@android:style/Theme.Material.Light.Dialog.Alert">
         <item name="android:colorAccent">#6D28D9</item>
@@ -33,6 +35,14 @@
         <item name="android:textColorSecondary">#5F6672</item>
         <item name="android:colorBackground">#F1F0EE</item>
         <item name="android:windowAnimationStyle">@style/DialogMotion</item>
+    </style>
+    <!-- Popup menus (top-bar overflow, attach, archive rows): the app panel, not the
+         platform's near-black dropdown. Colors mirror Theme.SURFACE / BORDER. -->
+    <style name="AppPopup" parent="@android:style/Widget.Material.PopupMenu">
+        <item name="android:popupBackground">@drawable/popup_panel_dark</item>
+    </style>
+    <style name="AppPopupLight" parent="@android:style/Widget.Material.Light.PopupMenu">
+        <item name="android:popupBackground">@drawable/popup_panel_light</item>
     </style>
     <!-- The 1dp stroke under every overlay page header; the color is painted in paintChrome(). -->
     <style name="PageDivider">

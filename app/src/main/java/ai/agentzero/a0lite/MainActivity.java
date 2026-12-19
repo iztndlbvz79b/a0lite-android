@@ -858,51 +858,99 @@ public class MainActivity extends Activity {
 
     /** A small accent label that opens a group of settings rows. */
     private void settingsSection(String title) {
-        if (settingsList.getChildCount() > 0) {
-            View gap = new View(this);
-            gap.setLayoutParams(new LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT, dip(8)));
-            settingsList.addView(gap);
-        }
-        TextView head = new TextView(this);
-        head.setText(title.toUpperCase(java.util.Locale.US));
-        head.setTextColor(OK_COLOR());
-        head.setTextSize(11);
-        head.setLetterSpacing(0.08f);
-        head.setTypeface(Typeface.DEFAULT_BOLD);
-        head.setPadding(0, dip(4), 0, dip(4));
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        head.setPadding(dip(2), dip(settingsList.getChildCount() == 0 ? 4 : 12), 0, dip(8));
+        View marker = new View(this);
+        GradientDrawable markerShape = new GradientDrawable();
+        markerShape.setColor(OK_COLOR());
+        markerShape.setCornerRadius(dip(2));
+        marker.setBackground(markerShape);
+        head.addView(marker, new LinearLayout.LayoutParams(dip(3), dip(14)));
+        TextView label = new TextView(this);
+        label.setText(title.toUpperCase(java.util.Locale.US));
+        label.setTextColor(MUTED_COLOR());
+        label.setTextSize(11);
+        label.setLetterSpacing(0.1f);
+        label.setTypeface(Typeface.DEFAULT_BOLD);
+        label.setPadding(dip(9), 0, 0, 0);
+        head.addView(label);
         settingsList.addView(head);
         settingsGroupStart = true;
     }
 
     private void settingsAdd(String label, String value, View.OnClickListener open) {
-        if (settingsList.getChildCount() > 0 && !settingsGroupStart) { // a 1dp stroke divider between rows
-            View divider = new View(this);
-            divider.setBackgroundColor(STROKE());
-            settingsList.addView(divider, new LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT, dip(1)));
-        }
         settingsGroupStart = false;
         LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.VERTICAL);
-        row.setMinimumHeight(dip(48));
+        row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(android.view.Gravity.CENTER_VERTICAL);
-        row.setPadding(0, dip(8), 0, dip(8));
+        row.setMinimumHeight(dip(68));
+        int horizontal = dip(12);
+        row.setPadding(horizontal, dip(9), horizontal, dip(9));
+        GradientDrawable panel = new GradientDrawable();
+        panel.setColor(SURFACE());
+        panel.setCornerRadius(dip(14));
+        panel.setStroke(dip(1), STROKE());
+        if (open != null) {
+            GradientDrawable mask = new GradientDrawable();
+            mask.setColor(android.graphics.Color.WHITE);
+            mask.setCornerRadius(dip(14));
+            row.setBackground(new android.graphics.drawable.RippleDrawable(
+                    android.content.res.ColorStateList.valueOf(Theme.ACCENT_SOFT), panel, mask));
+            row.setClickable(true);
+            row.setFocusable(true);
+            row.setContentDescription(label + ". " + value);
+            row.setOnClickListener(open);
+        } else {
+            row.setBackground(panel);
+        }
+        ImageView icon = new ImageView(this);
+        icon.setImageResource(settingsIcon(label));
+        icon.setColorFilter(Theme.ACCENT);
+        GradientDrawable iconWell = new GradientDrawable();
+        iconWell.setColor(Theme.ACCENT_SOFT);
+        iconWell.setCornerRadius(dip(12));
+        icon.setBackground(iconWell);
+        int iconPad = dip(9);
+        icon.setPadding(iconPad, iconPad, iconPad, iconPad);
+        icon.setContentDescription(null);
+        LinearLayout.LayoutParams iconSize = new LinearLayout.LayoutParams(dip(40), dip(40));
+        iconSize.rightMargin = dip(12);
+        row.addView(icon, iconSize);
+
+        LinearLayout copy = new LinearLayout(this);
+        copy.setOrientation(LinearLayout.VERTICAL);
+        copy.setGravity(android.view.Gravity.CENTER_VERTICAL);
         TextView title = new TextView(this);
         title.setText(label);
         title.setTextColor(TEXT_COLOR());
-        title.setTextSize(15);
-        row.addView(title);
+        title.setTextSize(14);
+        title.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        copy.addView(title);
         TextView dim = new TextView(this);
         dim.setText(value);
         dim.setTextColor(MUTED_COLOR());
         dim.setTextSize(12);
-        row.addView(dim);
+        dim.setMaxLines(2);
+        dim.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        dim.setPadding(0, dip(2), 0, 0);
+        copy.addView(dim);
+        row.addView(copy, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         if (open != null) {
-            row.setBackground(touchHighlight());
-            row.setOnClickListener(open);
+            ImageView chevron = new ImageView(this);
+            chevron.setImageResource(R.drawable.ic_chevron_right);
+            chevron.setColorFilter(MUTED_COLOR());
+            chevron.setContentDescription(null);
+            LinearLayout.LayoutParams arrowSize = new LinearLayout.LayoutParams(dip(20), dip(24));
+            arrowSize.leftMargin = dip(6);
+            row.addView(chevron, arrowSize);
         }
-        settingsList.addView(row);
+        LinearLayout.LayoutParams rowParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        rowParams.bottomMargin = dip(7);
+        settingsList.addView(row, rowParams);
         if (open != null && Motion.enabled(this)) {
             int delay = Math.min(220, settingsList.getChildCount() * 18);
             row.postDelayed(() -> {
@@ -911,6 +959,24 @@ public class MainActivity extends Activity {
                     Motion.enter(row, 6, Motion.SMALL);
                 }
             }, delay);
+        }
+    }
+
+    private int settingsIcon(String label) {
+        switch (label) {
+            case "Theme": return R.drawable.ic_settings;
+            case "Font size": return R.drawable.ic_font;
+            case "Motion": return R.drawable.ic_loop;
+            case "Default thinking level":
+            case "Save reasoning text": return R.drawable.ic_thinking_bolt;
+            case "Connector tool timeout":
+            case "Auto-delete after": return R.drawable.ic_clock;
+            case "Tools": return R.drawable.ic_terminal;
+            case "Provider & model": return R.drawable.ic_plug;
+            case "History":
+            case "Storage used": return R.drawable.ic_history;
+            case "Delete all history": return R.drawable.ic_trash;
+            default: return R.drawable.ic_info;
         }
     }
 

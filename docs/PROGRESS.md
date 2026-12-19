@@ -341,3 +341,8 @@ UI: opening a full-screen overlay (Skills, Instructions, Connectors, Settings, A
 TESTS: `tools/emoji_lint.py` OK, `tools/test_library_ui.py` PASS, `tools/test_android_surfaces.py` PASS, `:app:assembleDebug` and `:app:assembleRelease` exit=0.
 NOT RUN HERE (phone checklist): open and switch through overlay pages (smooth fade/slide), open Settings (brief staggered row reveal), switch Motion to Reduced and confirm pages/settings appear immediately; verify no animation callbacks appear when leaving Settings quickly.
 
+## v0.20.16 (versionCode 58) - A clearer, more polished Settings screen
+UI: Settings rows now read as distinct, tappable cards instead of plain text separated by thin rules. Each has a 40dp tinted icon tile, stronger 14sp title, readable two-line muted detail, and a chevron when it opens something; cards use the app SURFACE/BORDER tokens, 14dp corners, and 68dp minimum height. Section headings now use a slim accent marker and more breathing room. Existing staggered row entrance is retained and still respects Reduced motion. Added source checks for card shape/tap size, icon/chevron affordance and motion gating.
+TESTS: `tools/emoji_lint.py` OK, `tools/test_library_ui.py` PASS (new Settings layout checks), `tools/test_android_surfaces.py` PASS, `:app:assembleDebug` and `:app:assembleRelease` exit=0.
+NOT RUN HERE (phone checklist): scroll Appearance, Agent and History; check labels and long details at small font / narrow screen, verify disabled Storage used has no chevron and no tap action, compare dark/light/pure black.
+

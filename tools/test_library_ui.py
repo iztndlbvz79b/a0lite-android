@@ -232,6 +232,16 @@ def part_render_tables():
           and 'responsesChoice.isChecked() ? "responses"' in MAIN)
 
 
+def part_settings_visual():
+    """Settings rows keep a clear, tappable card hierarchy in both themes."""
+    check("settings rows have rounded surface cards and 48dp+ tap targets",
+          "panel.setCornerRadius(dip(14))" in MAIN and "row.setMinimumHeight(dip(68))" in MAIN)
+    check("settings rows show leading icons and a trailing navigation cue",
+          "settingsIcon(label)" in MAIN and "R.drawable.ic_chevron_right" in MAIN)
+    check("settings row entrance still respects reduced motion",
+          "open != null && Motion.enabled(this)" in MAIN and "Motion.enter(row, 6, Motion.SMALL)" in MAIN)
+
+
 def part_no_emoji():
     """MainActivity holds no pictographs, outside the lint's punctuation allowlist."""
     findings = []
@@ -244,7 +254,7 @@ def part_no_emoji():
 
 def main():
     for part in (part_manifest, part_callattrs, part_library_page, part_pre_registered,
-                 part_resources, part_render_tables, part_no_emoji):
+                 part_resources, part_render_tables, part_settings_visual, part_no_emoji):
         part()
     print("library_ui " + ("PASS" if failures == 0 else "FAIL (%d)" % failures))
     return 0 if failures == 0 else 1

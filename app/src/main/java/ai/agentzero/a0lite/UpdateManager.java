@@ -2,6 +2,7 @@ package ai.agentzero.a0lite;
 
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.Signature;
@@ -10,6 +11,7 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
+import android.util.Log;
 
 import androidx.core.content.FileProvider;
 
@@ -29,6 +31,7 @@ import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
@@ -41,6 +44,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 /** Checks the Railway update API, downloads a release APK privately, verifies it, and opens
  * Android's native package installer. Network and file work never runs on the main thread. */
 public final class UpdateManager {
+    private static final String TAG = "A0Update";
     public static final String API_BASE = "https://a0lite-update-server-production.up.railway.app";
     private static final String CHECK_PATH = "/api/v1/update/check";
     private static final String LATEST_PATH = "/api/v1/update/latest";
@@ -118,9 +122,18 @@ public final class UpdateManager {
             if (!checksum.isEmpty() && !checksum.matches("[0-9a-f]{64}")) {
                 throw new IOException("The update server returned an invalid APK checksum");
             }
+            long publishedAt = 0;
+            String published = object.optString("publishedAt", "").trim();
+            if (!published.isEmpty()) {
+                try {
+                    publishedAt = Instant.parse(published).toEpochMilli();
+                } catch (Exception ignored) {
+                    Log.d(TAG, "Could not parse publishedAt: " + published);
+                }
+            }
             return new Release(code, name, tag, notes, releaseUrl, apkName, apkUrl,
                     apk.optLong("size", -1), checksum, object.optBoolean("prerelease", false),
-                    object.optLong("publishedAt", 0));
+                    publishedAt);
         }
     }
 
@@ -132,16 +145,25 @@ public final class UpdateManager {
             try {
                 Release release = Release.parse(new JSONObject(cached));
                 boolean available = release.versionCode > BuildConfig.VERSION_CODE;
-                post(callback, release, available, true, null);
-                return;
+                Log.d(TAG, "cache parsed versionCode=" + release.versionCode
+                        + " updateAvailable=" + available);
+                // Never reuse a cache entry that said the installed build was current.
+                // That entry can hide a release published after the cache was written.
+                if (available && (includePrerelease || !release.prerelease)) {
+                    post(callback, release, true, true, null);
+                    return;
+                }
+                prefs.edit().remove("update_cached_json").apply();
             } catch (Exception ignored) {
                 // A malformed cache is discarded by the network refresh below.
+                prefs.edit().remove("update_cached_json").apply();
             }
         }
         worker.execute(() -> {
             try {
                 int installed = BuildConfig.VERSION_CODE;
                 String path = CHECK_PATH + "?versionCode=" + URLEncoder.encode(String.valueOf(installed), "UTF-8");
+                Log.d(TAG, "check request url=" + API_BASE + path);
                 JSONObject response = requestJson(path);
                 boolean available = response.optBoolean("updateAvailable", false);
                 JSONObject latest = response.optJSONObject("latest");
@@ -152,12 +174,21 @@ public final class UpdateManager {
                 if (!includePrerelease && release.prerelease) {
                     available = false;
                 }
-                prefs.edit().putLong("update_checked_at", System.currentTimeMillis())
-                        .putString("update_cached_json", latest.toString())
-                        .putString("update_last_status", available ? "Update available" : "Up to date")
-                        .apply();
-                post(callback, release, available && release.versionCode > installed, false, null);
+                available = available && release.versionCode > installed;
+                Log.d(TAG, "parsed versionCode=" + release.versionCode
+                        + " updateAvailable=" + available);
+                SharedPreferences.Editor cache = prefs.edit()
+                        .putLong("update_checked_at", System.currentTimeMillis())
+                        .putString("update_last_status", available ? "Update available" : "Up to date");
+                if (available) {
+                    cache.putString("update_cached_json", latest.toString());
+                } else {
+                    cache.remove("update_cached_json");
+                }
+                cache.apply();
+                post(callback, release, available, false, null);
             } catch (Exception error) {
+                Log.d(TAG, "check exception: " + errorMessage(error));
                 prefs.edit().putLong("update_checked_at", System.currentTimeMillis())
                         .putString("update_last_status", errorMessage(error)).apply();
                 post(callback, null, false, false, errorMessage(error));
@@ -223,6 +254,7 @@ public final class UpdateManager {
                 verifyDownloaded(context, apk, release);
                 postComplete(callback, apk);
             } catch (Exception error) {
+                Log.d(TAG, "download exception: " + errorMessage(error));
                 postError(callback, errorMessage(error));
             }
         });
@@ -255,6 +287,7 @@ public final class UpdateManager {
         HttpURLConnection connection = openUrl(API_BASE + path);
         try {
             int status = connection.getResponseCode();
+            Log.d(TAG, "HTTP " + status + " " + API_BASE + path);
             InputStream stream = status >= 200 && status < 300 ? connection.getInputStream() : connection.getErrorStream();
             String body = readLimited(stream, MAX_METADATA);
             if (status == 429) {
@@ -282,6 +315,7 @@ public final class UpdateManager {
                 connection.setRequestProperty("Range", "bytes=" + offset + "-");
             }
             int status = connection.getResponseCode();
+            Log.d(TAG, "APK HTTP " + status + " host=" + new URL(current).getHost());
             if (status < 300 || status >= 400) {
                 return connection;
             }
@@ -291,6 +325,7 @@ public final class UpdateManager {
                 throw new IOException("The APK download redirect had no destination");
             }
             current = new URL(new URL(current), location).toString();
+            Log.d(TAG, "APK redirect host=" + new URL(current).getHost());
         }
         throw new IOException("Too many APK download redirects");
     }
@@ -298,6 +333,7 @@ public final class UpdateManager {
     private HttpURLConnection openUrl(String address) throws IOException {
         URL url = new URL(address);
         if (!"https".equalsIgnoreCase(url.getProtocol())) {
+            Log.d(TAG, "Rejected non-HTTPS update URL host=" + url.getHost());
             throw new IOException("Update URLs must use HTTPS");
         }
         String host = url.getHost().toLowerCase(Locale.US);
@@ -305,8 +341,10 @@ public final class UpdateManager {
                 && !host.equals("github.com")
                 && !host.equals("objects.githubusercontent.com")
                 && !host.equals("release-assets.githubusercontent.com")) {
-            throw new IOException("The update URL is not an approved update host");
+            Log.d(TAG, "Rejected update host: " + host);
+            throw new IOException("The update URL is not an approved update host: " + host);
         }
+        Log.d(TAG, "request url=" + address);
         HttpURLConnection connection = (HttpURLConnection) url.openConnection();
         connection.setConnectTimeout(20_000);
         connection.setReadTimeout(60_000);

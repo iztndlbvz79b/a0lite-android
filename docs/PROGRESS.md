@@ -416,3 +416,12 @@ TESTS: tools/test_gateway_requests.py verifies bearer-authenticated model discov
 
 NOT RUN HERE (phone checklist): point FreeLLMAPI at a live router, save its unified token, refresh models, select auto or a returned model, send a streamed chat with a tool call, then switch to another provider and back to confirm each provider retains its own settings.
 
+## v0.20.27 (versionCode 69) - Fix updater cache and installer permission flow
+FIX: Automatic updater checks no longer reuse a six-hour cache that reported the installed version as current; up-to-date cache entries are discarded so a newly published release is discovered. Manual checks continue to force a network request.
+
+FIX: Added REQUEST_INSTALL_PACKAGES and persisted a verified private APK path while Android's unknown-app source screen is open. Returning after granting permission now resumes the native installer automatically. The APK remains in app-private cache storage and does not require broad external storage permission.
+
+FIX: Update metadata parses the Railway ISO-8601 publishedAt string, empty SHA-256 values skip checksum verification safely, and minimal A0Update diagnostics report request URLs, HTTP status, parsed versions, redirect hosts, and failures.
+
+TESTS: Railway update check for installed versionCode 68 returned updateAvailable false with latestVersionCode 68; debug/release Gradle builds and APK signing verification pass. A device logcat run was not available because no Android device was connected to adb.
+

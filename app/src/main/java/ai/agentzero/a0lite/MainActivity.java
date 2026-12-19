@@ -157,6 +157,7 @@ public class MainActivity extends Activity {
     private boolean updateCheckInFlight;
     private AlertDialog updateDialog;
     private AlertDialog downloadDialog;
+    private File pendingUpdateInstall;
     private Md markdown; // the renderer, replayed and continued in order with the segments
 
     // --- Terminal page ----------------------------------------------------------------------------
@@ -961,13 +962,19 @@ public class MainActivity extends Activity {
 
             public void onComplete(File apk) {
                 if (downloadDialog != null) downloadDialog.dismiss();
-                getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                SharedPreferences updatePrefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+                updatePrefs.edit().putString("pending_update_apk", apk.getAbsolutePath())
                         .putString("update_last_status", "APK verified; installer opened").apply();
                 try {
+                    pendingUpdateInstall = apk;
                     boolean opened = UpdateManager.install(MainActivity.this, apk);
+                    if (opened) {
+                        pendingUpdateInstall = null;
+                        updatePrefs.edit().remove("pending_update_apk").apply();
+                    }
                     Toast.makeText(MainActivity.this, opened
                             ? "Android's installer is ready. Canceling keeps your current version."
-                            : "Allow A0 Lite to install updates, then tap Update now again.", Toast.LENGTH_LONG).show();
+                            : "Allow A0 Lite to install updates; the installer will resume automatically.", Toast.LENGTH_LONG).show();
                 } catch (Exception error) {
                     Toast.makeText(MainActivity.this, "Could not open the APK installer: " + pythonMessage(error), Toast.LENGTH_LONG).show();
                 }
@@ -7134,6 +7141,28 @@ public class MainActivity extends Activity {
     protected void onSaveInstanceState(Bundle out) {
         super.onSaveInstanceState(out);
         out.putString("pendingSkillName", pendingSkillName);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (pendingUpdateInstall == null) {
+            String pending = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                    .getString("pending_update_apk", "");
+            if (!pending.isEmpty()) pendingUpdateInstall = new File(pending);
+        }
+        if (pendingUpdateInstall != null && pendingUpdateInstall.isFile()
+                && (Build.VERSION.SDK_INT < 26 || getPackageManager().canRequestPackageInstalls())) {
+            File apk = pendingUpdateInstall;
+            pendingUpdateInstall = null;
+            getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                    .remove("pending_update_apk").apply();
+            try {
+                UpdateManager.install(this, apk);
+            } catch (Exception error) {
+                Toast.makeText(this, "Could not open the APK installer: " + pythonMessage(error), Toast.LENGTH_LONG).show();
+            }
+        }
     }
 
     @Override

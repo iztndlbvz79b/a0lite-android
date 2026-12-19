@@ -405,3 +405,14 @@ ADD: APK downloads run in the private app cache with progress, cancellation and 
 TESTS: Railway API response shape verified against `/api/v1/update/latest` and `/api/v1/update/check?versionCode=66`; `tools/emoji_lint.py` OK; `tools/test_library_ui.py` and `tools/test_android_surfaces.py` PASS; debug and release Java/Gradle builds PASS.
 NOT RUN HERE (phone checklist): install v0.20.24, open Settings and use Check for updates against a newer Railway release, cancel/resume the APK download, deny then grant unknown-app installation permission, and cancel the native installer to confirm the existing app remains intact.
 
+## v0.20.26 (versionCode 68) - FreeLLMAPI provider integration
+ADD: Settings now includes a FreeLLMAPI provider preset using the local default endpoint http://localhost:3001/v1. Users can enter a custom endpoint and unified bearer token through the existing private credential storage; the token is never placed in chat content or the provider list.
+
+ADD: FreeLLMAPI uses the existing OpenAI-compatible model and chat paths. Model discovery calls the router's /v1/models endpoint dynamically, saves the selected model, and keeps streaming responses, tool calls, conversation history and system prompts through the existing agent loop. FreeLLMAPI routing profiles such as auto are selected from the router's model list or by typing their model id.
+
+SECURITY: Remote FreeLLMAPI endpoints must use HTTPS. Plain HTTP is accepted only for localhost, 127.0.0.1 or ::1, which supports a router running on the Android device or local development machine.
+
+TESTS: tools/test_gateway_requests.py verifies bearer-authenticated model discovery against a local mock FreeLLMAPI server and remote HTTP rejection; tools/test_library_ui.py verifies the preset and generic settings wiring. Run tools/emoji_lint.py, the Android surface suites and both debug/release Gradle builds before packaging.
+
+NOT RUN HERE (phone checklist): point FreeLLMAPI at a live router, save its unified token, refresh models, select auto or a returned model, send a streamed chat with a tool call, then switch to another provider and back to confirm each provider retains its own settings.
+

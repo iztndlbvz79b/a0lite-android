@@ -744,6 +744,15 @@ def provider_apply(name, values) -> str:
                 return json.dumps({"ok": False, "error": "unsupported authentication method"})
             if "url" in given:
                 given["url"] = llm.gateway_url(str(given["url"]))
+                if provider.name == "freellmapi":
+                    from urllib.parse import urlsplit
+
+                    endpoint = urlsplit(given["url"])
+                    # FreeLLMAPI may run over plain HTTP on the Android device itself.
+                    # A remotely hosted router must use TLS so the unified token is not
+                    # sent over the network in clear text.
+                    if endpoint.scheme == "http" and endpoint.hostname not in ("localhost", "127.0.0.1", "::1"):
+                        return '{"ok": false, "error": "FreeLLMAPI remote endpoints must use https://; http:// is allowed only for localhost"}'
             new_key = None
             if "api" in given and str(given["api"]).strip():
                 api_value = str(given["api"]).strip()

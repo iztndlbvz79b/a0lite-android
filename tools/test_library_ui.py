@@ -27,6 +27,7 @@ Standard library only, no network, no Android.
 """
 
 import os
+import json
 import re
 import sys
 
@@ -299,6 +300,25 @@ def part_android_trust_startup():
           and trust.index("else:") > trust.index("if in_app:"))
 
 
+def part_freellmapi_provider():
+    """FreeLLMAPI is a first-class preset and uses the generic provider UI path."""
+    provider_config = json.loads(read("app/src/main/python/a0lite/config.json"))["providers"]["freellmapi"]
+    check("FreeLLMAPI preset is declared", provider_config.get("title") == "FreeLLMAPI")
+    check("FreeLLMAPI defaults to the local router",
+          provider_config.get("url") == "http://localhost:3001/v1")
+    check("FreeLLMAPI asks for a configurable endpoint",
+          provider_config.get("ask") == ["url"])
+    check("FreeLLMAPI advertises server-side routing and failover",
+          "automatic failover" in provider_config.get("description", "").lower())
+    check("provider settings expose dynamic model discovery",
+          'boot.callAttr("models_list", name)' in MAIN
+          and 'boot.callAttr("provider_apply", theName, values.toString())' in MAIN)
+    check("FreeLLMAPI save action performs an explicit connection test",
+          'String saveLabel = "freellmapi".equals(name) ? "Save & test" : "Save"' in MAIN)
+    check("FreeLLMAPI remote HTTP guard is present",
+          "FreeLLMAPI remote endpoints must use https://" in read("app/src/main/python/a0lite_android/boot.py"))
+
+
 def part_no_emoji():
     """MainActivity holds no pictographs, outside the lint's punctuation allowlist."""
     findings = []
@@ -313,7 +333,7 @@ def main():
     for part in (part_manifest, part_callattrs, part_library_page, part_pre_registered,
                  part_resources, part_render_tables, part_settings_visual,
                  part_jelly_touch_feedback, part_image_generation_and_fonts,
-                 part_android_trust_startup, part_no_emoji):
+                 part_android_trust_startup, part_freellmapi_provider, part_no_emoji):
         part()
     print("library_ui " + ("PASS" if failures == 0 else "FAIL (%d)" % failures))
     return 0 if failures == 0 else 1

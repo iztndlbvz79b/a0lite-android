@@ -139,6 +139,26 @@ class GatewayRequestsTest(unittest.TestCase):
         self.assertEqual(before, config.load())
         self.assertEqual(os.environ["TEST_GATEWAY_API_KEY"], "test-token")
 
+    def test_freellmapi_preset_discovers_models_with_bearer_and_rejects_remote_http(self):
+        config.settings = {"providers": {
+            "freellmapi": {
+                "title": "FreeLLMAPI",
+                "description": "Self-hosted OpenAI-compatible router with automatic failover",
+                "url": self.url,
+                "ask": ["url"],
+            }
+        }}
+        os.environ["FREELLMAPI_API_KEY"] = "test-token"
+        provider = llm.providers()["freellmapi"]
+        result = json.loads(boot.models_list(provider.name))
+        self.assertEqual(result["models"], ["test-model"])
+        self.assertEqual(self.server.calls[-1][2].get("Authorization"), "Bearer test-token")
+
+        rejected = json.loads(boot.provider_apply(
+            "freellmapi", json.dumps({"url": "http://router.example/v1"})))
+        self.assertFalse(rejected["ok"])
+        self.assertIn("must use https://", rejected["error"])
+
 
 if __name__ == "__main__":
     unittest.main()

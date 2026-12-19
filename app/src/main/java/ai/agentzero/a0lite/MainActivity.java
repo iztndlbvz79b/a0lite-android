@@ -2574,10 +2574,11 @@ public class MainActivity extends Activity {
                 note.setTextSize(12);
                 note.setPadding(0, dip(8), 0, 0);
                 box.addView(note);
+                String saveLabel = "freellmapi".equals(name) ? "Save & test" : "Save";
                 Dialogs.newBuilder(this)
                         .setTitle(name)
                         .setView(scrollableForm(box))
-                        .setPositiveButton("Save", (d, w) -> {
+                        .setPositiveButton(saveLabel, (d, w) -> {
                             JSONObject values = new JSONObject();
                             for (int i = 0; i < edits.size(); i++) {
                                 String value = edits.get(i).getText().toString().trim();

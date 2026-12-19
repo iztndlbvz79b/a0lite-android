@@ -156,6 +156,7 @@ public class MainActivity extends Activity {
     private static final int[] FONT_SIZES = {14, 16, 18}; // sp, small to large; 16sp body default
     private static final String PREFS = "ui";
     private static final String PREF_TOOL_TIMEOUT = "tool_timeout"; // connector calls, seconds
+    private static final String PREF_FREE_MODELS = "free_models"; // model picker: list free models only
     private static final String PREF_FONT = "font_size";
     private static final String PREF_THINKING = "thinking";
     private static final String PREF_MODE = "mode";
@@ -387,6 +388,7 @@ public class MainActivity extends Activity {
                 {R.id.page_skills, BG0()}, {R.id.page_instructions, BG0()},
                 {R.id.page_settings, BG0()}, {R.id.page_about, BG0()},
                 {R.id.page_connectors, BG0()}, {R.id.page_library, BG0()},
+                {R.id.page_tools, BG0()},
                 {R.id.attach_scroll, BG0()},
                 {R.id.drawer, SURFACE()}, {R.id.drawer_scrim, 0x66000000},
         };
@@ -394,6 +396,23 @@ public class MainActivity extends Activity {
             View v = findViewById(pair[0]);
             if (v != null) {
                 v.setBackgroundColor(pair[1]);
+            }
+        }
+        // the overlay pages' header titles and back arrows take the theme text colour
+        for (int pageId : new int[]{R.id.page_skills, R.id.page_instructions, R.id.page_connectors,
+                R.id.page_settings, R.id.page_about, R.id.page_tools, R.id.page_library}) {
+            View page = findViewById(pageId);
+            if (page instanceof android.view.ViewGroup && ((android.view.ViewGroup) page).getChildCount() > 0) {
+                View header = ((android.view.ViewGroup) page).getChildAt(0);
+                if (header instanceof android.view.ViewGroup) {
+                    android.view.ViewGroup row = (android.view.ViewGroup) header;
+                    for (int i = 0; i < row.getChildCount(); i++) {
+                        View child = row.getChildAt(i);
+                        if (child instanceof TextView) {
+                            ((TextView) child).setTextColor(TEXT_COLOR());
+                        }
+                    }
+                }
             }
         }
         View divider = findViewById(R.id.divider_top);
@@ -1428,10 +1447,19 @@ public class MainActivity extends Activity {
     }
 
     /** A filterable list dialog: rows of (label, subtitle, tag), the current one marked, a pick.
-     *  onTyped (when given) adds a "Use typed value" button that hands over the filter text. */
+     *  onTyped (when given) adds a "Use typed value" button that hands over the filter text.
+     *  freeTags (when given) adds a "Free models only" switch that keeps rows whose tag is in it. */
     private void filterListDialog(String title, java.util.List<String[]> rows, String currentTag,
                                   java.util.function.Consumer<String> onPick,
                                   java.util.function.Consumer<String> onTyped) {
+        filterListDialog(title, rows, currentTag, onPick, onTyped, null);
+    }
+
+    private void filterListDialog(String title, java.util.List<String[]> rows, String currentTag,
+                                  java.util.function.Consumer<String> onPick,
+                                  java.util.function.Consumer<String> onTyped,
+                                  java.util.Set<String> freeTags) {
+        final boolean hasFree = freeTags != null;
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(dip(12), dip(4), dip(12), 0);
@@ -1447,6 +1475,25 @@ public class MainActivity extends Activity {
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         searchSpan.bottomMargin = dip(8);
         box.addView(search, searchSpan);
+        final android.widget.CheckBox freeOnly = new android.widget.CheckBox(this);
+        final TextView emptyFree = new TextView(this);
+        if (hasFree) {
+            freeOnly.setText("Free models only");
+            freeOnly.setTextColor(TEXT_COLOR());
+            freeOnly.setTextSize(14);
+            freeOnly.setChecked(getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                    .getBoolean(PREF_FREE_MODELS, false));
+            LinearLayout.LayoutParams freeSpan = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            freeSpan.bottomMargin = dip(4);
+            box.addView(freeOnly, freeSpan);
+            emptyFree.setText("No free models listed by this provider. Turn Free models only off to see all models.");
+            emptyFree.setTextColor(MUTED_COLOR());
+            emptyFree.setTextSize(12);
+            emptyFree.setPadding(dip(4), dip(2), dip(4), dip(6));
+            emptyFree.setVisibility(View.GONE);
+            box.addView(emptyFree);
+        }
         android.widget.ListView list = new android.widget.ListView(this);
         list.setDivider(null);
         list.setChoiceMode(android.widget.AbsListView.CHOICE_MODE_SINGLE);
@@ -1492,38 +1539,55 @@ public class MainActivity extends Activity {
                 pickedTag[0] = null;  // placeholder rows carry no tag
             }
         });
+        final Runnable[] apply = new Runnable[1];
+        apply[0] = () -> {
+            String q = search.getText().toString().toLowerCase();
+            boolean onlyFree = hasFree && freeOnly.isChecked();
+            shown.clear();
+            labels.clear();
+            for (String[] r : rows) {
+                if (onlyFree && !freeTags.contains(r[2])) {
+                    continue;
+                }
+                if (q.isEmpty() || r[0].toLowerCase().contains(q) || r[1].toLowerCase().contains(q)
+                        || r[2].toLowerCase().contains(q)) {
+                    shown.add(r);
+                    labels.add(pickerLabel(r, currentTag));
+                }
+            }
+            emptyFree.setVisibility(onlyFree && shown.isEmpty() && !rows.isEmpty() ? View.VISIBLE : View.GONE);
+            // keep the selection on the same row through the filter, or drop it when filtered away
+            int again = -1;
+            if (pickedTag[0] != null) {
+                for (int i = 0; i < shown.size(); i++) {
+                    if (pickedTag[0].equals(shown.get(i)[2])) {
+                        again = i;
+                        break;
+                    }
+                }
+            }
+            if (again >= 0) {
+                list.setItemChecked(again, true);
+            } else {
+                list.clearChoices();
+                pickedTag[0] = null;
+            }
+            adapter.notifyDataSetChanged();
+        };
         search.addTextChangedListener(new android.text.TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) { }
             @Override public void onTextChanged(CharSequence s, int a, int b, int c) { }
             @Override public void afterTextChanged(android.text.Editable s) {
-                String q = s.toString().toLowerCase();
-                shown.clear();
-                labels.clear();
-                for (String[] r : rows) {
-                    if (q.isEmpty() || r[0].toLowerCase().contains(q) || r[1].toLowerCase().contains(q)
-                            || r[2].toLowerCase().contains(q)) {
-                        shown.add(r);
-                        labels.add(pickerLabel(r, currentTag));
-                    }
-                }
-                // keep the selection on the same row through the filter, or drop it when filtered away
-                int again = -1;
-                if (pickedTag[0] != null) {
-                    for (int i = 0; i < shown.size(); i++) {
-                        if (pickedTag[0].equals(shown.get(i)[2])) {
-                            again = i;
-                            break;
-                        }
-                    }
-                }
-                if (again >= 0) {
-                    list.setItemChecked(again, true);
-                } else {
-                    pickedTag[0] = null;
-                }
-                adapter.notifyDataSetChanged();
+                apply[0].run();
             }
         });
+        if (hasFree) {
+            freeOnly.setOnCheckedChangeListener((v, checked) -> {
+                getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                        .putBoolean(PREF_FREE_MODELS, checked).apply();
+                apply[0].run();
+            });
+        }
         android.app.AlertDialog.Builder builder = new android.app.AlertDialog.Builder(this)
                 .setTitle(title)
                 .setView(box)
@@ -1545,6 +1609,7 @@ public class MainActivity extends Activity {
         });
         android.app.AlertDialog listDialog = builder.create();
         listDialog.show();
+        apply[0].run(); // the saved Free models only setting applies from the first frame
         // bound the window: the weighted ListView then scrolls instead of clipping
         android.view.WindowManager.LayoutParams lp = listDialog.getWindow().getAttributes();
         lp.width = (int) (getResources().getDisplayMetrics().widthPixels * 0.95f);
@@ -1864,12 +1929,17 @@ public class MainActivity extends Activity {
                 } catch (Exception ignored) {
                 }
                 java.util.List<String[]> rows = new java.util.ArrayList<>();
+                java.util.Set<String> free = new java.util.HashSet<>();
                 String error = callError;
                 String current = "";
                 try {
                     JSONObject data = new JSONObject(payload);
                     if (error.isEmpty()) {
                         error = data.optString("error", "");
+                    }
+                    org.json.JSONArray freeList = data.optJSONArray("free");
+                    for (int i = 0; freeList != null && i < freeList.length(); i++) {
+                        free.add(freeList.getString(i));
                     }
                     org.json.JSONArray models = data.optJSONArray("models");
                     for (int i = 0; models != null && i < models.length(); i++) {
@@ -1891,7 +1961,7 @@ public class MainActivity extends Activity {
                         return;
                     }
                     applyModel(picked);
-                }, this::applyModel);
+                }, this::applyModel, rows.get(0)[2].isEmpty() ? null : free);
             });
         });
     }

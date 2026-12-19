@@ -794,10 +794,23 @@ def models_list(name) -> str:
                 from extensions import llm
 
                 provider = llm.providers().get(str(name))
-                ids = await asyncio.wait_for(llm.models(provider), 30) if provider else []
-                future.set_result(json.dumps({"models": list(ids)}))
+                ids, free = [], []
+                if provider:
+                    rows = None
+                    if getattr(provider, "api", "chat") == "chat":  # OpenRouter-shaped lists carry pricing
+                        try:
+                            rows = await asyncio.wait_for(llm.catalog(provider), 30)
+                        except Exception:
+                            rows = None
+                    if rows is not None:
+                        ids = [str(row["id"]) for row in rows if row.get("id")]
+                        free = [str(row["id"]) for row in rows if row.get("id") and row.get("free")]
+                    else:  # plugin providers (anthropic, codex, gemini) and lists without metadata
+                        ids = list(await asyncio.wait_for(llm.models(provider), 30))
+                        free = [mid for mid in ids if str(mid).lower().endswith(":free")]
+                future.set_result(json.dumps({"models": list(ids), "free": free}))
             except Exception as e:
-                future.set_result(json.dumps({"models": [], "error": "%s: %s" % (type(e).__name__, e)}))
+                future.set_result(json.dumps({"models": [], "free": [], "error": "%s: %s" % (type(e).__name__, e)}))
 
         asyncio.ensure_future(job())
 

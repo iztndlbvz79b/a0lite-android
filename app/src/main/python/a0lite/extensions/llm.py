@@ -116,6 +116,46 @@ async def models(provider: Provider) -> list[str]:
         return sorted(model["id"] for model in json.load(response)["data"])
 
 
+PRICES = ("prompt", "completion", "request", "image", "input_cache_read", "input_cache_write")
+
+
+def is_free(model_id: str, model: dict) -> bool:
+    """Whether a model costs nothing: its `:free` variant, or zero prices where the provider reports pricing."""
+    if str(model_id).lower().endswith(":free"):
+        return True
+    pricing = model.get("pricing") if isinstance(model, dict) else None
+    if not isinstance(pricing, dict):
+        return False
+    seen = False
+    for key in PRICES:
+        if key not in pricing:
+            continue
+        try:
+            price = float(pricing[key])
+        except (TypeError, ValueError):
+            continue
+        seen = True
+        if price > 0:
+            return False
+    return seen
+
+
+@extensible
+async def catalog(provider: Provider) -> list[dict]:
+    """The provider's models with whether each is free, from its `GET /models`.
+
+    A list without a `data` array raises, so the caller can fall back to `models()`.
+    Pricing is read where the provider reports it (OpenRouter and similar gateways);
+    a `:free` id is free even without prices."""
+    with await asyncio.to_thread(fetch, provider, "/models", timeout=25) as response:
+        data = json.load(response).get("data")
+    if not isinstance(data, list):
+        raise ValueError("the model list has no data")
+    rows = [{"id": model["id"], "free": is_free(model["id"], model)}
+            for model in data if isinstance(model, dict) and isinstance(model.get("id"), str) and model["id"]]
+    return sorted(rows, key=lambda row: row["id"])
+
+
 without_tools: set[tuple[str, str]] = set()  # (provider, model) that turned function calling down
 usage: dict = {}  # token counts the provider reported with the last reply; empty when it reported none
 

@@ -1298,11 +1298,66 @@ def part20():
         llm.fetch = real_fetch  # a fake round that raises must not leak its fetch into later parts
 
 
+def part22():
+    """Free model detection for the model picker: `:free` ids and zero pricing count as free,
+    paid prices do not, catalog() returns sorted rows with the flag, and a list without
+    `data` raises so the Android forwarder can fall back to models()."""
+    import extensions.llm as llm
+
+    class FakeProvider:
+        name, title, description, url = "freecheck", "Free", "", "http://x"
+        api, headers, body, key = "chat", {}, {}, ""
+
+    payload = {"data": [
+        {"id": "paid/model", "pricing": {"prompt": "0.000003", "completion": "0.000015"}},
+        {"id": "zero/model", "pricing": {"prompt": "0", "completion": "0.0000"}},
+        {"id": "open/model:free", "pricing": {"prompt": "0", "completion": "0"}},
+        {"id": "suffix/only:free"},
+        {"id": "noprice/model"},
+    ]}
+
+    class FakeResponse:
+        def __init__(self, data):
+            self.data = data
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def read(self):
+            return json.dumps(self.data).encode()
+
+        def close(self):
+            pass
+
+    real_fetch = llm.fetch
+    llm.fetch = lambda provider, path, body=None, timeout=600: FakeResponse(payload)
+    try:
+        rows = asyncio.run(llm.catalog(FakeProvider()))
+        got = {row["id"]: row["free"] for row in rows}
+        check("22 zero-priced models are free", got.get("zero/model") is True, got)
+        check("22 :free ids are free",
+              got.get("open/model:free") is True and got.get("suffix/only:free") is True, got)
+        check("22 paid models are not free", got.get("paid/model") is False, got)
+        check("22 models without prices are not free", got.get("noprice/model") is False, got)
+        check("22 catalog is sorted by id", [r["id"] for r in rows] == sorted(got), list(got))
+        llm.fetch = lambda provider, path, body=None, timeout=600: FakeResponse({"models": []})
+        try:
+            asyncio.run(llm.catalog(FakeProvider()))
+            check("22 a list without data raises for the fallback", False, "no raise")
+        except ValueError:
+            check("22 a list without data raises for the fallback", True)
+    finally:
+        llm.fetch = real_fetch
+
+
 PARTS = [(1, part1), (2, part2), (3, part3), (4, part4), (5, part5),
          (6, part6), (7, part7), (8, part8), (9, part9), (10, part10), (11, part11),
          (12, part12), (13, part13), (14, part14),
          (15, part15), (16, part16), (17, part17), (18, part_gateway_core),
-         (19, part_gateway_bridge), (20, part20), (21, part21)]
+         (19, part_gateway_bridge), (20, part20), (21, part21), (22, part22)]
 
 
 def main():

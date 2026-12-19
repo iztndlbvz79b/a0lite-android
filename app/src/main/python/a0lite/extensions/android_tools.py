@@ -942,7 +942,9 @@ async def code_execution(code: str = "") -> str | Result:
 
 # --- tool_search: schemas on demand when the tool list gets expensive -----------------------------
 
-_CORE_TOOLS = {"bash", "text_editor", "apply_patch", "file_search", "list_dir", "web_fetch", "tool_search", "terminal"}
+# memory and web_search are small schemas and often needed; when enabled they stay loaded
+_CORE_TOOLS = {"bash", "text_editor", "apply_patch", "file_search", "list_dir", "web_fetch",
+               "tool_search", "terminal", "memory", "web_search"}
 _deferred: set[str] = set()  # tools whose schemas the model has not asked for yet
 _loaded: set[str] = set()  # tools tool_search handed over: they stay for the rest of the chat
 
@@ -988,12 +990,14 @@ def schema_gate(call, proceed):
     known = set(tools_mod.list_tools())
     _deferred.intersection_update(known)
     if _estimate(base) <= 3_000 or "tool_search" not in known:
+        _deferred.clear()  # nothing is deferred this request: every schema goes out
         return base
     keep = _CORE_TOOLS | _loaded
     gate, rest = [], []
     for schema in base:
         name = (schema.get("function") or {}).get("name", "")
-        (gate if name in keep else rest).append(schema)
+        # tool_search can only load tools it lists; others (connector tools) stay sent
+        (gate if name in keep or name not in known else rest).append(schema)
     _deferred.update(name for schema in rest
                      if (name := (schema.get("function") or {}).get("name", "")) and name not in _loaded)
     return gate
@@ -1037,9 +1041,12 @@ async def concurrency(call, proceed):
 def tools_section(call) -> None:
     from extensions import tools as tools_mod
 
-    names = [name for name in tools_mod.list_tools() if enabled(name) or name == "terminal"]
+    names = sorted(name for name in tools_mod.list_tools() if enabled(name) or name == "terminal")
     if names:
-        call.result["tools"] = ("Tools: " + ", ".join(sorted(names)) +
+        # the schemas for this request say which tools are sent and which wait behind tool_search
+        sent = {(schema.get("function") or {}).get("name", "") for schema in tools_mod.schemas()}
+        listed = [f"{name} (loaded)" if name in sent else f"{name} (needs tool_search)" for name in names]
+        call.result["tools"] = ("Tools: " + ", ".join(listed) +
                                 ". In Plan mode only read-only work is allowed; the app blocks the rest.")
 
 

@@ -24,7 +24,16 @@ async def ask(call: Call) -> None:
     for project in new if answer else ():  # left without an answer: asked again next time
         paths.set_trust(project, answer == "trust")
     if answer == "trust":
-        commands.restart(sys.argv[1:])  # what was asked for starts again, with the folders in use
+        try:
+            from a0lite_android import bridge
+
+            in_app = bridge.sink is not None
+        except ImportError:
+            in_app = False
+        if in_app:
+            ui.write("Folder trusted. Instructions apply now; its extensions, skills and settings load the next time A0 Lite opens.")
+        else:
+            commands.restart(sys.argv[1:])  # what was asked for starts again, with the folders in use
 
 
 @command("trust", "Use this project's AGENTS.md, .a0lite and .agents/skills", options={"off": "Take the trust back"})

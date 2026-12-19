@@ -275,6 +275,18 @@ def part_image_generation_and_fonts():
           and 'endsWith(".ttc")' in main and "watchFontFamilyTree" in main)
 
 
+def part_android_trust_startup():
+    """The app trusts its private workspace after Android's fcntl-free config lock is loaded."""
+    boot = read("app/src/main/python/a0lite_android/boot.py")
+    trust = read("app/src/main/python/a0lite/extensions/trust.py")
+    check("Android extensions load before private workspace trust is saved",
+          boot.index("extensions.load([])") < boot.index("manage.ensure_workspace()"))
+    check("trust acceptance never execs a new process inside Android",
+          "in_app = bridge.sink is not None" in trust
+          and "if in_app:" in trust and "commands.restart(sys.argv[1:])" in trust
+          and trust.index("else:") > trust.index("if in_app:"))
+
+
 def part_no_emoji():
     """MainActivity holds no pictographs, outside the lint's punctuation allowlist."""
     findings = []
@@ -288,7 +300,8 @@ def part_no_emoji():
 def main():
     for part in (part_manifest, part_callattrs, part_library_page, part_pre_registered,
                  part_resources, part_render_tables, part_settings_visual,
-                 part_jelly_touch_feedback, part_image_generation_and_fonts, part_no_emoji):
+                 part_jelly_touch_feedback, part_image_generation_and_fonts,
+                 part_android_trust_startup, part_no_emoji):
         part()
     print("library_ui " + ("PASS" if failures == 0 else "FAIL (%d)" % failures))
     return 0 if failures == 0 else 1

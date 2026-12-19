@@ -92,6 +92,7 @@ public class MainActivity extends Activity {
     private static final String K_MODE = "mode";    // the one dim line that names Build/Plan
     private static final String K_ACTION = "action";  // the switch-to-Build button under a plan
     private static final String K_FILE = "file";      // a file card: agent-made or a sent attachment
+    private static final String K_SUBAGENT = "subagent"; // [0]=record JSON [3]=status [4]=id
 
     // The chat as segments: {text, kind, extra, state, id}, kept for the process's lifetime:
     // a rotation or a tab switch rebuilds the view, the conversation stays.
@@ -104,6 +105,7 @@ public class MainActivity extends Activity {
     private final java.util.IdentityHashMap<String[], View> blockOf = new java.util.IdentityHashMap<>();
     private TextView mdBlock; // the reply being streamed: consecutive md segments land in one view
     private final java.util.HashMap<String, ToolCard> cards = new java.util.HashMap<>();
+    private final java.util.HashMap<String, SubagentCard> subagentCards = new java.util.HashMap<>();
     private EditText input;
     private ScrollView scroll;
     private ImageView jumpLatest;
@@ -185,6 +187,24 @@ public class MainActivity extends Activity {
             ticker.postDelayed(this, 1000);
         }
     };
+    private final Runnable subagentTick = new Runnable() {
+        public void run() {
+            boolean any = false;
+            for (SubagentCard card : subagentCards.values()) {
+                if (card.st.running()) {
+                    card.applyMeta();
+                    any = true;
+                }
+            }
+            if (any && !isFinishing() && !isDestroyed()) {
+                ticker.postDelayed(this, 1000);
+            }
+        }
+    };
+
+    private static double nowSeconds() {
+        return System.currentTimeMillis() / 1000.0;
+    }
 
     private static final int PICK_SKILL_FILE = 7001;
     private String pendingSkillName = ""; // the Add dialog the picked file belongs to
@@ -709,6 +729,8 @@ public class MainActivity extends Activity {
     private void applyFontSizeTo(View block) {
         if (block instanceof ToolCard) {
             ((ToolCard) block).applyFontSize();
+        } else if (block instanceof SubagentCard) {
+            ((SubagentCard) block).applyFontSize();
         } else if (block instanceof TextView) {
             ((TextView) block).setTextSize(TypedValue.COMPLEX_UNIT_SP, FONT_SIZES[fontIndex]);
         }
@@ -952,6 +974,8 @@ public class MainActivity extends Activity {
         }
         blockOf.clear();
         cards.clear();
+        subagentCards.clear();
+        stopSubagentTicker();
         mdBlock = null;
         openGroup = null; // the old chat's activity grouping dies with its views
         chatList.removeAllViews();
@@ -4603,6 +4627,27 @@ public class MainActivity extends Activity {
             });
         }
 
+        // A subagent's card changed: started, updated, finished or a snapshot replayed on
+        // chat open. `payload` is the record as JSON (no transcript: that is fetched on tap).
+        public void subagentEvent(final String payload) {
+            if (payload == null) {
+                return;
+            }
+            final JSONObject event;
+            try {
+                event = new JSONObject(payload);
+            } catch (Exception e) { // a malformed event must never take the app down
+                CrashReporter.log("subagent event unreadable: " + e.getMessage());
+                return;
+            }
+            runOnUi(() -> {
+                MainActivity me = current;
+                if (me != null) {
+                    me.onSubagentEvent(event);
+                }
+            });
+        }
+
         // The model began to think: a live indicator with a running timer.
         public void thinkingStart() {
             runOnUi(() -> {
@@ -4772,6 +4817,12 @@ public class MainActivity extends Activity {
                 if (view instanceof ToolCard && ((ToolCard) view).group != null) {
                     ((ToolCard) view).group.evict(dead, (ToolCard) view); // the group row goes
                 } else {
+                    if (view instanceof SubagentCard) {
+                        SubagentCard gone = (SubagentCard) view;
+                        if (subagentCards.get(gone.st.id) == gone) {
+                            subagentCards.remove(gone.st.id);
+                        }
+                    }
                     chatList.removeView(view);
                 }
             }
@@ -4796,6 +4847,7 @@ public class MainActivity extends Activity {
         } finally {
             replaying = false;
         }
+        startSubagentTickerIfRunning();
         CharSequence rest = markdown.flush(); // a reply that ended inside a fence renders whole again
         if (rest.length() > 0) {
             if (mdBlock != null) {
@@ -4819,6 +4871,7 @@ public class MainActivity extends Activity {
             case K_MD -> paintMd(segment, text);
             case K_FILE -> addBlock(fileCardView(text), segment, false);
             case K_TOOL -> paintCard(segment, segment[4], segment[3], segment[2]);
+            case K_SUBAGENT -> paintSubagent(segment, text);
             case K_THINK -> paintCard(segment, segment[4], "ok", text); // the reasoning rides as the output
             case K_ACTION -> addBlock(planButtonView(), segment, false);
             case K_STATUS -> addBlock(statusLine(text), segment, false);
@@ -5518,6 +5571,14 @@ public class MainActivity extends Activity {
                 break;
             }
         }
+        if (!anyClosed) {
+            for (SubagentCard card : subagentCards.values()) {
+                if (!card.st.expanded) {
+                    anyClosed = true;
+                    break;
+                }
+            }
+        }
         for (ToolCard card : cards.values()) {
             if (card.st.running()) {
                 continue;
@@ -5525,7 +5586,436 @@ public class MainActivity extends Activity {
             card.st.expanded = anyClosed;
             card.applyAll();
         }
+        for (SubagentCard card : subagentCards.values()) {
+            card.st.expanded = anyClosed;
+            card.applyAll();
+            if (anyClosed) {
+                loadSubagentTranscript(card);
+            }
+        }
         Toast.makeText(this, anyClosed ? "Expanded all" : "Collapsed all", Toast.LENGTH_SHORT).show();
+    }
+
+    // --- Subagent cards (item 9d) ------------------------------------------------------------------
+
+    private int subagentColor(String status) {
+        if ("running".equals(status)) {
+            return WARN_COLOR();
+        }
+        if ("done".equals(status)) {
+            return OK_COLOR();
+        }
+        if ("failed".equals(status)) {
+            return ERROR_COLOR();
+        }
+        if ("interrupted".equals(status)) {
+            return THINK_COLOR();
+        }
+        return MUTED_COLOR(); // stopped, or an unknown status
+    }
+
+    private GradientDrawable chipBackdrop(int color) {
+        GradientDrawable drawable = new GradientDrawable();
+        drawable.setColor(Color.argb(0x26, Color.red(color), Color.green(color), Color.blue(color)));
+        drawable.setCornerRadius(dip(8));
+        return drawable;
+    }
+
+    /** A subagent event from Python: idempotent per id, so a replayed snapshot never doubles a card. */
+    private void onSubagentEvent(JSONObject ev) {
+        if (ev == null) {
+            return;
+        }
+        try {
+            String type = ev.optString("type", "");
+            String id = ev.optString("id", "").trim();
+            if (id.isEmpty()) {
+                return;
+            }
+            SubagentCard card = subagentCards.get(id);
+            if (card == null) {
+                if ("updated".equals(type) || "finished".equals(type)) {
+                    resyncSubagents(); // its start was missed: rebuild from the backend's list
+                    return;
+                }
+                append(ev.toString(), K_SUBAGENT, null, ev.optString("status", ""), id);
+                return;
+            }
+            boolean wasRunning = card.st.running();
+            applySubagentFields(card.st, ev);
+            card.st.cancelling = false;
+            if (card.segment != null) {
+                card.segment[0] = subagentPayload(card.st); // the replay sees the newest state
+                card.segment[3] = card.st.status;
+            }
+            card.applyAll();
+            if (wasRunning && !card.st.running() && card.st.expanded) {
+                card.st.transcript = null; // the child ended: fetch its final transcript again
+                card.st.transcriptError = "";
+                loadSubagentTranscript(card);
+            }
+            startSubagentTickerIfRunning();
+        } catch (Exception e) {
+            CrashReporter.log("subagent event failed: " + e.getMessage());
+        }
+    }
+
+    private static void applySubagentFields(SubagentState st, JSONObject ev) {
+        if (st == null || ev == null) {
+            return;
+        }
+        try {
+            if (ev.has("task") && !ev.isNull("task")) {
+                st.task = SubagentState.clean(ev.optString("task", st.task));
+            }
+            if (ev.has("status") && !ev.isNull("status")) {
+                String status = ev.optString("status", "").trim();
+                if (!status.isEmpty()) {
+                    st.status = status;
+                }
+            }
+            if (ev.has("summary") && !ev.isNull("summary")) {
+                st.summary = SubagentState.clean(ev.optString("summary", st.summary));
+            }
+            if (ev.has("started") && !ev.isNull("started")) {
+                st.started = ev.optDouble("started", st.started);
+            }
+            if (ev.has("ended") && !ev.isNull("ended")) {
+                st.ended = ev.optDouble("ended", st.ended);
+            }
+            if (ev.has("turns") && !ev.isNull("turns")) {
+                st.turns = Math.max(0, ev.optInt("turns", st.turns));
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    /** The record as the segment keeps it for replay, so a rotation replays the latest state. */
+    private static String subagentPayload(SubagentState st) {
+        JSONObject out = new JSONObject();
+        try {
+            out.put("type", "snapshot");
+            out.put("id", st.id);
+            out.put("task", st.task);
+            out.put("status", st.status);
+            out.put("summary", st.summary);
+            out.put("started", st.started);
+            out.put("ended", st.ended);
+            out.put("turns", st.turns);
+        } catch (Exception ignored) {
+        }
+        return out.toString();
+    }
+
+    /** Paint a subagent card: a new one joins the list; a known one takes the newer state. */
+    private void paintSubagent(final String[] segment, final String payload) {
+        String id = segment[4];
+        SubagentCard card = subagentCards.get(id);
+        JSONObject ev = null;
+        try {
+            ev = new JSONObject(payload == null ? "{}" : payload);
+        } catch (Exception ignored) {
+        }
+        if (card == null) {
+            card = new SubagentCard(id);
+            subagentCards.put(id, card);
+            applySubagentFields(card.st, ev);
+            addBlock(card, segment, false);
+        } else {
+            blockOf.put(segment, card);
+            applySubagentFields(card.st, ev);
+        }
+        card.segment = segment;
+        if (id != null && !id.isEmpty()) {
+            segment[4] = id;
+        }
+        segment[0] = subagentPayload(card.st);
+        segment[3] = card.st.status;
+        card.applyAll();
+        startSubagentTickerIfRunning();
+    }
+
+    private void startSubagentTickerIfRunning() {
+        for (SubagentCard card : subagentCards.values()) {
+            if (card.st.running()) {
+                ticker.removeCallbacks(subagentTick);
+                ticker.postDelayed(subagentTick, 1000);
+                return;
+            }
+        }
+    }
+
+    private void stopSubagentTicker() {
+        ticker.removeCallbacks(subagentTick);
+    }
+
+    /** The stored transcript of one child, fetched off the UI thread when its card is opened. */
+    private void loadSubagentTranscript(final SubagentCard card) {
+        if (card == null || card.st.loadingTranscript || card.st.transcript != null) {
+            return;
+        }
+        final String id = card.st.id;
+        card.st.loadingTranscript = true;
+        card.st.transcriptError = "";
+        card.applyAll();
+        runBg(() -> {
+            String text = "";
+            String error = "";
+            try {
+                if (boot == null) {
+                    error = "The session is not running.";
+                } else {
+                    JSONObject said = new JSONObject(String.valueOf(boot.callAttr("subagent_transcript", id)));
+                    text = said.optString("transcript", "");
+                    error = said.optString("error", "");
+                }
+            } catch (Exception e) {
+                error = pythonMessage(e);
+            }
+            final String shownText = SubagentState.clean(text);
+            final String shownError = SubagentState.clean(error);
+            runUi(() -> {
+                MainActivity me = current;
+                if (me == null) {
+                    return;
+                }
+                SubagentCard live = me.subagentCards.get(id);
+                if (live == null) {
+                    return;
+                }
+                live.st.loadingTranscript = false;
+                if (!shownError.isEmpty()) {
+                    live.st.transcriptError = shownError;
+                } else {
+                    live.st.transcript = shownText;
+                }
+                live.applyAll();
+            });
+        });
+    }
+
+    /** The Cancel button on a running card: asks Python to stop the child; its finished event
+     * settles the card, so nothing here invents a status. */
+    private void cancelSubagent(final SubagentCard card) {
+        if (card == null || !card.st.running() || card.st.cancelling) {
+            return;
+        }
+        final String id = card.st.id;
+        card.st.cancelling = true;
+        card.applyAll();
+        runBg(() -> {
+            boolean ok = false;
+            try {
+                if (boot != null) {
+                    JSONObject said = new JSONObject(String.valueOf(boot.callAttr("subagent_cancel", id)));
+                    ok = said.optBoolean("ok", false);
+                }
+            } catch (Exception ignored) {
+            }
+            final boolean sent = ok;
+            runUi(() -> {
+                MainActivity me = current;
+                if (me == null) {
+                    return;
+                }
+                SubagentCard live = me.subagentCards.get(id);
+                if (live != null) {
+                    live.st.cancelling = false;
+                    live.applyAll();
+                }
+                if (!sent) {
+                    me.resyncSubagents(); // it may have ended on its own: take the backend's state
+                }
+            });
+        });
+    }
+
+    /** Rebuilds the cards from the backend's current-chat list (start events that were missed). */
+    private void resyncSubagents() {
+        if (boot == null) {
+            return;
+        }
+        runBg(() -> {
+            String json = "";
+            try {
+                json = String.valueOf(boot.callAttr("subagent_list"));
+            } catch (Exception ignored) {
+            }
+            final String payload = json;
+            runUi(() -> {
+                MainActivity me = current;
+                if (me != null) {
+                    me.applySubagentList(payload);
+                }
+            });
+        });
+    }
+
+    private void applySubagentList(String json) {
+        try {
+            JSONArray list = new JSONObject(json == null ? "{}" : json).optJSONArray("subagents");
+            if (list == null) {
+                return;
+            }
+            for (int i = 0; i < list.length(); i++) {
+                JSONObject rec = list.optJSONObject(i);
+                if (rec == null || rec.optString("id", "").trim().isEmpty()) {
+                    continue;
+                }
+                JSONObject snapshot = new JSONObject(rec.toString());
+                snapshot.put("type", "snapshot");
+                onSubagentEvent(snapshot);
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    /** One subagent as a compact card in the stream, styled like a ToolCard: task first line,
+     * status chip, elapsed time and turns, a Cancel button while running, and a foldable body
+     * with the summary and the transcript fetched on first open. */
+    private class SubagentCard extends LinearLayout {
+        final SubagentState st;
+        final LinearLayout head;
+        final ImageView arrow;
+        final TextView title, chip, meta, cancel, summaryView, transcriptView;
+        final LinearLayout body;
+        String[] segment;
+
+        SubagentCard(String id) {
+            super(MainActivity.this);
+            st = new SubagentState(id);
+            setOrientation(LinearLayout.VERTICAL);
+            setBackground(cardBackdrop());
+            setPadding(dip(8), dip(3), dip(8), dip(4)); // the compact card: 8dp in, 3-4dp up and down
+
+            head = new LinearLayout(MainActivity.this);
+            head.setOrientation(LinearLayout.HORIZONTAL);
+            head.setGravity(Gravity.CENTER_VERTICAL);
+            head.setMinimumHeight(dip(31)); // closed card lands at 3+31+4 = 38dp, like a tool card
+            head.setPadding(0, dip(2), 0, dip(2));
+            arrow = tintedIcon(R.drawable.ic_chevron_right, MUTED_COLOR(), 14);
+            head.addView(arrow);
+            title = monoText(13, TEXT_COLOR());
+            title.setSingleLine(true);
+            title.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            LinearLayout.LayoutParams titleParams = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            titleParams.setMargins(dip(6), 0, dip(6), 0);
+            head.addView(title, titleParams);
+            chip = monoText(11, MUTED_COLOR());
+            chip.setSingleLine(true);
+            chip.setPadding(dip(6), dip(1), dip(6), dip(1));
+            head.addView(chip);
+            meta = monoText(11, MUTED_COLOR());
+            meta.setSingleLine(true);
+            LinearLayout.LayoutParams metaParams = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            metaParams.setMargins(dip(6), 0, 0, 0);
+            head.addView(meta, metaParams);
+            cancel = monoText(11, ERROR_COLOR());
+            cancel.setText("Cancel");
+            cancel.setPadding(dip(8), dip(6), dip(4), dip(6));
+            cancel.setContentDescription("Cancel subagent");
+            cancel.setOnClickListener(v -> cancelSubagent(this));
+            head.addView(cancel);
+            head.setOnClickListener(v -> {
+                st.toggle();
+                applyAll();
+                if (st.expanded) {
+                    loadSubagentTranscript(this);
+                }
+            });
+            head.setOnLongClickListener(v -> { // the long-press that expands or collapses all
+                toggleAllCards();
+                return true;
+            });
+            addView(head);
+
+            body = new LinearLayout(MainActivity.this);
+            body.setOrientation(LinearLayout.VERTICAL);
+            body.setPadding(0, dip(4), 0, 0);
+            View divider = new View(MainActivity.this);
+            divider.setBackgroundColor(STROKE());
+            body.addView(divider, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dip(1)));
+            summaryView = monoText(12, TEXT_COLOR());
+            summaryView.setPadding(0, dip(6), 0, 0);
+            summaryView.setTextIsSelectable(true);
+            body.addView(summaryView, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            transcriptView = monoText(12, TEXT_COLOR());
+            transcriptView.setBackground(wellBackdrop());
+            transcriptView.setPadding(dip(8), dip(6), dip(8), dip(6));
+            transcriptView.setTextIsSelectable(true);
+            LinearLayout.LayoutParams transcriptParams = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            transcriptParams.setMargins(0, dip(6), 0, 0);
+            body.addView(transcriptView, transcriptParams);
+            addView(body);
+            applyAll();
+        }
+
+        /** The one place the header settles from state: chip, colour, elapsed, turns, Cancel. */
+        void applyMeta() {
+            int color = subagentColor(st.status);
+            String label = st.chipText();
+            chip.setText(label);
+            chip.setTextColor(color);
+            chip.setBackground(chipBackdrop(color));
+            arrow.setImageTintList(android.content.res.ColorStateList.valueOf(color));
+            meta.setText(st.elapsedLabel(nowSeconds()) + " · " + st.turnsLabel());
+            boolean run = st.running();
+            cancel.setVisibility(run ? View.VISIBLE : View.GONE);
+            cancel.setText(st.cancelling ? "Cancelling…" : "Cancel");
+            cancel.setEnabled(!st.cancelling);
+            cancel.setAlpha(st.cancelling ? 0.6f : 1f);
+        }
+
+        /** The one place views change from state: fold by visibility, text by setText. */
+        void applyAll() {
+            title.setText(st.taskLine().isEmpty() ? "(no task)" : st.taskLine());
+            title.setTextColor(TEXT_COLOR());
+            arrow.setImageResource(st.expanded ? R.drawable.ic_chevron_down : R.drawable.ic_chevron_right);
+            head.setContentDescription("Subagent, " + st.chipText() + ": " + st.taskLine()
+                    + "; tap to expand or collapse");
+            applyMeta();
+            boolean open = st.expanded;
+            boolean wasOpen = foldWasOpen;
+            foldWasOpen = open;
+            body.setVisibility(open ? View.VISIBLE : View.GONE);
+            if (open && !wasOpen && !replaying && Motion.enabled(MainActivity.this)) {
+                body.setAlpha(0f);
+                body.animate().alpha(1f).setDuration(Motion.SMALL).start();
+            } else {
+                body.setAlpha(1f);
+            }
+            String summary = st.summary == null ? "" : st.summary.trim();
+            summaryView.setText(summary);
+            summaryView.setVisibility(summary.isEmpty() ? View.GONE : View.VISIBLE);
+            String shown;
+            int transcriptColor = TEXT_COLOR();
+            if (!st.transcriptError.isEmpty()) {
+                shown = st.transcriptError;
+                transcriptColor = ERROR_COLOR();
+            } else if (st.transcript != null) {
+                shown = st.transcript.isEmpty() ? "(no transcript yet)" : st.transcript;
+            } else {
+                shown = "Loading transcript…";
+                transcriptColor = MUTED_COLOR();
+            }
+            transcriptView.setText(shown);
+            transcriptView.setTextColor(transcriptColor);
+        }
+
+        boolean foldWasOpen;
+
+        void applyFontSize() {
+            title.setTextSize(TypedValue.COMPLEX_UNIT_SP, FONT_SIZES[fontIndex] - 2);
+            chip.setTextSize(TypedValue.COMPLEX_UNIT_SP, Math.max(11, FONT_SIZES[fontIndex] - 3));
+            meta.setTextSize(TypedValue.COMPLEX_UNIT_SP, Math.max(11, FONT_SIZES[fontIndex] - 3));
+            cancel.setTextSize(TypedValue.COMPLEX_UNIT_SP, Math.max(11, FONT_SIZES[fontIndex] - 3));
+            summaryView.setTextSize(TypedValue.COMPLEX_UNIT_SP, Math.max(11, FONT_SIZES[fontIndex] - 3));
+            transcriptView.setTextSize(TypedValue.COMPLEX_UNIT_SP, Math.max(11, FONT_SIZES[fontIndex] - 3));
+        }
     }
 
     /** The button under a plan: switches to Build and runs the plan above. */
@@ -5666,6 +6156,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         stopHomeMotion();
+        ticker.removeCallbacks(subagentTick);
         if (pulseAnim != null) {
             pulseAnim.cancel();
             pulseAnim = null;

@@ -4,7 +4,8 @@ attach only when the task calls for them.
 The core (identity, safety, verification, tool rules, essential communication) rides the
 system prompt of every request. The heavier playbooks — development and debugging,
 sub-agent delegation, sandbox operations — attach as sections when the user's message
-matches what they cover, and stay attached for the rest of the chat. Classification is a
+matches what they cover, and stay attached for the rest of the chat; the attached set is
+kept in the chat's metadata, so a new chat starts from the core again. Classification is a
 keyword match on the message: no extra model call, no latency. A module that appears
 mid-chat reaches the model through `agent.renew`'s changed-section note, the same
 mechanism that re-attaches sections after a resume.
@@ -16,6 +17,8 @@ is unchanged: chat keeps role=system; anthropic joins into `system`, gemini into
 """
 
 from core.extensions import after, before
+
+from . import chat
 
 CORE = """\
 # A0 Lite — Built-in Model Instructions (core)
@@ -181,7 +184,7 @@ MODULES = {  # section name -> (playbook, explicit intent phrases in the user's 
                                  "download", "upload", "attachment", "artifact", "deploy")),
 }
 
-_attached: set[str] = set()  # modules already sent to the model; they stay for the chat
+_orphan: set[str] = set()  # playbooks of a session without a chat (piped input); the process is its chat
 
 NAME = "a0lite_instructions"
 
@@ -208,12 +211,33 @@ def classify(text: str) -> set[str]:
     return found
 
 
+def attached() -> set[str]:
+    """The playbooks attached to the current chat so far, kept in its metadata like `sections`.
+
+    A new chat, with its own id, starts from the core again; a resumed chat keeps its own.
+    """
+    if not chat.meta:
+        return set(_orphan)
+    state = chat.meta.get("builtin")
+    if not isinstance(state, dict) or state.get("chat") != chat.meta.get("id"):
+        return set()
+    return {name for name in state.get("modules", ()) if name in MODULES}
+
+
 @before("extensions.agent.turn")
 def _on_message(call) -> None:
     """A user message arrives: attach the playbooks it calls for, before the first
     system prompt is built and before every later renew()."""
     try:
-        _attached.update(classify(call.args[0] if call.args else ""))
+        wanted = classify(call.args[0] if call.args else "")
+        if not chat.meta:  # no chat to keep them in: the process is the session
+            _orphan.update(wanted)
+            return
+        modules = attached() | wanted
+        state = chat.meta.get("builtin")
+        same = isinstance(state, dict) and state.get("chat") == chat.meta.get("id")
+        if not same or set(state.get("modules", ())) != modules:
+            chat.update("builtin", {"chat": chat.meta.get("id"), "modules": sorted(modules)})
     except Exception:
         pass
 
@@ -222,5 +246,5 @@ def _on_message(call) -> None:
 def builtin(call) -> None:
     """The core on every request; the playbooks the chat has called for so far."""
     call.result[NAME] = CORE
-    for name in sorted(_attached):
+    for name in sorted(attached()):
         call.result[name] = MODULES[name][0]

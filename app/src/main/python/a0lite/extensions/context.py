@@ -56,3 +56,5 @@ def text() -> str:
 def prompt(call: Call) -> None:
     if found := text():
         call.result["context"] = config.prompt("context").replace("{files}", found)
+    else:
+        call.result["context"] = "No AGENTS.md found for this workspace or its parent folders: no user instructions loaded."

@@ -142,7 +142,7 @@ text = await run(Box(label="Chat name"))
 ### Context (`context.py`)
 
 - `files(cwd)` lists the AGENTS.md files that apply, closest first: for the working directory and each parent up to `/`, the one in the user's own root for the folder (`core.paths.personal`), then, where the user trusts the folder, the one in its `.a0lite` and the one in the folder itself. The global root's is the last. The installation's own AGENTS.md is not context.
-- `text()` joins their contents, the closest file last, each as `<file path="…">` … `</file>`. The `context` section of the system prompt (`agent.sections`) is `config.prompt("context")`, its `{files}` replaced by it; left out when there is no file.
+- `text()` joins their contents, the closest file last, each as `<file path="…">` … `</file>`. The `context` section of the system prompt (`agent.sections`) is `config.prompt("context")`, its `{files}` replaced by it; with no file it says that no AGENTS.md was found, so the model can tell "no instructions" from "not loaded".
 
 ### Date (`today.py`)
 

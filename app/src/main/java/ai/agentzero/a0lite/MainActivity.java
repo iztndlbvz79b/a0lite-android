@@ -141,6 +141,8 @@ public class MainActivity extends Activity {
     private String libraryDetailId = "";    // the expanded library card, "" = none
     private final java.util.HashMap<String, JSONObject> libraryById = new java.util.HashMap<>();
     private static volatile String pendingOauthId = ""; // survives rotation, like turnBusy
+    private static volatile String pendingOauthCallback = ""; // a0lite:// redirect that beat Python's boot
+    private static String handledLaunchOauthUri = ""; // the launch redirect handled, so a recreate does not repeat it
     private static final String OAUTH_CALLBACK = "a0lite://oauth/callback";
     private static volatile boolean turnBusy; // static: survives rotation; Python re-asserts it anyway
     private TextView chipThinking;
@@ -427,6 +429,12 @@ public class MainActivity extends Activity {
         manage = Python.getInstance().getModule("a0lite_android.manage");
         boot = Python.getInstance().getModule("a0lite_android.boot");
         Secrets.init(this); // the Keystore-backed store Python's connector backend calls into
+        Intent launch = getIntent(); // a cold start from an a0lite:// OAuth redirect lands here
+        if (launch != null && launch.getData() != null
+                && !launch.getData().toString().equals(handledLaunchOauthUri)) {
+            handledLaunchOauthUri = launch.getData().toString();
+            dispatchOauthCallback(launch.getData());
+        }
         Bridge bridge = new Bridge();
         if (bootStarted) {
             // A rotation or a recreate, not a first launch: the session keeps running,
@@ -3864,13 +3872,16 @@ public class MainActivity extends Activity {
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         android.net.Uri data = intent == null ? null : intent.getData();
+        dispatchOauthCallback(data);
+    }
+
+    /** The browser landed on the app's a0lite:// redirect: hand the full URI to Python,
+     * which validates the state. Also runs from a cold start (v0.20.8): the pending
+     * login persists in the encrypted store, so the redirect only has to wait for
+     * Python to finish booting (flushOauthCallback runs it from Bridge.ready). */
+    private void dispatchOauthCallback(android.net.Uri data) {
         if (data == null || !"a0lite".equals(data.getScheme())) {
             return;
-        }
-        // any a0lite:// redirect lands here while a flow is pending (v0.18.1: the
-        // URI is configurable per connector); Python validates state and URI
-        if (pendingOauthId.isEmpty()) {
-            return; // no flow in flight: the pending state expires on the Python side
         }
         // the scheme-only filter hears stray a0lite:// links from any app: every
         // real OAuth redirect carries a state, so a URI without one is ignored
@@ -3881,9 +3892,26 @@ public class MainActivity extends Activity {
             return;
         }
         final String uri = data.toString();
-        final String flowId = pendingOauthId;
+        if (boot == null || !ready) { // cold start: Python is still setting up
+            pendingOauthCallback = uri;
+            return;
+        }
+        runOauthCallback(uri);
+    }
+
+    /** Runs a redirect that arrived before Python was ready (once extensions are loaded). */
+    private void flushOauthCallback() {
+        final String uri = pendingOauthCallback;
+        pendingOauthCallback = "";
+        if (!uri.isEmpty()) {
+            runOauthCallback(uri);
+        }
+    }
+
+    private void runOauthCallback(final String uri) {
         // not consumed here: a forged or failed callback must not eat the real flow's
         // landing; the flag is cleared only when Python accepted the exchange
+        final String flowId = pendingOauthId; // empty after a cold start: Python checks the state
         runBg(() -> {
             String said;
             try {
@@ -5092,6 +5120,7 @@ public class MainActivity extends Activity {
                 if (me != null) {
                     me.showWelcome();
                     me.syncSettingsToPython();
+                    me.flushOauthCallback(); // a redirect that started this cold launch
                 }
             });
         }

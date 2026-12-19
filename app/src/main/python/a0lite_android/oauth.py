@@ -429,6 +429,11 @@ def start(cid, url, scopes=None, client_id=None):
         "created": int(time.time()),
     }
     _put(PENDING_PREFIX + state, json.dumps(record))
+    if not _get(PENDING_PREFIX + state):
+        # the secrets backend silently refused the write (a missing app context or a
+        # failed save): opening the browser would only come back as "unknown state"
+        return {"error": "could not store the login state on this device",
+                "code": "state_not_saved"}
     params = {
         "response_type": "code",
         "client_id": resolved_id,

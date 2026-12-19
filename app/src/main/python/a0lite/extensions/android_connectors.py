@@ -559,6 +559,8 @@ def connectors_oauth_start(cid) -> dict:
 def connectors_oauth_callback(uri) -> dict:
     """The app received the a0lite://oauth/callback redirect: finish the login,
     refresh the connector's tools and re-register the redaction list."""
+    s = store()  # first call after a cold start: this configures oauth with the app's
+    #              secrets store, where the pending login waits (it persists on disk)
     state = ""
     try:
         from urllib.parse import parse_qs, urlsplit
@@ -570,17 +572,20 @@ def connectors_oauth_callback(uri) -> dict:
         return {"ok": False, "error": "missing state"}
     result = oauth.complete(str(uri), state)
     if not result.get("ok"):
-        return {"ok": False, "error": str(result.get("error") or "oauth login failed")}
+        out = {"ok": False, "error": str(result.get("error") or "oauth login failed")}
+        if result.get("code"):  # MainActivity suppresses forged/replayed callbacks on unknown_state
+            out["code"] = str(result["code"])
+        return out
     cid = str(result.get("connector_id") or "")
     name = str(result.get("name") or "")
     tool_count = 0
     try:
-        entry = store().refresh(cid)
+        entry = s.refresh(cid)
         name = name or str(entry.get("name") or "")
     except Exception:
         pass
     try:
-        tool_count = len((store()._tools.get(cid) or {}).get("tools") or [])
+        tool_count = len((s._tools.get(cid) or {}).get("tools") or [])
     except Exception:
         pass
     _register_secrets()

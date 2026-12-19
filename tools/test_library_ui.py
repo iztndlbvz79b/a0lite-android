@@ -97,9 +97,10 @@ def part_callattrs():
     for name, why in sorted(wanted.items()):
         check("callAttr " + name + " (" + why + ")", name in calls, sorted(calls))
     check("onNewIntent override present", "protected void onNewIntent(Intent intent)" in MAIN)
-    check("callback guarded by scheme plus pending flow",
+    check("callback guarded by scheme plus a state parameter (v0.20.8: works from a cold start too)",
           '"a0lite".equals(data.getScheme())' in MAIN
-          and "pendingOauthId.isEmpty()" in MAIN)
+          and "pendingOauthId.isEmpty()" not in MAIN.split("private void dispatchOauthCallback")[-1].split("private void runOauthCallback")[0]
+          and "flushOauthCallback()" in MAIN)
     check("host/path pinning dropped for configurable redirects",
           '"oauth".equals(data.getHost())' not in MAIN
           and '"/callback".equals(data.getPath())' not in MAIN)

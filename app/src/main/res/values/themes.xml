@@ -10,6 +10,10 @@
     </style>
     <style name="AppDialog" parent="@android:style/Theme.Material.Dialog.Alert">
         <item name="android:colorAccent">#B69CFF</item>
+        <!-- the dialog's own text tokens (Theme.java): title, message, fields -->
+        <item name="android:textColorPrimary">#F5F3FF</item>
+        <item name="android:textColorSecondary">#A5A1B8</item>
+        <item name="android:colorBackground">#1B1B2A</item>
         <item name="android:windowAnimationStyle">@style/DialogMotion</item>
     </style>
     <!-- The light variant, applied in MainActivity.onCreate when the app is set to Light or
@@ -24,6 +28,10 @@
     </style>
     <style name="AppDialogLight" parent="@android:style/Theme.Material.Light.Dialog.Alert">
         <item name="android:colorAccent">#6D28D9</item>
+        <!-- the dialog's own text tokens (Theme.java): title, message, fields -->
+        <item name="android:textColorPrimary">#1A1A1A</item>
+        <item name="android:textColorSecondary">#5F6672</item>
+        <item name="android:colorBackground">#F1F0EE</item>
         <item name="android:windowAnimationStyle">@style/DialogMotion</item>
     </style>
     <!-- The 1dp stroke under every overlay page header; the color is painted in paintChrome(). -->

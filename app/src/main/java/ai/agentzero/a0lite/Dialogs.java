@@ -3,16 +3,25 @@ package ai.agentzero.a0lite;
 import android.app.AlertDialog;
 import android.content.Context;
 import android.content.DialogInterface;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.InsetDrawable;
 import android.util.Log;
+import android.view.Window;
 
 /**
- * The one factory for the app's AlertDialogs, with a debug-build guard for the bug that
- * broke the thinking sheet: an AlertDialog built with both a message and a list renders
- * only the message on many Android versions, so the choices vanish.
+ * The one factory for the app's AlertDialogs, with two jobs.
  *
- * Every builder in the app comes from here; in debug builds, show() logs an error when a
- * dialog carries both, so a regression surfaces in the logcat before it ships. In release
- * builds this is a plain newBuilder pass-through.
+ * Every builder in the app comes from here, and every dialog it shows sits on the app's
+ * own panel (v0.20.10): the platform's Material dialog background is a near-black square
+ * with no border, which made the picker, form and confirm dialogs read as black boxes
+ * beside the app's rounded surface cards. The panel is painted from the live Theme
+ * tokens (surface fill, 1dp border, 20dp radius, inset from the screen edges) so Dark,
+ * Light and Pure black all match.
+ *
+ * It also carries a debug-build guard for the bug that broke the thinking sheet: an
+ * AlertDialog built with both a message and a list renders only the message on many
+ * Android versions, so the choices vanish. In debug builds show() logs an error when a
+ * dialog carries both, so a regression surfaces in the logcat before it ships.
  */
 public final class Dialogs {
 
@@ -20,7 +29,46 @@ public final class Dialogs {
     }
 
     public static AlertDialog.Builder newBuilder(Context context) {
-        return BuildConfig.DEBUG ? new Guarded(context) : new AlertDialog.Builder(context);
+        return BuildConfig.DEBUG ? new Guarded(context) : new Styled(context);
+    }
+
+    /** Paints the app panel behind a dialog: surface fill, 1dp border, 20dp radius,
+     *  inset 16dp from the sides and 24dp from the top and bottom (the platform inset). */
+    static void style(AlertDialog dialog) {
+        if (dialog == null || dialog.getWindow() == null) {
+            return;
+        }
+        Window window = dialog.getWindow();
+        float density = window.getDecorView().getResources().getDisplayMetrics().density;
+        GradientDrawable panel = new GradientDrawable();
+        panel.setColor(Theme.SURFACE);
+        panel.setCornerRadius(Math.round(20 * density));
+        panel.setStroke(Math.max(1, Math.round(density)), Theme.BORDER);
+        int side = Math.round(16 * density);
+        int edge = Math.round(24 * density);
+        window.setBackgroundDrawable(new InsetDrawable(panel, side, edge, side, edge));
+    }
+
+    /** A builder whose dialogs get the app panel, whether shown directly or built then shown. */
+    private static class Styled extends AlertDialog.Builder {
+
+        Styled(Context context) {
+            super(context);
+        }
+
+        @Override
+        public AlertDialog create() {
+            AlertDialog dialog = super.create();
+            style(dialog);
+            return dialog;
+        }
+
+        @Override
+        public AlertDialog show() {
+            AlertDialog dialog = super.show();
+            style(dialog); // after show: the content is installed and nothing overrides it later
+            return dialog;
+        }
     }
 
     /** A confirmation with one action; Cancel does nothing. */
@@ -48,12 +96,27 @@ public final class Dialogs {
         final android.widget.EditText field = new android.widget.EditText(context);
         field.setText(initial);
         field.setSelection(field.getText().length());
-        int pad = (int) (16 * context.getResources().getDisplayMetrics().density);
+        field.setSingleLine(true);
+        float density = context.getResources().getDisplayMetrics().density;
+        int pad = Math.round(16 * density);
+        GradientDrawable well = new GradientDrawable();
+        well.setColor(Theme.SURFACE_WELL);
+        well.setCornerRadius(Math.round(6 * density));
+        well.setStroke(Math.max(1, Math.round(density)), Theme.BORDER);
+        field.setBackground(well);
         field.setPadding(pad, pad / 2, pad, pad / 2);
+        field.setTextColor(Theme.TEXT);
+        field.setHintTextColor(Theme.DIM);
+        field.setTextSize(14);
+        android.widget.FrameLayout box = new android.widget.FrameLayout(context);
+        box.setPadding(pad, pad / 2, pad, 0);
+        box.addView(field, new android.widget.FrameLayout.LayoutParams(
+                android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
+                android.widget.FrameLayout.LayoutParams.WRAP_CONTENT));
         final boolean[] answered = {false};
         android.app.AlertDialog dialog = newBuilder(context)
                 .setTitle(title)
-                .setView(field)
+                .setView(box)
                 .setPositiveButton("Save", (d, w) -> {
                     answered[0] = true;
                     answer.run(field.getText().toString());
@@ -71,7 +134,7 @@ public final class Dialogs {
     }
 
     /** A builder that remembers whether a message and a list were both set. */
-    private static final class Guarded extends AlertDialog.Builder {
+    private static final class Guarded extends Styled {
         private boolean hasMessage;
         private boolean hasList;
 

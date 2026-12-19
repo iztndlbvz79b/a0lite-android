@@ -44,6 +44,7 @@ import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.PopupMenu;
+import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -152,6 +153,10 @@ public class MainActivity extends Activity {
     private TextView chipMode;
     private PyObject boot;
     private PyObject manage;
+    private final UpdateManager updateManager = new UpdateManager();
+    private boolean updateCheckInFlight;
+    private AlertDialog updateDialog;
+    private AlertDialog downloadDialog;
     private Md markdown; // the renderer, replayed and continued in order with the segments
 
     // --- Terminal page ----------------------------------------------------------------------------
@@ -206,6 +211,8 @@ public class MainActivity extends Activity {
     private static final String PREF_FONT_FAMILY = "font_family";
     private static final String PREF_THINKING = "thinking";
     private static final String PREF_MODE = "mode";
+    private static final String PREF_UPDATE_AUTO = "update_auto";
+    private static final String PREF_UPDATE_PRERELEASE = "update_prerelease";
     private static final String[] THINKING_LEVELS = {"default", "low", "medium", "high", "max"};
     // the provider picker's fixed "Add gateway..." row: a tag no provider name can carry
     // (names are slugs of [a-z0-9_-], this starts with a control character)
@@ -453,6 +460,7 @@ public class MainActivity extends Activity {
             bootStarted = true;
             new Thread(() -> boot.callAttr("start", getFilesDir().getAbsolutePath(), bridge, BuildConfig.VERSION_NAME), "a0lite").start();
         }
+        new Handler(Looper.getMainLooper()).postDelayed(() -> checkForUpdates(false, false), 1800);
     }
 
     // --- Font size --------------------------------------------------------------------------------
@@ -815,6 +823,7 @@ public class MainActivity extends Activity {
         settingsAdd("Tools", "Standard agent tools and web search", v -> showPage(5));
         settingsAdd("Provider & model", "Choose without touching the chat", v -> providerSettings());
         settingsAdd("Memory", "Notes the model keeps across chats", v -> memoryDialog());
+        buildUpdateSettings();
         runBg(() -> { // the History rows come from Python's settings, off the UI thread
             String options = "{}";
             String used = "{}";
@@ -830,6 +839,158 @@ public class MainActivity extends Activity {
             final String storageJson = used;
             runUi(() -> buildHistorySettings(optionsJson, storageJson));
         });
+    }
+
+    private void buildUpdateSettings() {
+        SharedPreferences prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        boolean automatic = prefs.getBoolean(PREF_UPDATE_AUTO, true);
+        boolean prerelease = prefs.getBoolean(PREF_UPDATE_PRERELEASE, false);
+        long checkedAt = prefs.getLong("update_checked_at", 0);
+        String status = prefs.getString("update_last_status", "Not checked yet");
+        String last = checkedAt <= 0 ? "Never"
+                : android.text.format.DateFormat.getMediumDateFormat(this).format(new java.util.Date(checkedAt))
+                + " " + android.text.format.DateFormat.getTimeFormat(this).format(new java.util.Date(checkedAt));
+        settingsSection("Updates");
+        settingsAdd("Current version", "v" + BuildConfig.VERSION_NAME + " (versionCode " + BuildConfig.VERSION_CODE + ")", null);
+        settingsAdd("Check for updates", "Railway update service", v -> checkForUpdates(true, true));
+        settingsAdd("Automatically check", automatic ? "On: check when A0 Lite starts" : "Off", v -> {
+            prefs.edit().putBoolean(PREF_UPDATE_AUTO, !automatic).apply();
+            buildSettings();
+        });
+        settingsAdd("Include prereleases", prerelease ? "On" : "Off", v -> {
+            prefs.edit().putBoolean(PREF_UPDATE_PRERELEASE, !prerelease).apply();
+            buildSettings();
+        });
+        settingsAdd("Last update check", last, null);
+        settingsAdd("Download and install status", status, null);
+    }
+
+    private void checkForUpdates(boolean manual, boolean showUpToDate) {
+        SharedPreferences prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        if (!manual && !prefs.getBoolean(PREF_UPDATE_AUTO, true)) {
+            return;
+        }
+        if (updateCheckInFlight) {
+            return;
+        }
+        updateCheckInFlight = true;
+        boolean prerelease = prefs.getBoolean(PREF_UPDATE_PRERELEASE, false);
+        updateManager.check(this, manual, prerelease, (release, available, fromCache, error) -> {
+            updateCheckInFlight = false;
+            if (isFinishing() || (Build.VERSION.SDK_INT >= 17 && isDestroyed())) {
+                return;
+            }
+            if (error != null) {
+                if (manual) {
+                    Dialogs.newBuilder(this).setTitle("Update check failed")
+                            .setMessage(error + "\n\nCheck your connection and try again.")
+                            .setPositiveButton("Close", null).show();
+                }
+                return;
+            }
+            if (available && release != null) {
+                String laterTag = prefs.getString("update_later_tag", "");
+                if (manual || !release.tag.equals(laterTag)) {
+                    showUpdateDialog(release, manual);
+                }
+            } else if (manual && showUpToDate) {
+                Dialogs.newBuilder(this).setTitle("A0 Lite is up to date")
+                        .setMessage("You are running v" + BuildConfig.VERSION_NAME
+                                + " (versionCode " + BuildConfig.VERSION_CODE + "), the newest available version.")
+                        .setPositiveButton("Close", null).show();
+            }
+            if (overlayPages[3] != null && overlayPages[3].getVisibility() == View.VISIBLE) {
+                buildSettings();
+            }
+        });
+    }
+
+    private void showUpdateDialog(UpdateManager.Release release, boolean manual) {
+        if (updateDialog != null && updateDialog.isShowing()) {
+            return;
+        }
+        String notes = release.releaseNotes.isEmpty() ? "No release notes were provided." : release.releaseNotes;
+        String message = "Current: v" + BuildConfig.VERSION_NAME + " (" + BuildConfig.VERSION_CODE + ")\n"
+                + "Available: v" + release.versionName + " (" + release.versionCode + ")\n\n" + notes;
+        updateDialog = Dialogs.newBuilder(this).setTitle("A0 Lite update available")
+                .setMessage(message)
+                .setPositiveButton("Update now", (d, w) -> downloadUpdate(release))
+                .setNegativeButton("Later", (d, w) -> getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                        .edit().putString("update_later_tag", release.tag).apply()).create();
+        updateDialog.setOnDismissListener(d -> updateDialog = null);
+        updateDialog.show();
+    }
+
+    private void downloadUpdate(UpdateManager.Release release) {
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        int pad = dip(20);
+        content.setPadding(pad, dip(8), pad, 0);
+        TextView status = new TextView(this);
+        status.setText("Preparing the APK download...");
+        status.setTextColor(TEXT_COLOR());
+        status.setTextSize(14);
+        content.addView(status);
+        ProgressBar progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        progress.setMax(1000);
+        LinearLayout.LayoutParams progressParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dip(28));
+        progressParams.topMargin = dip(12);
+        content.addView(progress, progressParams);
+        downloadDialog = Dialogs.newBuilder(this).setTitle("Downloading A0 Lite")
+                .setView(content).setNegativeButton("Cancel", (d, w) -> updateManager.cancelDownload()).create();
+        downloadDialog.setCanceledOnTouchOutside(false);
+        downloadDialog.setOnDismissListener(d -> {
+            updateManager.cancelDownload();
+            downloadDialog = null;
+        });
+        downloadDialog.show();
+        getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                .putString("update_last_status", "Downloading v" + release.versionName).apply();
+        updateManager.download(this, release, new UpdateManager.DownloadCallback() {
+            public void onProgress(long downloaded, long total) {
+                if (downloadDialog == null || !downloadDialog.isShowing()) return;
+                if (total > 0) {
+                    progress.setProgress((int) Math.min(1000, downloaded * 1000L / total));
+                    status.setText("Downloaded " + percent(downloaded, total) + " ("
+                            + humanBytes(downloaded) + " / " + humanBytes(total) + ")");
+                } else {
+                    status.setText("Downloaded " + humanBytes(downloaded));
+                }
+            }
+
+            public void onComplete(File apk) {
+                if (downloadDialog != null) downloadDialog.dismiss();
+                getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                        .putString("update_last_status", "APK verified; installer opened").apply();
+                try {
+                    boolean opened = UpdateManager.install(MainActivity.this, apk);
+                    Toast.makeText(MainActivity.this, opened
+                            ? "Android's installer is ready. Canceling keeps your current version."
+                            : "Allow A0 Lite to install updates, then tap Update now again.", Toast.LENGTH_LONG).show();
+                } catch (Exception error) {
+                    Toast.makeText(MainActivity.this, "Could not open the APK installer: " + pythonMessage(error), Toast.LENGTH_LONG).show();
+                }
+            }
+
+            public void onCancelled() {
+                if (downloadDialog != null) downloadDialog.dismiss();
+                getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                        .putString("update_last_status", "Download cancelled; partial download kept for resume").apply();
+            }
+
+            public void onError(String message) {
+                if (downloadDialog != null) downloadDialog.dismiss();
+                getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                        .putString("update_last_status", "Download failed: " + message).apply();
+                Dialogs.newBuilder(MainActivity.this).setTitle("Update download failed")
+                        .setMessage(message).setPositiveButton("Close", null).show();
+            }
+        });
+    }
+
+    private static String percent(long current, long total) {
+        return Math.min(100, Math.max(0, current * 100 / total)) + "%";
     }
 
     /** The History block of Settings (item 53): on/off, auto-delete, reasoning, storage, wipe. */
@@ -1606,6 +1767,7 @@ public class MainActivity extends Activity {
             refreshConnectors();
         } else if (which == 3) {
             buildSettings();
+            checkForUpdates(false, false);
         } else if (which == 4) {
             buildAbout();
         } else if (which == 5) {

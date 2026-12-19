@@ -395,3 +395,13 @@ FIX: conversation titles now come from each chat's own first user message instea
 TESTS: `tools/emoji_lint.py` OK, `tools/test_android_tools.py` PASS (116 checks, including authentication fallback), `tools/test_android_surfaces.py` PASS (including per-chat titles), `tools/test_gateway_requests.py` PASS, `tools/test_library_ui.py` PASS.
 NOT RUN HERE (phone checklist): use the configured Responses gateway to generate an image with the gateway's expected key header and create two new chats with different first prompts; verify both images and history entries load independently.
 
+## v0.20.25 (versionCode 67) - Railway OTA updates
+ADD: Android now checks the deployed Railway update service at `https://a0lite-update-server-production.up.railway.app`, using `/api/v1/update/check?versionCode=<installed>` for automatic/manual detection and `/api/v1/update/latest` as metadata fallback. It reads the server's version code, version name, release notes, APK URL, size and SHA-256 digest.
+
+ADD: Settings contains an Updates section with the installed version, manual Check for updates action, automatic checking toggle, prerelease toggle, last check timestamp and download/install status. Automatic checks are cached for six hours and remain silent when offline; manual checks explain failures.
+
+ADD: APK downloads run in the private app cache with progress, cancellation and resumable partial files. Before Android's native installer opens, the updater verifies SHA-256 when supplied, package identity, a higher versionCode and the installed signing certificate. Unknown-app installation permission is handled through Android Settings without bypassing platform security.
+
+TESTS: Railway API response shape verified against `/api/v1/update/latest` and `/api/v1/update/check?versionCode=66`; `tools/emoji_lint.py` OK; `tools/test_library_ui.py` and `tools/test_android_surfaces.py` PASS; debug and release Java/Gradle builds PASS.
+NOT RUN HERE (phone checklist): install v0.20.24, open Settings and use Check for updates against a newer Railway release, cancel/resume the APK download, deny then grant unknown-app installation permission, and cancel the native installer to confirm the existing app remains intact.
+

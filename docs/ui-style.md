@@ -60,7 +60,7 @@ line and chips); `tab-link #89B4FA` stays reserved for in-text links only.
   the end on every toggle — toggling never adds chat lines (the chip is the
   badge).
 - Plan button: only under a reply that is an actual numbered plan (≥ 3 numbered
-  steps) written in Plan mode, once per turn; green, tap target ≥ 48 dp (top bar); compact cards v0.15.1: card header rows 38dp and icon buttons 40dp by decision.
+  steps) written in Plan mode, once per turn; green, tap target ≥ 48 dp (top bar); compact cards: card header rows 29dp and copy icon buttons 30dp (tightened in v0.20.5 from 38/40dp); file cards keep 40dp buttons.
 - Jump pill `↓ Latest`: 11 sp, in the flow above the chips row, right-aligned,
   never overlaying chat text; hidden when the chat is at the bottom.
 - Show-more: `▸ show N more lines` in `tab-link` under a 10-line preview.

@@ -879,8 +879,10 @@
         </ScrollView>
 
         <LinearLayout
+            android:id="@+id/terminal_bar"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
             android:orientation="horizontal"
             android:gravity="center_vertical"
             android:paddingLeft="12dp"
@@ -904,8 +906,8 @@
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
                 android:hint="Run a command"
-                android:inputType="textNoSuggestions|textMultiLine"
-                android:maxLines="4"
+                android:inputType="textNoSuggestions"
+                android:singleLine="true"
                 android:typeface="monospace"
                 android:background="@null"
                 android:textSize="14sp"
@@ -915,8 +917,8 @@
 
             <ImageView
                 android:id="@+id/terminal_send"
-                android:layout_width="44dp"
-                android:layout_height="44dp"
+                android:layout_width="40dp"
+                android:layout_height="40dp"
                 android:padding="10dp"
                 android:src="@drawable/ic_send"
                 android:contentDescription="Run the command"
@@ -983,7 +985,7 @@
             android:layout_height="3dp"
             android:max="100"
             android:progress="0"
-            android:visibility="gone" />
+            android:visibility="invisible" />
 
         <FrameLayout
             android:layout_width="match_parent"
@@ -1002,8 +1004,8 @@
                 android:gravity="center"
                 android:text="Search or type a URL"
                 android:textSize="14sp"
-                android:padding="24dp"
-                android:importantForAccessibility="no" />
+                android:lineSpacingMultiplier="1.2"
+                android:padding="24dp" />
         </FrameLayout>
     </LinearLayout>
 </FrameLayout>

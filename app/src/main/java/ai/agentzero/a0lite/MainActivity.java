@@ -396,9 +396,9 @@ public class MainActivity extends Activity {
         findViewById(R.id.instructions_save).setOnClickListener(v -> saveInstructions());
         findViewById(R.id.instructions_reset).setOnClickListener(v -> resetInstructions());
         findViewById(R.id.skill_add).setOnClickListener(v -> addSkillDialog());
-        paintChrome(); // after every page view is bound, so the theme tokens reach them all
-        setupTerminal();
+        setupTerminal(); // bind the page fields first, so paintChrome reaches them all
         setupBrowser();
+        paintChrome(); // after every page view is bound, so the theme tokens reach them all
 
         sendButton.setOnTouchListener((v, ev) -> { // scale feedback only; never consumes the click
             int a = ev.getActionMasked();
@@ -602,6 +602,11 @@ public class MainActivity extends Activity {
             terminalInput.setTextColor(TEXT_COLOR());
             terminalInput.setHintTextColor(MUTED_COLOR());
         }
+        View terminalBar = findViewById(R.id.terminal_bar);
+        if (terminalBar != null) {
+            terminalBar.setBackground(inputWell());
+            terminalBar.setPadding(dip(10), dip(2), dip(4), dip(2));
+        }
         for (int id : new int[]{R.id.terminal_clear, R.id.terminal_reset, R.id.browser_reload}) {
             ImageView icon = findViewById(id);
             if (icon != null) {
@@ -624,6 +629,7 @@ public class MainActivity extends Activity {
         if (browserView != null) {
             browserView.setBackgroundColor(BG0());
         }
+        paintBrowserReload(); // last: the reload/Go icon follows the painted bar and page
     }
 
     private void skillAddPaint() {
@@ -5548,23 +5554,23 @@ public class MainActivity extends Activity {
             super(MainActivity.this);
             setOrientation(LinearLayout.VERTICAL);
             setBackground(cardBackdrop());
-            setPadding(dip(8), dip(3), dip(8), dip(4)); // same compact card metrics as a ToolCard
+            setPadding(dip(6), dip(2), dip(6), dip(3)); // the tight card metrics, same as a ToolCard
             LinearLayout headRow = new LinearLayout(MainActivity.this);
             headRow.setOrientation(LinearLayout.HORIZONTAL);
             headRow.setGravity(Gravity.CENTER_VERTICAL);
-            headRow.setMinimumHeight(dip(31)); // 3+31+4 = 38dp closed, like a tool card
-            headRow.setPadding(0, dip(2), 0, dip(2));
+            headRow.setMinimumHeight(dip(24)); // 2+24+3 = 29dp closed, like a tool card
+            headRow.setPadding(0, dip(1), 0, dip(1));
             headRow.setOnClickListener(v -> toggle());
             headRow.setContentDescription("Tool activity; tap to expand or collapse");
-            arrow = tintedIcon(R.drawable.ic_chevron_right, MUTED_COLOR(), 14);
-            LinearLayout.LayoutParams ap = new LinearLayout.LayoutParams(dip(16), dip(16));
+            arrow = tintedIcon(R.drawable.ic_chevron_right, MUTED_COLOR(), 12);
+            LinearLayout.LayoutParams ap = new LinearLayout.LayoutParams(dip(12), dip(12));
             headRow.addView(arrow, ap);
-            head = monoText(13, MUTED_COLOR());
+            head = monoText(12, MUTED_COLOR());
             head.setSingleLine(true);
             head.setEllipsize(android.text.TextUtils.TruncateAt.END);
             LinearLayout.LayoutParams hp = new LinearLayout.LayoutParams(0,
                     ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-            hp.setMargins(dip(6), 0, 0, 0);
+            hp.setMargins(dip(4), 0, 0, 0);
             headRow.addView(head, hp);
             addView(headRow);
             rows = new LinearLayout(MainActivity.this);
@@ -5582,7 +5588,7 @@ public class MainActivity extends Activity {
             members.add(segment);
             LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            p.setMargins(0, dip(rows.getChildCount() == 0 ? 0 : 2), 0, 0);
+            p.setMargins(0, dip(rows.getChildCount() == 0 ? 0 : 1), 0, 0);
             card.setLayoutParams(p);
             rows.addView(card);
             card.group = this;
@@ -5664,7 +5670,7 @@ public class MainActivity extends Activity {
         boolean foldWasOpen; // the body's last applied visibility, for fold-transition detection
         final CardState st; // everything shown is decided here, host-tested in CardStateTest
         final ImageView arrow; // a tinted vector: chevron right/down, or the spinner while running
-        final ImageView cmdCopy, outCopy; // 40dp-tap icon buttons in the header row, open cards only
+        final ImageView cmdCopy, outCopy; // compact icon buttons in the header row, open cards only
         final TextView title, outcome, outputView, moreView, exitView;
         final LinearLayout body;
         String[] segment; // the segment this card paints, so its end state is replayed
@@ -5675,29 +5681,29 @@ public class MainActivity extends Activity {
             st = new CardState(id, tool, command, output, state);
             setOrientation(LinearLayout.VERTICAL);
             setBackground(cardBackdrop());
-            setPadding(dip(8), dip(3), dip(8), dip(4)); // the compact card: 8dp in, 3-4dp up and down
+            setPadding(dip(6), dip(2), dip(6), dip(3)); // the tight card: 6dp in, 2-3dp up and down
 
             LinearLayout head = new LinearLayout(MainActivity.this);
             head.setOrientation(LinearLayout.HORIZONTAL);
             head.setGravity(Gravity.CENTER_VERTICAL);
-            head.setMinimumHeight(dip(31)); // closed card lands at 3+31+4 = 38dp (item 56)
-            head.setPadding(0, dip(2), 0, dip(2));
-            arrow = tintedIcon(R.drawable.ic_chevron_right, MUTED_COLOR(), 14);
-            title = monoText(13, TEXT_COLOR());
+            head.setMinimumHeight(dip(24)); // closed card lands at 2+24+3 = 29dp, tight in a full chat
+            head.setPadding(0, dip(1), 0, dip(1));
+            arrow = tintedIcon(R.drawable.ic_chevron_right, MUTED_COLOR(), 12);
+            title = monoText(12, TEXT_COLOR());
             title.setSingleLine(true);
             title.setEllipsize(android.text.TextUtils.TruncateAt.END);
             LinearLayout.LayoutParams titleParams = new LinearLayout.LayoutParams(
                     0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-            titleParams.setMargins(dip(6), 0, dip(6), 0);
-            outcome = monoText(12, MUTED_COLOR());
+            titleParams.setMargins(dip(4), 0, dip(4), 0);
+            outcome = monoText(11, MUTED_COLOR());
             head.addView(arrow);
             head.addView(title, titleParams);
             head.addView(outcome);
             // Copy as two small icon buttons in the header row, there only while the card is open.
-            cmdCopy = headerIcon(R.drawable.ic_copy, "Copy command");
+            cmdCopy = cardHeaderIcon(R.drawable.ic_copy, "Copy command");
             cmdCopy.setOnClickListener(v ->
                     copyText("Command", (st.terminal() ? "$ " : "") + nullSafe(st.command)));
-            outCopy = headerIcon(R.drawable.ic_copy, "Copy output");
+            outCopy = cardHeaderIcon(R.drawable.ic_copy, "Copy output");
             outCopy.setOnClickListener(v -> copyText("Output", nullSafe(st.output)));
             head.addView(cmdCopy);
             head.addView(outCopy);
@@ -5713,26 +5719,26 @@ public class MainActivity extends Activity {
 
             body = new LinearLayout(MainActivity.this);
             body.setOrientation(LinearLayout.VERTICAL);
-            body.setPadding(0, dip(4), 0, 0);
+            body.setPadding(0, dip(3), 0, 0);
             View divider = new View(MainActivity.this);
             divider.setBackgroundColor(STROKE());
             body.addView(divider, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dip(1)));
-            outputView = monoText(12, TEXT_COLOR());
+            outputView = monoText(11, TEXT_COLOR());
             outputView.setBackground(wellBackdrop());
-            outputView.setPadding(dip(8), dip(6), dip(8), dip(6));
+            outputView.setPadding(dip(6), dip(4), dip(6), dip(4));
             outputView.setTextIsSelectable(true);
             body.addView(outputView, new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-            moreView = monoText(12, TAB_COLOR());
-            moreView.setPadding(0, dip(6), 0, 0);
+            moreView = monoText(11, TAB_COLOR());
+            moreView.setPadding(0, dip(4), 0, 0);
             moreView.setOnClickListener(v -> {
                 st.fullOutput = !st.fullOutput;
                 applyAll();
             });
             body.addView(moreView, new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-            exitView = monoText(12, MUTED_COLOR());
-            exitView.setPadding(0, dip(6), 0, 0);
+            exitView = monoText(11, MUTED_COLOR());
+            exitView.setPadding(0, dip(4), 0, 0);
             body.addView(exitView, new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
             addView(body);
@@ -5785,11 +5791,11 @@ public class MainActivity extends Activity {
         }
 
         void applyFontSize() {
-            title.setTextSize(TypedValue.COMPLEX_UNIT_SP, FONT_SIZES[fontIndex] - 2);
-            outcome.setTextSize(TypedValue.COMPLEX_UNIT_SP, Math.max(11, FONT_SIZES[fontIndex] - 3));
-            outputView.setTextSize(TypedValue.COMPLEX_UNIT_SP, Math.max(11, FONT_SIZES[fontIndex] - 3));
-            moreView.setTextSize(TypedValue.COMPLEX_UNIT_SP, Math.max(11, FONT_SIZES[fontIndex] - 3));
-            exitView.setTextSize(TypedValue.COMPLEX_UNIT_SP, Math.max(11, FONT_SIZES[fontIndex] - 3));
+            title.setTextSize(TypedValue.COMPLEX_UNIT_SP, Math.max(11, FONT_SIZES[fontIndex] - 3));
+            outcome.setTextSize(TypedValue.COMPLEX_UNIT_SP, Math.max(10, FONT_SIZES[fontIndex] - 4));
+            outputView.setTextSize(TypedValue.COMPLEX_UNIT_SP, Math.max(10, FONT_SIZES[fontIndex] - 4));
+            moreView.setTextSize(TypedValue.COMPLEX_UNIT_SP, Math.max(10, FONT_SIZES[fontIndex] - 4));
+            exitView.setTextSize(TypedValue.COMPLEX_UNIT_SP, Math.max(10, FONT_SIZES[fontIndex] - 4));
         }
     }
 
@@ -5831,6 +5837,21 @@ public class MainActivity extends Activity {
         view.setPadding(dip(8), dip(8), dip(8), dip(8)); // 24dp icon inside a 40dp box
         view.setVisibility(View.GONE); // applyAll shows it when the card is open
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(dip(40), dip(40));
+        view.setLayoutParams(params);
+        return view;
+    }
+
+    /** A tight 30dp-tap icon button with a 16dp glyph for the tool card header: the cards
+     * pack many to a chat, so their copy buttons stay small; the rest of the header folds. */
+    private ImageView cardHeaderIcon(int drawable, String description) {
+        ImageView view = new ImageView(this);
+        view.setImageResource(drawable);
+        view.setImageTintList(android.content.res.ColorStateList.valueOf(MUTED_COLOR()));
+        view.setImportantForAccessibility(ImageView.IMPORTANT_FOR_ACCESSIBILITY_YES);
+        view.setContentDescription(description);
+        view.setPadding(dip(7), dip(7), dip(7), dip(7)); // 16dp icon inside a 30dp box
+        view.setVisibility(View.GONE); // applyAll shows it when the card is open
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(dip(30), dip(30));
         view.setLayoutParams(params);
         return view;
     }
@@ -6263,35 +6284,35 @@ public class MainActivity extends Activity {
             st = new SubagentState(id);
             setOrientation(LinearLayout.VERTICAL);
             setBackground(cardBackdrop());
-            setPadding(dip(8), dip(3), dip(8), dip(4)); // the compact card: 8dp in, 3-4dp up and down
+            setPadding(dip(6), dip(2), dip(6), dip(3)); // the tight card: same metrics as a ToolCard
 
             head = new LinearLayout(MainActivity.this);
             head.setOrientation(LinearLayout.HORIZONTAL);
             head.setGravity(Gravity.CENTER_VERTICAL);
-            head.setMinimumHeight(dip(31)); // closed card lands at 3+31+4 = 38dp, like a tool card
-            head.setPadding(0, dip(2), 0, dip(2));
-            arrow = tintedIcon(R.drawable.ic_chevron_right, MUTED_COLOR(), 14);
+            head.setMinimumHeight(dip(24)); // closed card lands at 2+24+3 = 29dp, like a tool card
+            head.setPadding(0, dip(1), 0, dip(1));
+            arrow = tintedIcon(R.drawable.ic_chevron_right, MUTED_COLOR(), 12);
             head.addView(arrow);
-            title = monoText(13, TEXT_COLOR());
+            title = monoText(12, TEXT_COLOR());
             title.setSingleLine(true);
             title.setEllipsize(android.text.TextUtils.TruncateAt.END);
             LinearLayout.LayoutParams titleParams = new LinearLayout.LayoutParams(
                     0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-            titleParams.setMargins(dip(6), 0, dip(6), 0);
+            titleParams.setMargins(dip(4), 0, dip(4), 0);
             head.addView(title, titleParams);
-            chip = monoText(11, MUTED_COLOR());
+            chip = monoText(10, MUTED_COLOR());
             chip.setSingleLine(true);
-            chip.setPadding(dip(6), dip(1), dip(6), dip(1));
+            chip.setPadding(dip(4), 0, dip(4), 0);
             head.addView(chip);
-            meta = monoText(11, MUTED_COLOR());
+            meta = monoText(10, MUTED_COLOR());
             meta.setSingleLine(true);
             LinearLayout.LayoutParams metaParams = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            metaParams.setMargins(dip(6), 0, 0, 0);
+            metaParams.setMargins(dip(4), 0, 0, 0);
             head.addView(meta, metaParams);
-            cancel = monoText(11, ERROR_COLOR());
+            cancel = monoText(10, ERROR_COLOR());
             cancel.setText("Cancel");
-            cancel.setPadding(dip(8), dip(6), dip(4), dip(6));
+            cancel.setPadding(dip(6), dip(3), dip(4), dip(3));
             cancel.setContentDescription("Cancel subagent");
             cancel.setOnClickListener(v -> cancelSubagent(this));
             head.addView(cancel);
@@ -6310,22 +6331,22 @@ public class MainActivity extends Activity {
 
             body = new LinearLayout(MainActivity.this);
             body.setOrientation(LinearLayout.VERTICAL);
-            body.setPadding(0, dip(4), 0, 0);
+            body.setPadding(0, dip(3), 0, 0);
             View divider = new View(MainActivity.this);
             divider.setBackgroundColor(STROKE());
             body.addView(divider, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dip(1)));
-            summaryView = monoText(12, TEXT_COLOR());
-            summaryView.setPadding(0, dip(6), 0, 0);
+            summaryView = monoText(11, TEXT_COLOR());
+            summaryView.setPadding(0, dip(4), 0, 0);
             summaryView.setTextIsSelectable(true);
             body.addView(summaryView, new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-            transcriptView = monoText(12, TEXT_COLOR());
+            transcriptView = monoText(11, TEXT_COLOR());
             transcriptView.setBackground(wellBackdrop());
-            transcriptView.setPadding(dip(8), dip(6), dip(8), dip(6));
+            transcriptView.setPadding(dip(6), dip(4), dip(6), dip(4));
             transcriptView.setTextIsSelectable(true);
             LinearLayout.LayoutParams transcriptParams = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            transcriptParams.setMargins(0, dip(6), 0, 0);
+            transcriptParams.setMargins(0, dip(4), 0, 0);
             body.addView(transcriptView, transcriptParams);
             addView(body);
             applyAll();
@@ -6386,12 +6407,12 @@ public class MainActivity extends Activity {
         boolean foldWasOpen;
 
         void applyFontSize() {
-            title.setTextSize(TypedValue.COMPLEX_UNIT_SP, FONT_SIZES[fontIndex] - 2);
-            chip.setTextSize(TypedValue.COMPLEX_UNIT_SP, Math.max(11, FONT_SIZES[fontIndex] - 3));
-            meta.setTextSize(TypedValue.COMPLEX_UNIT_SP, Math.max(11, FONT_SIZES[fontIndex] - 3));
-            cancel.setTextSize(TypedValue.COMPLEX_UNIT_SP, Math.max(11, FONT_SIZES[fontIndex] - 3));
-            summaryView.setTextSize(TypedValue.COMPLEX_UNIT_SP, Math.max(11, FONT_SIZES[fontIndex] - 3));
-            transcriptView.setTextSize(TypedValue.COMPLEX_UNIT_SP, Math.max(11, FONT_SIZES[fontIndex] - 3));
+            title.setTextSize(TypedValue.COMPLEX_UNIT_SP, Math.max(11, FONT_SIZES[fontIndex] - 3));
+            chip.setTextSize(TypedValue.COMPLEX_UNIT_SP, Math.max(10, FONT_SIZES[fontIndex] - 4));
+            meta.setTextSize(TypedValue.COMPLEX_UNIT_SP, Math.max(10, FONT_SIZES[fontIndex] - 4));
+            cancel.setTextSize(TypedValue.COMPLEX_UNIT_SP, Math.max(10, FONT_SIZES[fontIndex] - 4));
+            summaryView.setTextSize(TypedValue.COMPLEX_UNIT_SP, Math.max(10, FONT_SIZES[fontIndex] - 4));
+            transcriptView.setTextSize(TypedValue.COMPLEX_UNIT_SP, Math.max(10, FONT_SIZES[fontIndex] - 4));
         }
     }
 
@@ -7386,23 +7407,25 @@ public class MainActivity extends Activity {
         paintTerminalSend();
     }
 
-    /** The send button is STOP while a command runs and nothing is typed; SEND otherwise. */
+    /** The send button is STOP while a command runs and nothing is typed; SEND otherwise.
+     * It is the chat's round send button, so the two command lines look alike. */
     private void paintTerminalSend() {
         if (terminalSend == null) {
             return;
         }
         boolean hasText = terminalInput != null && !terminalInput.getText().toString().trim().isEmpty();
-        if (terminalRunning && !hasText) {
-            terminalSend.setImageResource(R.drawable.ic_stop);
-            terminalSend.setColorFilter(ERROR_COLOR());
-            terminalSend.setContentDescription("Stop the command");
-        } else {
-            terminalSend.setImageResource(R.drawable.ic_send);
-            terminalSend.setColorFilter(hasText ? OK_COLOR() : MUTED_COLOR());
-            terminalSend.setContentDescription(terminalRunning ? "Send this line to the command" : "Run the command");
-        }
+        boolean stop = terminalRunning && !hasText;
+        GradientDrawable circle = new GradientDrawable();
+        circle.setShape(GradientDrawable.OVAL);
+        circle.setColor(stop ? Theme.STOP_BG : Theme.SEND_BG);
+        terminalSend.setBackground(circle);
+        terminalSend.setImageResource(stop ? R.drawable.ic_stop : R.drawable.ic_send);
+        terminalSend.setColorFilter(stop ? ERROR_COLOR() : hasText ? OK_COLOR() : MUTED_COLOR());
+        terminalSend.setContentDescription(stop ? "Stop the command"
+                : terminalRunning ? "Send this line to the command" : "Run the command");
         if (terminalPrompt != null) {
             terminalPrompt.setText(terminalRunning ? ">" : "$");
+            terminalPrompt.setTextColor(terminalRunning ? WARN_COLOR() : OK_COLOR());
         }
     }
 
@@ -7716,10 +7739,24 @@ public class MainActivity extends Activity {
                 }
                 return false;
             });
+            browserUrl.addTextChangedListener(new TextWatcher() {
+                public void beforeTextChanged(CharSequence s, int a, int b, int c) {
+                }
+
+                public void onTextChanged(CharSequence s, int a, int b, int c) {
+                    paintBrowserReload(); // the icon turns into Go as soon as the bar differs from the page
+                }
+
+                public void afterTextChanged(Editable s) {
+                }
+            });
         }
         ImageView reload = findViewById(R.id.browser_reload);
         if (reload != null) {
             reload.setOnClickListener(v -> browserReloadOrGo());
+        }
+        if (browserEmpty != null) {
+            browserEmpty.setOnClickListener(v -> focusBrowserBar()); // the empty/error hint is a tap to type
         }
         if (browserView == null) {
             return;
@@ -7760,12 +7797,13 @@ public class MainActivity extends Activity {
                     browserProgress.setProgress(0);
                 }
                 showBrowserUrl(url);
+                paintBrowserReload();
             }
 
             @Override
             public void onPageFinished(WebView view, String url) {
                 if (browserProgress != null) {
-                    browserProgress.setVisibility(View.GONE);
+                    browserProgress.setVisibility(View.INVISIBLE); // invisible, not gone: the bar never jumps
                 }
                 showBrowserUrl(url);
             }
@@ -7785,7 +7823,7 @@ public class MainActivity extends Activity {
                     return;
                 }
                 if (newProgress >= 100) {
-                    browserProgress.setVisibility(View.GONE);
+                    browserProgress.setVisibility(View.INVISIBLE);
                 } else {
                     browserProgress.setVisibility(View.VISIBLE);
                     browserProgress.setProgress(newProgress);
@@ -7803,6 +7841,39 @@ public class MainActivity extends Activity {
             browserEmpty.setText("Search or type a URL");
             browserEmpty.setVisibility(View.VISIBLE);
         }
+        paintBrowserReload();
+    }
+
+    /** Focuses the address bar and raises the keyboard (the empty/error hint was tapped). */
+    private void focusBrowserBar() {
+        if (browserUrl == null) {
+            return;
+        }
+        browserUrl.requestFocus();
+        browserUrl.setSelection(browserUrl.getText().length());
+        try {
+            InputMethodManager imm = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+            if (imm != null) {
+                imm.showSoftInput(browserUrl, InputMethodManager.SHOW_IMPLICIT);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** The header icon: a Go chevron in the accent while the bar holds an address the page is
+     * not showing, the reload arrow otherwise; dimmed when there is nothing to reload. */
+    private void paintBrowserReload() {
+        ImageView reload = findViewById(R.id.browser_reload);
+        if (reload == null) {
+            return;
+        }
+        String typed = browserUrl == null ? "" : BrowserUrls.resolve(browserUrl.getText().toString());
+        String current = browserView == null || browserView.getUrl() == null ? "" : browserView.getUrl();
+        boolean go = !typed.isEmpty() && !typed.equals(current);
+        reload.setImageResource(go ? R.drawable.ic_chevron_right : R.drawable.ic_refresh);
+        reload.setColorFilter(go ? OK_COLOR() : TEXT_COLOR());
+        reload.setAlpha(go || !current.isEmpty() ? 1f : 0.35f);
+        reload.setContentDescription(go ? "Go to the typed address" : "Reload the page");
     }
 
     /** Loads what the address bar says: a URL when it looks like one, a search otherwise. */
@@ -7846,16 +7917,18 @@ public class MainActivity extends Activity {
 
     private void showBrowserUrl(String url) {
         if (browserUrl == null || url == null || url.isEmpty() || browserUrl.hasFocus()) {
+            paintBrowserReload();
             return; // the user is editing: never overwrite the bar under their cursor
         }
         if (!url.equals(browserUrl.getText().toString())) {
             browserUrl.setText(url);
         }
+        paintBrowserReload();
     }
 
     private void browserFailed(String url, String description) {
         if (browserProgress != null) {
-            browserProgress.setVisibility(View.GONE);
+            browserProgress.setVisibility(View.INVISIBLE);
         }
         if (browserEmpty == null) {
             return;
@@ -7872,6 +7945,7 @@ public class MainActivity extends Activity {
                 ? "" : "\n" + description;
         browserEmpty.setText("Could not load " + host + why);
         browserEmpty.setVisibility(View.VISIBLE);
+        paintBrowserReload();
     }
 
     /** Hands a URL the page cannot show to another app; schemes no browser should open are refused. */

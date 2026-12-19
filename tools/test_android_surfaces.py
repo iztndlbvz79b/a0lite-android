@@ -1093,6 +1093,74 @@ def part_gateway_bridge():
     cleanup("bridge-one", "bridge-two", "bridge-live")
 
 
+def part21():
+    """Resumed chats and per-chat playbooks (item 5): a resumed chat carries no attached
+    playbooks in the archive (CORE only, even for a non-dev message), and a dev-intent
+    message after the resume attaches the dev playbook again."""
+    import extensions.agent as agent_mod
+    import extensions.android as android_mod
+    import extensions.android_builtin as builtin_mod
+    import extensions.android_history as ah
+    from extensions import chat as chat_mod
+
+    class Call:
+        def __init__(self, text):
+            self.args, self.result = (text,), None
+
+    real_meta = dict(chat_mod.meta)
+    real_messages = list(agent_mod.messages)
+    real_saved = chat_mod.saved
+    loop = asyncio.new_event_loop()
+    thread = threading.Thread(target=loop.run_forever, daemon=True)
+    thread.start()
+    real_loop = android_mod._loop
+    try:
+        android_mod._loop = loop
+        for cid, text, want_dev in (("reshist", "fix this bug in the code", True),
+                                    ("reshist2", "hello", False)):
+            store.save_conversation(ah.history_dir(), conv(cid, [
+                {"role": "user", "content": "earlier message"},
+                {"role": "assistant", "content": "earlier reply"},
+            ]), redact=bridge.redact)
+            # the open chat's stale metadata still carries the dev playbook for this very id
+            chat_mod.meta.clear()
+            chat_mod.meta["id"] = cid
+            chat_mod.meta["sections"] = {"a0lite_instructions": "stale"}
+            chat_mod.meta["builtin"] = {"chat": cid, "modules": ["a0lite_dev"]}
+            chat_mod.saved = False
+            said = json.loads(ah.history_open(cid))
+            check("21 history_open accepted %s" % cid, said.get("ok") is True, said)
+            deadline = time.time() + 5
+            while time.time() < deadline and not chat_mod.meta.get("resumed"):
+                time.sleep(0.01)
+            time.sleep(0.1)
+            check("21 %s resumed with its id" % cid, chat_mod.meta.get("id") == cid, chat_mod.meta)
+            check("21 %s resume dropped the stale playbook state" % cid,
+                  "builtin" not in chat_mod.meta, chat_mod.meta.get("builtin"))
+            check("21 %s resumed chat starts with CORE only" % cid,
+                  "a0lite_dev" not in agent_mod.sections(), list(agent_mod.sections()))
+            builtin_mod._on_message(Call(text))
+            sections = agent_mod.sections()
+            if want_dev:
+                check("21 dev-intent message re-attaches the dev playbook after resume",
+                      "a0lite_dev" in sections, list(sections))
+                check("21 the re-attached playbook is kept in the chat's metadata",
+                      chat_mod.meta.get("builtin", {}).get("chat") == cid
+                      and "a0lite_dev" in chat_mod.meta.get("builtin", {}).get("modules", []),
+                      chat_mod.meta.get("builtin"))
+            else:
+                check("21 non-dev message after resume leaves CORE only",
+                      "a0lite_dev" not in sections, list(sections))
+    finally:
+        android_mod._loop = real_loop
+        agent_mod.messages[:] = real_messages
+        chat_mod.meta.clear()
+        chat_mod.meta.update(real_meta)
+        chat_mod.saved = real_saved
+        loop.call_soon_threadsafe(loop.stop)
+        thread.join(timeout=5)
+
+
 def part20():
     """llm.events vs a stream cut from outside (the 'NoneType object has no attribute
     peek' device error): the app closes the model connections from another thread to
@@ -1234,7 +1302,7 @@ PARTS = [(1, part1), (2, part2), (3, part3), (4, part4), (5, part5),
          (6, part6), (7, part7), (8, part8), (9, part9), (10, part10), (11, part11),
          (12, part12), (13, part13), (14, part14),
          (15, part15), (16, part16), (17, part17), (18, part_gateway_core),
-         (19, part_gateway_bridge), (20, part20)]
+         (19, part_gateway_bridge), (20, part20), (21, part21)]
 
 
 def main():

@@ -263,6 +263,7 @@ def history_open(cid: str, summarize: bool = False) -> str:
             chat_mod.meta.update({"id": conv["id"], "created": conv.get("created", ""),
                                   "resumed": time.strftime("%Y-%m-%d %H:%M:%S")})
             chat_mod.meta.pop("sections", None)  # the archive carries no system message: renew() must re-attach every section (the built-in instructions included) on the next turn
+            chat_mod.meta.pop("builtin", None)  # playbooks attached before the resume are not kept: a dev-intent message attaches them again
             from extensions import subagent
 
             restored, changed = subagent.restore(conv.get("subagents"))

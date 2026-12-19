@@ -1,4 +1,4 @@
-"""The terminal tool: shell commands in a bash that stays between calls, in a pseudo-terminal of its own.
+"""The terminal tool: shell commands in a shell that stays between calls, in a pseudo-terminal of its own.
 
 The shell's prompt is a marker no output can hold, so the end of a command and its exit code are known
 and not guessed. A command that runs long or asks something does not hang the agent: control goes back
@@ -12,6 +12,7 @@ import os
 import re
 import secrets
 import shlex
+import shutil
 import signal
 import tempfile
 import time
@@ -45,11 +46,48 @@ def clean(text: str) -> str:
     return "\n".join(line.rstrip("\r").rsplit("\r", 1)[-1] for line in CODES.sub("", text).split("\n"))
 
 
+SHELLS = ("bash", "mksh", "sh")  # in the order a device's shell is chosen for the sessions
+
+SHELL_ARGS = {  # startup arguments: bash skips its startup files and line editing, the others are interactive
+    "bash": ["--noprofile", "--norc", "--noediting"],
+    "mksh": ["-i"],
+    "sh": ["-i"],
+}
+
+
+def available() -> list[str]:
+    """The shells found on this device by the startup probe, or on PATH when there is no probe."""
+    try:
+        from . import android
+
+        probe = android._probe_cache
+        if probe is not None:
+            return list(probe.get("available") or [])
+    except Exception:
+        pass
+    return [name for name in SHELLS if shutil.which(name)]
+
+
+def shell_name() -> str:
+    """The shell the sessions run: bash when the probe found it, else mksh, else sh."""
+    found = available()
+    return next((name for name in SHELLS if name in found), "sh")
+
+
+def description() -> str:
+    """The terminal tool's description: the prompt, naming the shell the probe found on this device."""
+    shell = shell_name()
+    named = "bash" if shell == "bash" else f"{shell} (bash is not available on this device)"
+    return config.prompt("terminal").replace("{shell}", named)
+
+
 @extensible
 def spawn(marker: str) -> tuple[list[str], dict[str, str]]:
-    """What a session runs, and its environment: a bash whose prompt is `marker`, the exit code and `]`."""
-    env = os.environ | {"PS1": marker + "$?]", "PS2": "", "HISTFILE": "/dev/null", "PAGER": "cat", "GIT_PAGER": "cat"}
-    return ["bash", "--noprofile", "--norc", "--noediting"], env
+    """What a session runs, and its environment: the device's shell whose prompt is `marker`, the exit code and `]`."""
+    shell = shell_name()
+    env = os.environ | {"PS1": marker + "$?]", "PS2": "", "HISTFILE": "/dev/null", "ENV": "/dev/null",
+                        "PAGER": "cat", "GIT_PAGER": "cat"}
+    return [shell, *SHELL_ARGS[shell]], env
 
 
 class Shell:
@@ -225,7 +263,7 @@ def syntax(call: Call) -> None:
         call.result = colored(text)
 
 
-@tool("terminal", config.prompt("terminal"), PARAMETERS)
+@tool("terminal", description(), PARAMETERS)
 async def terminal(command: str = "", input: str = "", reset: bool = False, session: int = 0, background: bool = False) -> str | Result:
     session = int(str(session))
     reset = str(reset).lower() == "true"
@@ -238,6 +276,13 @@ async def terminal(command: str = "", input: str = "", reset: bool = False, sess
         shell = shells[session] = create_shell()
     async with shell.turn:
         return await call(shell, command, input, reset, background)
+
+
+@after("extensions.tools.list_tools")
+def describe(call) -> None:
+    """The terminal schema names the shell the probe found, also when the probe result changed since import."""
+    if found := call.result.get("terminal"):
+        found.description = description()
 
 
 async def call(shell: Shell, command: str, input: str, reset: bool, background: bool = False) -> str | Result:

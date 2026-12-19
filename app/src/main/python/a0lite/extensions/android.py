@@ -654,8 +654,6 @@ def android_env(call) -> None:
     # skills are listed once, in the <skills> section; repeating them here doubled every skill's tokens
     lines.append("- Installed skills, if any, are listed in the <skills> section; read a skill's SKILL.md (path there) when it is relevant.")
     lines += [f"- Skills are installed under {home}/.agents/skills, one folder per skill with a SKILL.md (front matter: name, description); disabled skills wait in {home}/.agents/skills-off. Add or edit SKILL.md files there when the user asks, and tell them to switch tabs if they want to see the change.",
-              "- The terminal is mksh with toybox commands (ls, cat, cp, mv, rm, grep, sed, find, ps, top, df, du, wc, head, tail, tar, sleep, date). "
-              "There is no python3, bash or node; curl is available on many devices but not all.",
               "- $A0LITE is this installation's folder, $A0LITE_SESSION the session folder.",
               "- Slash commands (/model, /provider, ...) are typed in the chat input by the user; they cannot be run from the terminal."]
     call.result["android"] = "\n".join(lines)
@@ -1526,7 +1524,7 @@ def workspace_path() -> str:
 # the model on an available alternative from the first try, and never rerun a known miss.
 
 
-DEVICE_TOOLS = ["sh", "ls", "cat", "grep", "find", "head", "tail", "sed", "awk", "curl", "wget",
+DEVICE_TOOLS = ["sh", "bash", "mksh", "ls", "cat", "grep", "find", "head", "tail", "sed", "awk", "curl", "wget",
                 "tar", "unzip", "ps", "kill", "sleep", "timeout", "which", "env", "mkdir", "cp",
                 "mv", "rm", "date", "pm", "am", "python3"]
 

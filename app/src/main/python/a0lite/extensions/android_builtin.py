@@ -4,7 +4,8 @@ attach only when the task calls for them.
 The core (identity, safety, verification, tool rules, essential communication) rides the
 system prompt of every request. The heavier playbooks — development and debugging,
 sub-agent delegation, sandbox operations — attach as sections when the user's message
-matches what they cover, and stay attached for the rest of the chat. Classification is a
+matches what they cover, and stay attached for the rest of the chat; the attached set is
+kept in the chat's metadata, so a new chat starts from the core again. Classification is a
 keyword match on the message: no extra model call, no latency. A module that appears
 mid-chat reaches the model through `agent.renew`'s changed-section note, the same
 mechanism that re-attaches sections after a resume.
@@ -16,6 +17,8 @@ is unchanged: chat keeps role=system; anthropic joins into `system`, gemini into
 """
 
 from core.extensions import after, before
+
+from . import chat
 
 CORE = """\
 # A0 Lite — Built-in Model Instructions (core)
@@ -55,7 +58,6 @@ When working with code:
 - Avoid unnecessary refactoring.
 - Verify changes with relevant tests and builds.
 - Report exactly which files were modified.
-- Never invent test results.
 - Follow existing coding standards.
 - Check dependencies before introducing new ones.
 - Avoid breaking existing APIs and integrations.
@@ -89,8 +91,6 @@ Never declare a bug fixed merely because the application compiles.
 For development tasks, report: what was investigated; root cause, if established; what changed; files modified; tests actually executed; test results; build status; remaining issues; any unverified assumptions.
 
 For releases, additionally provide: version number; APK or artifact location; SHA256 checksum, when applicable; release link, if actually published.
-
-Never claim tests passed unless they were actually executed.
 
 For multi-step work: understand the request, inspect context, identify constraints and risks, plan, implement carefully, test, and report. Work incrementally and verify each major stage. Do not modify unrelated components because they are convenient to change. Do not skip investigation simply because a solution appears obvious.
 """
@@ -158,28 +158,39 @@ Always distinguish: written but not executed; executed but not fully tested; tes
 Never claim the sandbox can access the internet, the user's device, remote services, or arbitrary local files unless the available tools actually support it. Treat sandbox files as potentially sensitive; never print credentials; respect sandbox boundaries.
 """
 
-MODULES = {  # section name -> (playbook, keywords in the user's message that call for it)
-    "a0lite_dev": (DEV, ("code", "bug", "debug", "error", "exception", "traceback", "crash",
-                         "implement", "refactor", "function", "compile", "build", "test",
-                         "gradle", "apk", "app", "android", "python", "java", "kotlin",
-                         "script", "fix", "release", "version", "commit", "git")),
+MODULES = {  # section name -> (playbook, explicit intent phrases in the user's message that call for it)
+    "a0lite_dev": (DEV, ("debug", "debugging", "refactor", "refactoring", "implement",
+                         "traceback", "compile", "bug", "gradle", "apk",
+                         "stack trace", "unit test", "code review", "pull request",
+                         "merge conflict", "fix this", "fix the bug", "fix a bug",
+                         "fix the code", "fix my code", "fix the error", "fix the build",
+                         "fix the test", "build fails", "build failed", "build error",
+                         "build the app", "build an apk", "write code", "write a function",
+                         "write a script", "write tests", "python script",
+                         "git commit", "commit changes", "git diff")),
     "a0lite_agents": (AGENTS, ("sub-agent", "sub agent", "subagent", "delegate", "spawn",
                                "investigate in parallel")),
-    "a0lite_sandbox": (SANDBOX, ("file", "directory", "folder", "terminal", "shell",
-                                 "command", "workspace", "path", "sandbox", "download",
-                                 "upload", "attachment", "artifact", "deploy", "run ")),
+    "a0lite_sandbox": (SANDBOX, ("sandbox", "workspace", "terminal", "shell",
+                                 "working directory", "current directory", "command line",
+                                 "shell command", "terminal command", "run this command",
+                                 "run a command", "run the command", "run command",
+                                 "run this script", "run the script", "run the tests",
+                                 "run tests", "execute this command", "execute the command",
+                                 "execute this script", "execute the script",
+                                 "command failed", "command not found", "exit code",
+                                 "download", "upload", "attachment", "artifact", "deploy")),
 }
 
-_attached: set[str] = set()  # modules already sent to the model; they stay for the chat
+_orphan: set[str] = set()  # playbooks of a session without a chat (piped input); the process is its chat
 
 NAME = "a0lite_instructions"
 
 
 def classify(text: str) -> set[str]:
-    """The modules a user message calls for: a plain keyword match, no model call.
+    """The modules a user message calls for: a match on explicit intent phrases, no model call.
 
-    Words match on word boundaries, so "happy" does not call for the development
-    playbook; multiword phrases match as substrings.
+    Single words match on word boundaries, so "happy" does not call for the development
+    playbook; multiword phrases match as substrings. Only explicit intent attaches a playbook.
     """
     import re
 
@@ -197,12 +208,33 @@ def classify(text: str) -> set[str]:
     return found
 
 
+def attached() -> set[str]:
+    """The playbooks attached to the current chat so far, kept in its metadata like `sections`.
+
+    A new chat, with its own id, starts from the core again; a resumed chat keeps its own.
+    """
+    if not chat.meta:
+        return set(_orphan)
+    state = chat.meta.get("builtin")
+    if not isinstance(state, dict) or state.get("chat") != chat.meta.get("id"):
+        return set()
+    return {name for name in state.get("modules", ()) if name in MODULES}
+
+
 @before("extensions.agent.turn")
 def _on_message(call) -> None:
     """A user message arrives: attach the playbooks it calls for, before the first
     system prompt is built and before every later renew()."""
     try:
-        _attached.update(classify(call.args[0] if call.args else ""))
+        wanted = classify(call.args[0] if call.args else "")
+        if not chat.meta:  # no chat to keep them in: the process is the session
+            _orphan.update(wanted)
+            return
+        modules = attached() | wanted
+        state = chat.meta.get("builtin")
+        same = isinstance(state, dict) and state.get("chat") == chat.meta.get("id")
+        if not same or set(state.get("modules", ())) != modules:
+            chat.update("builtin", {"chat": chat.meta.get("id"), "modules": sorted(modules)})
     except Exception:
         pass
 
@@ -211,5 +243,5 @@ def _on_message(call) -> None:
 def builtin(call) -> None:
     """The core on every request; the playbooks the chat has called for so far."""
     call.result[NAME] = CORE
-    for name in sorted(_attached):
+    for name in sorted(attached()):
         call.result[name] = MODULES[name][0]

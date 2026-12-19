@@ -551,7 +551,12 @@ def tools_search_config(backend, url) -> str:
         from core import config as core_config
 
         said = core_config.load().get("tools", {})
-        said["web_search"] = {"backend": str(backend or ""), "url": str(url or "")}
+        said = dict(said) if isinstance(said, dict) else {}
+        old = said.get("web_search")
+        entry = {"backend": str(backend or ""), "url": str(url or "")}
+        if isinstance(old, dict) and "enabled" in old:  # keep the on/off switch set in Settings > Tools
+            entry["enabled"] = bool(old["enabled"])
+        said["web_search"] = entry
         core_config.save({"tools": said})
         return '{"ok": true, "key_set": %s}' % ("true" if at.search_key() else "false")
     except Exception as e:

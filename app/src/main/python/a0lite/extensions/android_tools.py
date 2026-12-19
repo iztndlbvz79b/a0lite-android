@@ -63,20 +63,35 @@ _NOT_AVAILABLE = [("computer_use", "Needs accessibility and screen capture: not 
 # --- Config and secrets -------------------------------------------------------------------------
 
 def _tools_cfg() -> dict:
-    return config.load().get("tools", {})
+    said = config.load().get("tools", {})
+    return said if isinstance(said, dict) else {}
+
+
+def _search_cfg() -> dict:
+    """The web_search settings (backend, url, and its on/off flag); a bare bool or anything else reads as none."""
+    said = _tools_cfg().get("web_search")
+    return said if isinstance(said, dict) else {}
 
 
 def enabled(name: str) -> bool:
     """Whether a tool is on: the Settings switch decides, defaults in _CONFIG_DEFAULTS."""
     mine = _tools_cfg().get(name)
+    if isinstance(mine, dict):  # web_search keeps its backend and url in the same entry; no flag means on
+        return bool(mine.get("enabled", True))
     if mine is not None:
         return bool(mine)
     return _CONFIG_DEFAULTS.get(name, (False, "", ""))[0]
 
 
 def set_enabled(name: str, on: bool) -> None:
-    said = _tools_cfg()
-    said[name] = bool(on)
+    said = dict(_tools_cfg())
+    mine = said.get(name)
+    if isinstance(mine, dict):  # keep what the entry holds (web_search's backend and url), flip only the switch
+        said[name] = {**mine, "enabled": bool(on)}
+    elif name == "web_search":  # no backend saved yet: start an entry the settings screen can read
+        said[name] = {"backend": "", "url": "", "enabled": bool(on)}
+    else:
+        said[name] = bool(on)
     config.save({"tools": said})
 
 
@@ -864,7 +879,7 @@ async def web_fetch(url: str = "", max_chars: int = 20_000) -> str | Result:
 async def web_search(query: str = "", max_results: int = 5) -> str | Result:
     if not enabled("web_search"):
         return Result("Web search isn't configured. Open Settings > Tools to set it up.", False)
-    said = _tools_cfg().get("web_search", {})
+    said = _search_cfg()
     backend, base_url = said.get("backend", ""), str(said.get("url", "")).strip()
     if backend not in ("brave", "searxng") or not base_url:
         return Result("Web search isn't configured. Open Settings > Tools to set it up.", False)
@@ -1087,11 +1102,12 @@ def tools_overview() -> str:
         function = schema.get("function") or {}
         per[function.get("name", "")] = len(json.dumps(schema)) // 4
     rows = []
+    search = _search_cfg()
     for name, (default, description, status) in _CONFIG_DEFAULTS.items():
         on = enabled(name)
         state = status
         if name == "web_search" and on:
-            state = "ready" if (_tools_cfg().get("web_search", {}).get("backend")) else "needs setup"
+            state = "ready" if search.get("backend") else "needs setup"
         if name in ("memory", "code_execution") and not on:
             state = "off"
         rows.append({"name": name, "on": on, "description": description, "status": state,
@@ -1103,8 +1119,8 @@ def tools_overview() -> str:
                      "policy": "-", "tokens": 0})
     return json.dumps({"tools": rows, "total_tokens": _estimate(schemas), "deferred": sorted(_deferred),
                        "search_key_set": bool(search_key()),
-                       "search_backend": _tools_cfg().get("web_search", {}).get("backend", ""),
-                       "search_url": _tools_cfg().get("web_search", {}).get("url", "")})
+                       "search_backend": search.get("backend", ""),
+                       "search_url": search.get("url", "")})
 
 
 def memory_files() -> str:

@@ -15,4 +15,6 @@ Staged native artifacts: Termux proot 5.1.107.105 and its loader(s), patched lib
 
 Alpine 3.25.1 pinned minirootfs, archives SHA256 verified from official checksum files:
 - aarch64: 4,048,131 bytes, SHA256 ec3045bc27d4fdb0a6f4405f7f8a71058477832225c03f853f062e949d442964
-- armv7: 3,198,979 bytes, SHA256 8613f913a130001b88e2477f6c032da5c170eb7854aff9a5f3e25c6225235469
+ - armv7: 3,198,979 bytes, SHA256 8613f913a130001b88e2477f6c032da5c170eb7854aff9a5f3e25c6225235469
+
+Final Milestone 1 spike build after ARM64-only packaging: app/build/outputs/apk/spike/app-spike.apk, 18,971,377 bytes, SHA-256 984B72A012AC3E29A70558BDB3E505AB3F27A88C0BC56BF97A8C2E19FB19E43C. apksigner SHA-256: 98:4C:86:9C:0D:67:1B:D1:FB:2D:2A:04:7B:EF:16:6C:65:B3:8F:F5:54:9A:72:83:2D:D4:38:ED:DC:42:22:5C. APK native entries contain arm64-v8a only; no device or emulator testing was run.

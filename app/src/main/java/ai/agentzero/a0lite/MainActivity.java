@@ -5261,7 +5261,10 @@ public class MainActivity extends Activity {
         if (terminalDialogProgress != null) terminalDialogProgress.setVisibility(View.GONE);
         if (terminalDialogCancel != null) terminalDialogCancel.setVisibility(View.GONE);
         if (terminalDialog != null) terminalDialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(true);
-        if (readyNow) buildSettings();
+        if (readyNow) {
+            terminalEngine.setBackendSelected(true);
+            buildSettings();
+        }
         refreshTerminalDiagnosis();
     }
 

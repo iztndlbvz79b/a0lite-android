@@ -4,6 +4,7 @@ import android.app.Application;
 import android.content.Intent;
 import android.os.Build;
 import android.os.Process;
+import android.os.Environment;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.PrintWriter;
@@ -42,7 +43,16 @@ public final class A0Application extends Application {
     private void writeMarker(String value) { append(new File(getFilesDir(), "spike-log.txt"), value); }
     private void writeCrash(String value) {
         byte[] bytes = value.getBytes(StandardCharsets.UTF_8);
-        write(new File(getFilesDir(), "spike-crash.txt"), bytes);
+        File crashes = new File(getFilesDir(), "crashes");
+        if (!crashes.isDirectory()) crashes.mkdirs();
+        write(new File(crashes, "latest.txt"), bytes);
+        write(new File(crashes, "crash-" + System.currentTimeMillis() + ".txt"), bytes);
+        write(new File(getFilesDir(), "spike-crash.txt"), bytes); // compatibility with the crash viewer
+        File downloads = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+        File publicCrashes = new File(downloads, "A0Lite-crashes");
+        if (!publicCrashes.isDirectory()) publicCrashes.mkdirs();
+        write(new File(publicCrashes, "latest.txt"), bytes);
+        write(new File(publicCrashes, "crash-" + System.currentTimeMillis() + ".txt"), bytes);
         File external = getExternalFilesDir(null);
         if (external != null) write(new File(external, "spike-crash.txt"), bytes);
     }

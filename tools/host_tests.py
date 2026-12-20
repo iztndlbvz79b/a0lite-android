@@ -62,6 +62,22 @@ def main():
     check("section stays small", len(section) // 4 < 150)
     check("probe cache reused, not reprobed", android._probe_cache["version"] == "t")
 
+    # ARM64-only terminal contract and the shared workspace/cache bindings are source-level
+    # checks: the Java engine itself requires Android and is exercised by the signed build.
+    engine_path = os.path.join(os.path.dirname(__file__), "..", "app", "src", "main", "java",
+                               "ai", "agentzero", "a0lite", "TerminalEngine.java")
+    with open(engine_path, encoding="utf-8") as handle:
+        engine = handle.read()
+    check("ABI selection keeps arm64-v8a", 'a.equals("arm64-v8a")' in engine)
+    check("ABI selection has no armv7 path", "armeabi-v7a" not in engine and "armv7" not in engine)
+    check("workspace bind targets /root/workspace", ':/root/workspace' in engine)
+    check("Yarn cache is inside root", 'YARN_CACHE_FOLDER' in engine and '/root/.cache/yarn' in engine)
+    check("npm cache is inside root", 'npm_config_cache' in engine and '/root/.cache/npm' in engine)
+    gradle_path = os.path.join(os.path.dirname(__file__), "..", "app", "build.gradle.kts")
+    with open(gradle_path, encoding="utf-8") as handle:
+        gradle = handle.read()
+    check("spike build has no ARMv7 filter", 'abiFilters += "armeabi-v7a"' not in gradle)
+
     # Missing-tool guard: a known miss answers at once, never runs again.
     android._missing_tools.update({"python3"})
     terminal = type("T", (), {"name": "terminal"})()

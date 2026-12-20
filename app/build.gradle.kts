@@ -66,7 +66,6 @@ android {
         }
         create("spike") {
             initWith(getByName("debug"))
-            ndk { abiFilters += "armeabi-v7a" }
             applicationIdSuffix = ".spike"
             versionNameSuffix = "-spike"
             resValue("string", "app_name", "A0Lite Spike")

@@ -5067,8 +5067,7 @@ public class MainActivity extends Activity {
         try { if (logFile.exists()) logFile.delete(); } catch (Throwable ignored) {}
         spikeLog("BEGIN terminal spike");
         String abi = Build.SUPPORTED_ABIS.length == 0 ? "unknown" : Build.SUPPORTED_ABIS[0];
-         final String requestedArchive = abi.equals("arm64-v8a") ? "rootfs/aarch64.tar.gz"
-                 : abi.equals("armeabi-v7a") ? "rootfs/armv7.tar.gz" : null;
+         final String requestedArchive = abi.equals("arm64-v8a") ? "rootfs/aarch64.tar.gz" : null;
          runBg(() -> {
          try {
          String archive = requestedArchive;
@@ -5130,6 +5129,7 @@ public class MainActivity extends Activity {
 
     private String terminalStatusText() {
         if (terminalEngine == null || !terminalEngine.backendSelected()) return "Sandbox";
+        if (!terminalEngine.supportsAbi()) return "This device isn't supported (needs 64-bit ARM)";
         return terminalEngine.isReady() ? "Terminal ready" : "Terminal not set up";
     }
 

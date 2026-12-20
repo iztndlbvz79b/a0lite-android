@@ -5078,10 +5078,11 @@ public class MainActivity extends Activity {
             if (!version.contains("exit=0")) { showSpikeReport(report.toString()); return; }
             String first = runSpikeProcess(proot, root, loader,
                     java.util.Arrays.asList("-0", "-r", root.getAbsolutePath(), "--link2symlink", "-b", "/dev", "-b", "/proc", "-b", "/sys", "-b", "/etc/resolv.conf", "/bin/sh", "-c", "uname -a; apk --version"), false);
-            boolean fallback = first.contains("exit=") && !first.contains("exit=0");
+            boolean fallback = !first.startsWith("proot step:") || !first.matches("(?s).*\\nexit=0\\n.*");
             if (fallback) first = runSpikeProcess(proot, root, loader,
                     java.util.Arrays.asList("-0", "-r", root.getAbsolutePath(), "--link2symlink", "-b", "/dev", "-b", "/proc", "-b", "/sys", "-b", "/etc/resolv.conf", "/bin/sh", "-c", "uname -a; apk --version"), true);
-            report.append("PROOT_NO_SECCOMP=1 worked: ").append(fallback).append('\n').append(first);
+            boolean noSeccompWorked = fallback && first.matches("(?s).*\\nexit=0\\n.*");
+            report.append("PROOT_NO_SECCOMP=1 worked: ").append(noSeccompWorked).append('\n').append(first);
             report.append(runSpikeProcess(proot, root, loader,
                     java.util.Arrays.asList("-0", "-r", root.getAbsolutePath(), "--link2symlink", "-b", "/dev", "-b", "/proc", "-b", "/sys", "-b", "/etc/resolv.conf", "/bin/sh", "-c", "apk add nodejs yarn git; node -v; yarn -v; git --version"), false));
         }
@@ -5144,27 +5145,32 @@ public class MainActivity extends Activity {
         command.add(proot);
         command.addAll(args);
         ProcessBuilder builder = new ProcessBuilder(command).directory(root);
-        builder.redirectErrorStream(true);
+        builder.redirectErrorStream(false);
         builder.environment().put("PROOT_LOADER", loader);
         if (Build.SUPPORTED_32_BIT_ABIS.length > 0) {
             File loader32 = new File(getApplicationInfo().nativeLibraryDir, "libproot-loader32.so");
             if (loader32.isFile()) builder.environment().put("PROOT_LOADER32", loader32.getAbsolutePath());
         }
         builder.environment().put("LD_LIBRARY_PATH", getApplicationInfo().nativeLibraryDir);
-        builder.environment().put("PROOT_TMP_DIR", new File(getCacheDir(), "proot-tmp").getAbsolutePath());
+        File tmp = new File(getCacheDir(), "proot-tmp");
+        tmp.mkdirs();
+        builder.environment().put("PROOT_TMP_DIR", tmp.getAbsolutePath());
         builder.environment().put("HOME", "/root");
         if (noSeccomp) builder.environment().put("PROOT_NO_SECCOMP", "1");
         StringBuilder out = new StringBuilder("proot step: ").append(args).append('\n');
         try {
             Process process = builder.start();
-            java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
-            Thread reader = new Thread(() -> { try { process.getInputStream().transferTo(bytes); } catch (Exception ignored) {} });
-            reader.start();
+            java.io.ByteArrayOutputStream stdout = new java.io.ByteArrayOutputStream();
+            java.io.ByteArrayOutputStream stderr = new java.io.ByteArrayOutputStream();
+            Thread outReader = new Thread(() -> { try { process.getInputStream().transferTo(stdout); } catch (Exception ignored) {} });
+            Thread errReader = new Thread(() -> { try { process.getErrorStream().transferTo(stderr); } catch (Exception ignored) {} });
+            outReader.start(); errReader.start();
             boolean ended = process.waitFor(120, java.util.concurrent.TimeUnit.SECONDS);
             if (!ended) process.destroyForcibly();
-            reader.join(2000);
+            outReader.join(2000); errReader.join(2000);
             out.append("exit=").append(ended ? process.exitValue() : "timeout").append('\n')
-                    .append(bytes.toString(java.nio.charset.StandardCharsets.UTF_8)).append('\n');
+                    .append("stdout:\n").append(stdout.toString(java.nio.charset.StandardCharsets.UTF_8))
+                    .append("\nstderr:\n").append(stderr.toString(java.nio.charset.StandardCharsets.UTF_8)).append('\n');
         } catch (Exception e) { out.append("error=").append(e.getClass().getSimpleName()).append(':').append(e.getMessage()).append('\n'); }
         return out.toString();
     }

@@ -11,7 +11,7 @@ import java.util.concurrent.*;
 public final class TerminalEngine {
     public enum State { NOT_INSTALLED, EXTRACTING, INSTALLING_PACKAGES, READY, ERROR }
     public interface Listener { void onState(State state, String message); void onOutput(String text, boolean stderr); void onExit(int code, boolean truncated); }
-    private static final String[] REQUIRED_PACKAGES = {"bash", "git", "curl", "ca-certificates", "nodejs", "npm", "yarn", "openssh-client"};
+    private static final String[] REQUIRED_PACKAGES = {"bash", "git", "curl", "ca-certificates", "openssl", "nodejs", "npm", "yarn", "openssh-client"};
     private static final String PACKAGE_VERSION = "terminal_packages_version";
     private static volatile TerminalEngine active;
     private final Context context; private final ExecutorService worker=Executors.newSingleThreadExecutor(); private volatile Process process; private volatile State state=State.NOT_INSTALLED;

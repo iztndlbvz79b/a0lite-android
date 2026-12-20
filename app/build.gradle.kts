@@ -86,6 +86,12 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+
+    lint {
+        error += "NewApi"
+        // Existing pre-spike Activity.onBackPressed is retained; it is unrelated to API 26 support.
+        disable += "GestureBackNavigation"
+    }
 }
 
 chaquopy {

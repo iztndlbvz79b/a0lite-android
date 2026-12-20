@@ -5108,11 +5108,11 @@ public class MainActivity extends Activity {
     }
 
     private boolean isSpikeBuild() { return BuildConfig.APPLICATION_ID.endsWith(".spike"); }
-    private String readSpikeFile(File file) { try { return new String(java.nio.file.Files.readAllBytes(file.toPath()), java.nio.charset.StandardCharsets.UTF_8); } catch (Throwable e) { return "Unable to read " + file + ": " + e; } }
+    private String readSpikeFile(File file) { try { return SpikeIO.readText(file, java.nio.charset.StandardCharsets.UTF_8); } catch (Throwable e) { return "Unable to read " + file + ": " + e; } }
     private File spikeLogFile() { return new File(getFilesDir(), "spike-log.txt"); }
     private void spikeLog(String line) { if (!isSpikeBuild()) return; try (FileOutputStream out = new FileOutputStream(spikeLogFile(), true)) { out.write((new java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSSZ", java.util.Locale.US).format(new java.util.Date()) + " " + line + "\n").getBytes(java.nio.charset.StandardCharsets.UTF_8)); out.flush(); } catch (Throwable ignored) {} }
     private void installSpikeDiagnostics() { if (!isSpikeBuild()) return; Thread.setDefaultUncaughtExceptionHandler((thread, error) -> { try (FileOutputStream out = new FileOutputStream(new File(getFilesDir(), "spike-crash.txt"))) { StringWriter sw = new StringWriter(); error.printStackTrace(new PrintWriter(sw)); String text = "timestamp=" + System.currentTimeMillis() + "\nSDK_INT=" + Build.VERSION.SDK_INT + "\nSUPPORTED_ABIS=" + java.util.Arrays.toString(Build.SUPPORTED_ABIS) + "\n" + sw; out.write(text.getBytes(java.nio.charset.StandardCharsets.UTF_8)); out.flush(); } catch (Throwable ignored) {} }); }
-    private void showSpikeCrashIfPresent() { File crash = new File(getFilesDir(), "spike-crash.txt"); File log = spikeLogFile(); if (!crash.isFile() && !log.isFile()) return; StringBuilder text = new StringBuilder(); try { if (crash.isFile()) text.append("CRASH\n").append(new String(java.nio.file.Files.readAllBytes(crash.toPath()), java.nio.charset.StandardCharsets.UTF_8)); if (log.isFile()) text.append("\nSTEP LOG\n").append(new String(java.nio.file.Files.readAllBytes(log.toPath()), java.nio.charset.StandardCharsets.UTF_8)); } catch (Throwable e) { text.append("Unable to read diagnostics: ").append(e); } showSpikeReport(text.toString()); }
+    private void showSpikeCrashIfPresent() { File crash = new File(getFilesDir(), "spike-crash.txt"); File log = spikeLogFile(); if (!crash.isFile() && !log.isFile()) return; StringBuilder text = new StringBuilder(); try { if (crash.isFile()) text.append("CRASH\n").append(SpikeIO.readText(crash, java.nio.charset.StandardCharsets.UTF_8)); if (log.isFile()) text.append("\nSTEP LOG\n").append(SpikeIO.readText(log, java.nio.charset.StandardCharsets.UTF_8)); } catch (Throwable e) { text.append("Unable to read diagnostics: ").append(e); } showSpikeReport(text.toString()); }
 
     private void showSpikeReport(String text) {
         runUi(() -> {
@@ -5154,7 +5154,7 @@ public class MainActivity extends Activity {
                 return "timeout";
             }
             try (java.io.InputStream in = p.getInputStream()) {
-                return new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8).trim();
+                return new String(SpikeIO.readAll(in), java.nio.charset.StandardCharsets.UTF_8).trim();
             }
         } catch (Exception e) {
             return "error: " + e.getClass().getSimpleName();
@@ -5192,15 +5192,15 @@ public class MainActivity extends Activity {
             Process process = builder.start();
             java.io.ByteArrayOutputStream stdout = new java.io.ByteArrayOutputStream();
             java.io.ByteArrayOutputStream stderr = new java.io.ByteArrayOutputStream();
-            Thread outReader = new Thread(() -> { try { process.getInputStream().transferTo(stdout); } catch (Exception ignored) {} });
-            Thread errReader = new Thread(() -> { try { process.getErrorStream().transferTo(stderr); } catch (Exception ignored) {} });
+            Thread outReader = new Thread(() -> { try { SpikeIO.copy(process.getInputStream(), stdout); } catch (Exception ignored) {} });
+            Thread errReader = new Thread(() -> { try { SpikeIO.copy(process.getErrorStream(), stderr); } catch (Exception ignored) {} });
             outReader.start(); errReader.start();
             boolean ended = process.waitFor(120, java.util.concurrent.TimeUnit.SECONDS);
             if (!ended) process.destroyForcibly();
             outReader.join(2000); errReader.join(2000);
             out.append("exit=").append(ended ? process.exitValue() : "timeout").append('\n')
-                    .append("stdout:\n").append(stdout.toString(java.nio.charset.StandardCharsets.UTF_8))
-                    .append("\nstderr:\n").append(stderr.toString(java.nio.charset.StandardCharsets.UTF_8)).append('\n');
+                    .append("stdout:\n").append(new String(stdout.toByteArray(), java.nio.charset.StandardCharsets.UTF_8))
+                    .append("\nstderr:\n").append(new String(stderr.toByteArray(), java.nio.charset.StandardCharsets.UTF_8)).append('\n');
         } catch (Exception e) { out.append("error=").append(e.getClass().getSimpleName()).append(':').append(e.getMessage()).append('\n'); }
         return out.toString();
     }

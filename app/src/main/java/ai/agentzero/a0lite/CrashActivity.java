@@ -33,8 +33,8 @@ public final class CrashActivity extends Activity {
         Button close = new Button(this); close.setText("Close"); close.setOnClickListener(v -> finish()); buttons.addView(close,new LinearLayout.LayoutParams(0,-2,1));
         root.addView(buttons); setContentView(root);
     }
-    private String read(File file) { try { return new String(java.nio.file.Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8); } catch(Throwable e) { return null; } }
+    private String read(File file) { try { return SpikeIO.readText(file, StandardCharsets.UTF_8); } catch(Throwable e) { return null; } }
     private String appendLogcat(String base) {
-        try { Process p=new ProcessBuilder("logcat","-d","-t","400").redirectErrorStream(true).start(); if(!p.waitFor(3,java.util.concurrent.TimeUnit.SECONDS)){p.destroyForcibly();return base+"\nlogcat: timeout";} String all=new String(p.getInputStream().readAllBytes(),StandardCharsets.UTF_8); String pid=String.valueOf(android.os.Process.myPid()); StringBuilder own=new StringBuilder(); for(String line:all.split("\\n")){if(line.contains(pid))own.append(line).append('\n');} return base+"\n\nLOGCAT (pid "+pid+")\n"+own; } catch(Throwable e){return base+"\nlogcat: "+e;}
+        try { Process p=new ProcessBuilder("logcat","-d","-t","400").redirectErrorStream(true).start(); if(!p.waitFor(3,java.util.concurrent.TimeUnit.SECONDS)){p.destroyForcibly();return base+"\nlogcat: timeout";} String all=new String(SpikeIO.readAll(p.getInputStream()),StandardCharsets.UTF_8); String pid=String.valueOf(android.os.Process.myPid()); StringBuilder own=new StringBuilder(); for(String line:all.split("\\n")){if(line.contains(pid))own.append(line).append('\n');} return base+"\n\nLOGCAT (pid "+pid+")\n"+own; } catch(Throwable e){return base+"\nlogcat: "+e;}
     }
 }

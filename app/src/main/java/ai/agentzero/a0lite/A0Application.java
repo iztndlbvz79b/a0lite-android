@@ -51,11 +51,15 @@ public final class A0Application extends Application {
         File downloads = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
         File publicCrashes = new File(downloads, "A0Lite-crashes");
         if (!publicCrashes.isDirectory()) publicCrashes.mkdirs();
-        write(new File(publicCrashes, "latest.txt"), bytes);
-        write(new File(publicCrashes, "crash-" + System.currentTimeMillis() + ".txt"), bytes);
+        boolean publicSaved = Build.VERSION.SDK_INT <= 28
+                && checkSelfPermission("android.permission.WRITE_EXTERNAL_STORAGE") == android.content.pm.PackageManager.PERMISSION_GRANTED;
+        if (publicSaved) {
+            write(new File(publicCrashes, "latest.txt"), bytes);
+            write(new File(publicCrashes, "crash-" + System.currentTimeMillis() + ".txt"), bytes);
+        }
         File external = getExternalFilesDir(null);
         if (external != null) write(new File(external, "spike-crash.txt"), bytes);
     }
-    private static void write(File file, byte[] bytes) { try { File parent=file.getParentFile(); if(parent!=null)parent.mkdirs(); try(FileOutputStream out=new FileOutputStream(file,false)){out.write(bytes);out.flush();}} catch(Throwable ignored){} }
+    private static void write(File file, byte[] bytes) { try { File parent=file.getParentFile(); if(parent!=null&&!parent.isDirectory()&&!parent.mkdirs())return; try(FileOutputStream out=new FileOutputStream(file,false)){out.write(bytes);out.flush();}} catch(Throwable ignored){} }
     private static void append(File file, String line) { try { File parent=file.getParentFile(); if(parent!=null)parent.mkdirs(); try(FileOutputStream out=new FileOutputStream(file,true)){out.write((System.currentTimeMillis()+" "+line+"\n").getBytes(StandardCharsets.UTF_8));out.flush();}} catch(Throwable ignored){} }
 }

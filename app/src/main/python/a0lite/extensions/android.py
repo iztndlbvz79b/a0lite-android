@@ -88,7 +88,11 @@ class _EngineShell:
     def run(self, command: str) -> None:
         self.command = command
         if not self.engine.beginAgent(command, self.cwd, 600_000):
-            self.raw += "Terminal is not ready or another command is still running\n"
+            try:
+                reason = str(self.engine.readinessReason() or "unknown")
+            except Exception as exc:
+                reason = "bridge error: " + type(exc).__name__ + ": " + str(exc)
+            self.raw += "Terminal not ready (" + reason + ")\n"
 
     def send(self, text: str) -> None:
         try:
@@ -471,14 +475,18 @@ def android_shell(call, proceed):
     if engine is not None:
         try:
             if bool(engine.backendSelected()):
+                engine.refreshState()
                 if bool(engine.isReady()):
                     return _EngineShell(engine)
                 global _terminal_fallback_noted
                 if not _terminal_fallback_noted:
-                    bridge.note("Terminal not ready, using the sandbox. Set up Terminal, then Retry the command.")
+                    reason = str(engine.readinessReason() or "unknown")
+                    bridge.note("Terminal not ready (" + reason + "), using the sandbox. Set up Terminal, then Retry the command.")
                     _terminal_fallback_noted = True
-        except Exception:
-            pass
+        except Exception as exc:
+            if not _terminal_fallback_noted:
+                bridge.note("Terminal not ready (bridge error: " + type(exc).__name__ + ": " + str(exc) + "), using the sandbox. Set up Terminal, then Retry the command.")
+                _terminal_fallback_noted = True
 
     for number, shell in list(terminal.shells.items()):  # a shell that is gone only holds its number
         if shell.exited() is not None:

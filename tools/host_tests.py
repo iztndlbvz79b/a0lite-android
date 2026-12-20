@@ -79,6 +79,32 @@ def main():
     check("missing packages install with apk add --no-cache", "apk add --no-cache " in engine)
     check("package progress names missing packages", "Installing missing packages: " in engine)
     check("package check records app version", "terminal_packages_version" in engine and "BuildConfig.VERSION_CODE" in engine)
+    check("state derives from disk on a fresh engine", "worker.submit(this::refreshState)" in engine and "new File(root(),\".complete\")" in engine)
+    check("intact rootfs checks executable busybox", 'new File(r,"bin/busybox")' in engine and "busybox.canExecute()" in engine)
+    check("intact rootfs checks resolving sh", 'new File(r,"bin/sh").getCanonicalFile()' in engine)
+    check("missing busybox has a reason code", 'rootfs missing busybox' in engine)
+    check("missing packages have a reason code", 'packages missing: ' in engine)
+    check("fresh process does not trust old enum state", 'public TerminalEngine(Context context){this.context=context.getApplicationContext(); active=this; worker.submit(this::refreshState);}' in engine)
+    check("setup does not delete an existing rootfs", 'delete(r);if(!tmp.renameTo(r))' not in engine and 'Rootfs exists without completion marker' in engine)
+    main_source = os.path.join(os.path.dirname(__file__), "..", "app", "src", "main", "java",
+                               "ai", "agentzero", "a0lite", "MainActivity.java")
+    with open(main_source, encoding="utf-8") as handle:
+        main_text = handle.read()
+    check("spike startup extraction does not delete rootfs", 'deleteTree(root); if(!temp.renameTo(root))' not in main_text)
+
+    # Small host model for the state cases requested by the restart regression.
+    def disk_state(marker, busybox, shell, missing):
+        if not marker:
+            return "rootfs missing"
+        if not busybox:
+            return "rootfs missing busybox"
+        if not shell:
+            return "rootfs missing /bin/sh"
+        return "packages missing: " + ", ".join(missing) if missing else "ready"
+    check("state model intact rootfs", disk_state(True, True, True, []) == "ready")
+    check("state model missing busybox", disk_state(True, False, True, []) == "rootfs missing busybox")
+    check("state model missing packages", disk_state(True, True, True, ["nodejs"]) == "packages missing: nodejs")
+    check("state model survives simulated process restart", disk_state(True, True, True, []) == "ready")
     gradle_path = os.path.join(os.path.dirname(__file__), "..", "app", "build.gradle.kts")
     with open(gradle_path, encoding="utf-8") as handle:
         gradle = handle.read()

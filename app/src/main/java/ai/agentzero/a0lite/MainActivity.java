@@ -47,6 +47,7 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.PopupMenu;
 import android.widget.ProgressBar;
+import android.widget.RadioButton;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -158,6 +159,11 @@ public class MainActivity extends Activity {
     private PyObject boot;
     private PyObject manage;
     private TerminalEngine terminalEngine;
+    private java.util.concurrent.Future<?> terminalSetupFuture;
+    private AlertDialog terminalDialog;
+    private TextView terminalDialogStatus;
+    private ProgressBar terminalDialogProgress;
+    private Button terminalDialogCancel;
     private final UpdateManager updateManager = new UpdateManager();
     private boolean updateCheckInFlight;
     private AlertDialog updateDialog;
@@ -834,7 +840,7 @@ public class MainActivity extends Activity {
                 v -> editToolTimeout());
         settingsAdd("Tools", "Standard agent tools and web search", v -> showPage(5));
         settingsAdd("Terminal spike", "Run the Alpine + proot compatibility report", v -> terminalSpikeDialog());
-        settingsAdd("Execution backend", terminalEngine == null ? "Sandbox" : terminalEngine.state().name(), v -> terminalEngineDialog());
+        settingsAdd("Execution backend", terminalStatusText(), v -> terminalEngineDialog());
         settingsAdd("Provider & model", "Choose without touching the chat", v -> providerSettings());
         settingsAdd("Memory", "Notes the model keeps across chats", v -> memoryDialog());
         buildUpdateSettings();
@@ -5122,23 +5128,106 @@ public class MainActivity extends Activity {
         });
     }
 
+    private String terminalStatusText() {
+        if (terminalEngine == null || !terminalEngine.backendSelected()) return "Sandbox";
+        return terminalEngine.isReady() ? "Terminal ready" : "Terminal not set up";
+    }
+
     private void terminalEngineDialog() {
-         if (terminalEngine == null) terminalEngine = new TerminalEngine(this);
-         String status = terminalEngine.isReady() ? "Terminal ready" : terminalEngine.state() == TerminalEngine.State.NOT_INSTALLED ? "Terminal not set up" : terminalEngine.state().name();
-         String[] choices = {"Sandbox", "Built-in Terminal"};
-         Dialogs.newBuilder(this).setTitle("Execution backend")
-                 .setMessage("Status: " + status + "\nSet up installs the Alpine packages used by terminal commands.")
-                 .setSingleChoiceItems(choices, terminalEngine.backendSelected() ? 1 : 0, (d, which) -> {
-                     terminalEngine.setBackendSelected(which == 1);
-                     d.dismiss();
-                     runUi(() -> terminalEngineDialog());
-                 })
-                 .setPositiveButton("Set up Terminal", (d,w) -> terminalEngine.setup(new TerminalEngine.Listener() {
-                     public void onState(TerminalEngine.State s,String m){runUi(() -> Toast.makeText(MainActivity.this,m,Toast.LENGTH_LONG).show());}
-                     public void onOutput(String t,boolean e){}
-                    public void onExit(int c,boolean tr){}
-                }))
-                .setNegativeButton("Close", null).show();
+        if (terminalEngine == null) terminalEngine = new TerminalEngine(this);
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        int pad = dip(16);
+        content.setPadding(pad, dip(8), pad, 0);
+        TextView status = monoText(13, TEXT_COLOR());
+        terminalDialogStatus = status;
+        content.addView(status, new LinearLayout.LayoutParams(-1, -2));
+        TextView hint = monoText(12, MUTED_COLOR());
+        hint.setText("Set up can take a few minutes on a phone.");
+        content.addView(hint, new LinearLayout.LayoutParams(-1, -2));
+        RadioButton sandbox = new RadioButton(this);
+        sandbox.setId(View.generateViewId());
+        sandbox.setText("Sandbox");
+        RadioButton builtIn = new RadioButton(this);
+        builtIn.setId(View.generateViewId());
+        builtIn.setText("Built-in Terminal");
+        android.widget.RadioGroup choices = new android.widget.RadioGroup(this);
+        choices.addView(sandbox);
+        choices.addView(builtIn);
+        choices.check(terminalEngine.backendSelected() ? builtIn.getId() : sandbox.getId());
+        choices.setOnCheckedChangeListener((group, checked) -> {
+            terminalEngine.setBackendSelected(checked == builtIn.getId());
+            status.setText(terminalStatusText());
+        });
+        content.addView(choices, new LinearLayout.LayoutParams(-1, -2));
+        terminalDialogProgress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        terminalDialogProgress.setIndeterminate(true);
+        terminalDialogProgress.setVisibility(View.GONE);
+        content.addView(terminalDialogProgress, new LinearLayout.LayoutParams(-1, dip(4)));
+        terminalDialogCancel = new Button(this);
+        terminalDialogCancel.setText("Cancel setup");
+        terminalDialogCancel.setVisibility(View.GONE);
+        terminalDialogCancel.setOnClickListener(v -> cancelTerminalSetup());
+        content.addView(terminalDialogCancel, new LinearLayout.LayoutParams(-1, -2));
+        TextView storage = monoText(12, MUTED_COLOR());
+        storage.setText("Rootfs storage used: " + directoryBytes(terminalEngine.root()) + " bytes");
+        content.addView(storage, new LinearLayout.LayoutParams(-1, -2));
+        terminalDialog = Dialogs.newBuilder(this).setTitle("Execution backend")
+                .setView(content).setPositiveButton("Set up Terminal", null)
+                .setNeutralButton("Reset Terminal", null).setNegativeButton("Close", null).create();
+        terminalDialog.setOnShowListener(d -> {
+            terminalDialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> startTerminalSetup());
+            terminalDialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> confirmTerminalReset());
+            status.setText(terminalStatusText());
+        });
+        terminalDialog.show();
+    }
+
+    private void startTerminalSetup() {
+        if (terminalSetupFuture != null && !terminalSetupFuture.isDone()) return;
+        terminalDialogStatus.setText("Setting up Terminal…");
+        terminalDialogProgress.setVisibility(View.VISIBLE);
+        terminalDialogCancel.setVisibility(View.VISIBLE);
+        terminalDialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(false);
+        terminalSetupFuture = terminalEngine.setup(new TerminalEngine.Listener() {
+            public void onState(TerminalEngine.State s, String message) {
+                runUi(() -> {
+                    if (terminalDialogStatus != null) terminalDialogStatus.setText(message);
+                    if (s == TerminalEngine.State.READY || s == TerminalEngine.State.ERROR) finishTerminalSetup(s == TerminalEngine.State.READY);
+                });
+            }
+            public void onOutput(String text, boolean stderr) { }
+            public void onExit(int code, boolean truncated) { }
+        });
+    }
+
+    private void finishTerminalSetup(boolean readyNow) {
+        if (terminalDialogProgress != null) terminalDialogProgress.setVisibility(View.GONE);
+        if (terminalDialogCancel != null) terminalDialogCancel.setVisibility(View.GONE);
+        if (terminalDialog != null) terminalDialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(true);
+        if (readyNow) buildSettings();
+    }
+
+    private void cancelTerminalSetup() {
+        if (terminalEngine != null) terminalEngine.cancel();
+        if (terminalSetupFuture != null) terminalSetupFuture.cancel(true);
+        if (terminalDialogStatus != null) terminalDialogStatus.setText("Terminal setup cancelled");
+        finishTerminalSetup(false);
+    }
+
+    private void confirmTerminalReset() {
+        if (terminalDialog != null) terminalDialog.dismiss();
+        Dialogs.newBuilder(this).setTitle("Reset Terminal")
+                .setMessage("Remove the Alpine rootfs and installed packages?")
+                .setPositiveButton("Keep package caches", (d, w) -> resetTerminal(true))
+                .setNegativeButton("Delete caches", (d, w) -> resetTerminal(false))
+                .setNeutralButton("Cancel", null).show();
+    }
+
+    private void resetTerminal(boolean keepCaches) {
+        runBg(() -> terminalEngine.reset(keepCaches));
+        Toast.makeText(this, "Terminal reset", Toast.LENGTH_SHORT).show();
+        buildSettings();
     }
 
     private boolean isSpikeBuild() { return BuildConfig.APPLICATION_ID.endsWith(".spike"); }

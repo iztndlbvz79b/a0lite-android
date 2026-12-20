@@ -8,4 +8,8 @@ Official Termux stable/main package index metadata (downloaded .deb SHA256 verif
 - libandroid-shmem 0.7 aarch64; SHA256 0da3a24d558b93c92bcf8d611e0826a99ff96e396b148e6cdf33b47c47c57ff6
 - libandroid-shmem 0.7 arm; SHA256 5832fd11dca9be2a288dd8fbc2b2799b289c812c7a8764f1f8234c425aa64ce5
 
-Staged native artifacts: Termux proot 5.1.107.105 and its loader(s), patched libtalloc 2.6.0, and libandroid-shmem 0.7 under app/src/main/jniLibs/{arm64-v8a,armeabi-v7a}. arm64 includes loader32; arm does not. APK build and device runtime remain unverified.
+Staged native artifacts: Termux proot 5.1.107.105 and its loader(s), patched libtalloc 2.6.0, and libandroid-shmem 0.7 under app/src/main/jniLibs/{arm64-v8a,armeabi-v7a}. arm64 includes loader32; arm does not. ELF NEEDED/SONAME patched with Python LIEF; RUNPATH removed. APK build and device runtime remain unverified.
+
+Alpine 3.25.1 pinned minirootfs, archives SHA256 verified from official checksum files:
+- aarch64: 4,048,131 bytes, SHA256 ec3045bc27d4fdb0a6f4405f7f8a71058477832225c03f853f062e949d442964
+- armv7: 3,198,979 bytes, SHA256 8613f913a130001b88e2477f6c032da5c170eb7854aff9a5f3e25c6225235469

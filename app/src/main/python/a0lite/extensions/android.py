@@ -30,6 +30,82 @@ _OPEN = object()  # a dialog nobody completed yet
 MENU_ROWS = 20  # rows of a choice menu shown at once, as the terminal does
 
 _loop: asyncio.AbstractEventLoop | None = None  # the session's loop, for the app's other threads
+_terminal_fallback_noted = False
+
+
+def _terminal_engine():
+    """Return the Java TerminalEngine when the Android bridge is present."""
+    try:
+        from java import jclass
+        return jclass("ai.agentzero.a0lite.TerminalEngine").active()
+    except Exception:
+        return None
+
+
+class _EngineShell:
+    """Persistent shell facade backed by TerminalEngine's proot command bridge."""
+
+    def __init__(self, engine):
+        self.engine = engine
+        self.raw = self.pending = self.text = ""
+        self.busy, self.status, self.code = False, "0", None
+        self.turn = asyncio.Lock()
+        self.started = True
+        self.background = False
+        self.command, self.since = "", 0.0
+        self.cwd = "/root/workspace"
+        self._closed = False
+
+    def process_alive(self) -> bool:
+        try:
+            return bool(self.engine.agentRunning())
+        except Exception:
+            return False
+
+    def absorb(self) -> bool:
+        try:
+            state = json.loads(str(self.engine.pollAgent()))
+        except Exception as exc:
+            self.raw += f"[Terminal bridge failed: {type(exc).__name__}: {exc}]\n"
+            state = {"running": False, "exit": 127, "cwd": self.cwd}
+        output = str(state.get("output") or "")
+        if output:
+            self.raw += output
+        self.cwd = str(state.get("cwd") or self.cwd)
+        if self.busy and not bool(state.get("running")):
+            self.code = int(state.get("exit") if state.get("exit") is not None else -1)
+            self.status = str(self.code)
+            self.busy = False
+        came, self.raw = self.raw, ""
+        *lines, self.pending = (self.pending + came).split("\n")
+        from extensions import tools, terminal
+
+        self.text = terminal.shorten(self.text + "".join(terminal.clean(line) + "\n" for line in lines))
+        if len(self.pending) > tools.LIMIT:
+            self.pending = terminal.shorten(self.pending)
+        return bool(came)
+
+    def run(self, command: str) -> None:
+        self.command = command
+        if not self.engine.beginAgent(command, self.cwd, 600_000):
+            self.raw += "Terminal is not ready or another command is still running\n"
+
+    def send(self, text: str) -> None:
+        try:
+            self.engine.inputAgent(text)
+        except Exception:
+            pass
+
+    def exited(self) -> int | None:
+        self.absorb()
+        return self.code if self.code is not None and not self.busy else None
+
+    def close(self) -> None:
+        self._closed = True
+        try:
+            self.engine.closeAgent()
+        except Exception:
+            pass
 
 
 @before("core.kernel.run", order=99)  # anything that runs, runs on the loop the session lives on
@@ -390,6 +466,19 @@ def android_shell(call, proceed):
     past a small cap of live processes a new session is refused with the reason.
     """
     from extensions import terminal
+
+    engine = _terminal_engine()
+    if engine is not None:
+        try:
+            if bool(engine.backendSelected()):
+                if bool(engine.isReady()):
+                    return _EngineShell(engine)
+                global _terminal_fallback_noted
+                if not _terminal_fallback_noted:
+                    bridge.note("Terminal not ready, using the sandbox. Set up Terminal, then Retry the command.")
+                    _terminal_fallback_noted = True
+        except Exception:
+            pass
 
     for number, shell in list(terminal.shells.items()):  # a shell that is gone only holds its number
         if shell.exited() is not None:

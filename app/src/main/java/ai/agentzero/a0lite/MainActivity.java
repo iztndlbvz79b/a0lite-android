@@ -5123,12 +5123,19 @@ public class MainActivity extends Activity {
     }
 
     private void terminalEngineDialog() {
-        if (terminalEngine == null) terminalEngine = new TerminalEngine(this);
-        Dialogs.newBuilder(this).setTitle("Built-in Terminal")
-                .setMessage("Status: " + terminalEngine.state() + "\nSet up installs the Alpine packages used by terminal commands.")
-                .setPositiveButton("Set up Terminal", (d,w) -> terminalEngine.setup(new TerminalEngine.Listener() {
-                    public void onState(TerminalEngine.State s,String m){runUi(() -> Toast.makeText(MainActivity.this,m,Toast.LENGTH_LONG).show());}
-                    public void onOutput(String t,boolean e){}
+         if (terminalEngine == null) terminalEngine = new TerminalEngine(this);
+         String status = terminalEngine.isReady() ? "Terminal ready" : terminalEngine.state() == TerminalEngine.State.NOT_INSTALLED ? "Terminal not set up" : terminalEngine.state().name();
+         String[] choices = {"Sandbox", "Built-in Terminal"};
+         Dialogs.newBuilder(this).setTitle("Execution backend")
+                 .setMessage("Status: " + status + "\nSet up installs the Alpine packages used by terminal commands.")
+                 .setSingleChoiceItems(choices, terminalEngine.backendSelected() ? 1 : 0, (d, which) -> {
+                     terminalEngine.setBackendSelected(which == 1);
+                     d.dismiss();
+                     runUi(() -> terminalEngineDialog());
+                 })
+                 .setPositiveButton("Set up Terminal", (d,w) -> terminalEngine.setup(new TerminalEngine.Listener() {
+                     public void onState(TerminalEngine.State s,String m){runUi(() -> Toast.makeText(MainActivity.this,m,Toast.LENGTH_LONG).show());}
+                     public void onOutput(String t,boolean e){}
                     public void onExit(int c,boolean tr){}
                 }))
                 .setNegativeButton("Close", null).show();

@@ -79,6 +79,9 @@ public class CardState {
         }
         String first = command == null ? "" : command.split("\n", 2)[0].trim();
         String shown = first.length() > 60 ? first.substring(0, 60) + "…" : first;
+        if ("bash".equals(tool)) {
+            return "Runs in Terminal: " + shown;
+        }
         return (terminal() ? "$ " : "") + shown;
     }
 

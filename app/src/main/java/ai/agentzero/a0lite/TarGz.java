@@ -24,6 +24,17 @@ final class TarGz {
                 else if (type == 0 || type == '0') {
                     File parent=f.getParentFile(); if(parent!=null) parent.mkdirs();
                     try(FileOutputStream out=new FileOutputStream(f)) { long left=size; while(left>0){int n=in.read(buf,0,(int)Math.min(buf.length,left));if(n<0)throw new java.io.EOFException();out.write(buf,0,n);left-=n;} }
+                    int mode=(int)octal(h,100,8);
+                    f.setExecutable((mode & 0111)!=0,false);
+                } else if (type == '2') {
+                    String link=field(h,157,100);
+                    File parent=f.getParentFile(); if(parent!=null)parent.mkdirs();
+                    java.nio.file.Path linkPath=java.nio.file.Paths.get(link);
+                    if (linkPath.isAbsolute()) linkPath=java.nio.file.Paths.get(link.substring(1));
+                    java.nio.file.Path resolved=f.getParentFile().toPath().resolve(linkPath).normalize();
+                    if (!resolved.startsWith(base.toPath())) throw new SecurityException("tar symlink escaped root");
+                    try { java.nio.file.Files.createSymbolicLink(f.toPath(), linkPath); }
+                    catch (java.nio.file.FileAlreadyExistsException ignored) {}
                 } else skip(in,size);
                 skip(in,(512-size%512)%512);
             }

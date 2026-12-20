@@ -39,7 +39,7 @@ android {
         buildConfigField("String", "CRASH_TOKEN", "\"${crashProps.getProperty("crashToken") ?: ""}\"")
         buildConfigField("String", "CRASH_REPO", "\"${crashProps.getProperty("crashRepo") ?: ""}\"")
         ndk {
-            abiFilters += listOf("arm64-v8a", "x86_64")
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
         }
     }
 
@@ -61,6 +61,13 @@ android {
             if (!signingProps.isEmpty) signingConfig = signingConfigs.getByName("fixed")
         }
         getByName("release") {
+            if (!signingProps.isEmpty) signingConfig = signingConfigs.getByName("fixed")
+        }
+        create("spike") {
+            initWith(getByName("debug"))
+            applicationIdSuffix = ".spike"
+            versionNameSuffix = "-spike"
+            resValue("string", "app_name", "A0Lite Spike")
             if (!signingProps.isEmpty) signingConfig = signingConfigs.getByName("fixed")
         }
     }

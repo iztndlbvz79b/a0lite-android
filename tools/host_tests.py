@@ -73,6 +73,12 @@ def main():
     check("workspace bind targets /root/workspace", ':/root/workspace' in engine)
     check("Yarn cache is inside root", 'YARN_CACHE_FOLDER' in engine and '/root/.cache/yarn' in engine)
     check("npm cache is inside root", 'npm_config_cache' in engine and '/root/.cache/npm' in engine)
+    for package in ("bash", "git", "curl", "ca-certificates", "nodejs", "npm", "yarn", "openssh-client"):
+        check(f"required package listed: {package}", f'"{package}"' in engine)
+    check("package checks use apk info -e", "apk info -e " in engine)
+    check("missing packages install with apk add --no-cache", "apk add --no-cache " in engine)
+    check("package progress names missing packages", "Installing missing packages: " in engine)
+    check("package check records app version", "terminal_packages_version" in engine and "BuildConfig.VERSION_CODE" in engine)
     gradle_path = os.path.join(os.path.dirname(__file__), "..", "app", "build.gradle.kts")
     with open(gradle_path, encoding="utf-8") as handle:
         gradle = handle.read()

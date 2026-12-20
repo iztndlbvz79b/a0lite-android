@@ -206,6 +206,7 @@ public class MainActivity extends Activity {
     private static volatile boolean ready;
     private static volatile boolean sessionEnded;
     private static boolean bootStarted;
+    private static volatile boolean terminalVersionCheckStarted;
     private static MainActivity current; // the activity whose views the Python bridge paints into
 
     private LinearLayout skillList;
@@ -461,6 +462,7 @@ public class MainActivity extends Activity {
         manage = Python.getInstance().getModule("a0lite_android.manage");
         boot = Python.getInstance().getModule("a0lite_android.boot");
         terminalEngine = new TerminalEngine(this);
+        scheduleTerminalVersionCheck();
         Secrets.init(this); // the Keystore-backed store Python's connector backend calls into
         Intent launch = getIntent(); // a cold start from an a0lite:// OAuth redirect lands here
         if (launch != null && launch.getData() != null
@@ -5125,6 +5127,23 @@ public class MainActivity extends Activity {
         spikeLog("END terminal spike"); showSpikeReport(report.toString());
         } catch (Throwable error) { spikeLog("fatal step error: " + error); showSpikeReport("Spike error: " + error); }
         });
+    }
+
+    private void scheduleTerminalVersionCheck() {
+        if (terminalVersionCheckStarted || terminalEngine == null
+                || !terminalEngine.rootReady() || !terminalEngine.packageCheckRequired()) return;
+        terminalVersionCheckStarted = true;
+        terminalTicker.postDelayed(() -> terminalEngine.setup(new TerminalEngine.Listener() {
+            public void onState(TerminalEngine.State s, String message) {
+                if (s == TerminalEngine.State.INSTALLING_PACKAGES && message.startsWith("Installing missing packages:")) {
+                    runUi(() -> Toast.makeText(MainActivity.this, message, Toast.LENGTH_LONG).show());
+                } else if (s == TerminalEngine.State.READY || s == TerminalEngine.State.ERROR) {
+                    runUi(() -> Toast.makeText(MainActivity.this, message, Toast.LENGTH_LONG).show());
+                }
+            }
+            public void onOutput(String text, boolean stderr) { }
+            public void onExit(int code, boolean truncated) { }
+        }), 500);
     }
 
     private String terminalStatusText() {

@@ -5219,7 +5219,7 @@ public class MainActivity extends Activity {
         File sh = new File(root, "bin/sh");
         File marker = new File(root, ".complete");
         String shResolved;
-        try { shResolved = sh.getCanonicalPath() + " exists=" + sh.getCanonicalFile().isFile(); }
+        try { shResolved = sh.getCanonicalPath() + " exists=" + sh.isFile(); }
         catch (Exception e) { shResolved = "error=" + e.getClass().getSimpleName() + ": " + e.getMessage(); }
         SharedPreferences prefs = getSharedPreferences("terminal", Context.MODE_PRIVATE);
         return "rootfs=" + root.getAbsolutePath() + " exists=" + root.isDirectory()

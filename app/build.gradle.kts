@@ -34,7 +34,7 @@ android {
         applicationId = "ai.agentzero.a0lite"
         minSdk = 26
         targetSdk = 36
-        versionCode = 74
+        versionCode = 75
         versionName = "0.20.27"
         resValue("string", "app_name", "A0 Lite")
         buildConfigField("String", "CRASH_TOKEN", "\"${crashProps.getProperty("crashToken") ?: ""}\"")

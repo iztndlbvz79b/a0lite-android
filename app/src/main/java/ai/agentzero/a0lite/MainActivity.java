@@ -157,6 +157,7 @@ public class MainActivity extends Activity {
     private TextView chipMode;
     private PyObject boot;
     private PyObject manage;
+    private TerminalEngine terminalEngine;
     private final UpdateManager updateManager = new UpdateManager();
     private boolean updateCheckInFlight;
     private AlertDialog updateDialog;
@@ -453,6 +454,7 @@ public class MainActivity extends Activity {
         }
         manage = Python.getInstance().getModule("a0lite_android.manage");
         boot = Python.getInstance().getModule("a0lite_android.boot");
+        terminalEngine = new TerminalEngine(this);
         Secrets.init(this); // the Keystore-backed store Python's connector backend calls into
         Intent launch = getIntent(); // a cold start from an a0lite:// OAuth redirect lands here
         if (launch != null && launch.getData() != null
@@ -832,6 +834,7 @@ public class MainActivity extends Activity {
                 v -> editToolTimeout());
         settingsAdd("Tools", "Standard agent tools and web search", v -> showPage(5));
         settingsAdd("Terminal spike", "Run the Alpine + proot compatibility report", v -> terminalSpikeDialog());
+        settingsAdd("Execution backend", terminalEngine == null ? "Sandbox" : terminalEngine.state().name(), v -> terminalEngineDialog());
         settingsAdd("Provider & model", "Choose without touching the chat", v -> providerSettings());
         settingsAdd("Memory", "Notes the model keeps across chats", v -> memoryDialog());
         buildUpdateSettings();
@@ -5117,6 +5120,18 @@ public class MainActivity extends Activity {
         spikeLog("END terminal spike"); showSpikeReport(report.toString());
         } catch (Throwable error) { spikeLog("fatal step error: " + error); showSpikeReport("Spike error: " + error); }
         });
+    }
+
+    private void terminalEngineDialog() {
+        if (terminalEngine == null) terminalEngine = new TerminalEngine(this);
+        Dialogs.newBuilder(this).setTitle("Built-in Terminal")
+                .setMessage("Status: " + terminalEngine.state() + "\nSet up installs the Alpine packages used by terminal commands.")
+                .setPositiveButton("Set up Terminal", (d,w) -> terminalEngine.setup(new TerminalEngine.Listener() {
+                    public void onState(TerminalEngine.State s,String m){runUi(() -> Toast.makeText(MainActivity.this,m,Toast.LENGTH_LONG).show());}
+                    public void onOutput(String t,boolean e){}
+                    public void onExit(int c,boolean tr){}
+                }))
+                .setNegativeButton("Close", null).show();
     }
 
     private boolean isSpikeBuild() { return BuildConfig.APPLICATION_ID.endsWith(".spike"); }

@@ -462,7 +462,8 @@ public class MainActivity extends Activity {
         }
         manage = Python.getInstance().getModule("a0lite_android.manage");
         boot = Python.getInstance().getModule("a0lite_android.boot");
-        terminalEngine = new TerminalEngine(this);
+        terminalEngine = TerminalEngine.active();
+        if (terminalEngine == null) terminalEngine = new TerminalEngine(this);
         scheduleTerminalVersionCheck();
         Secrets.init(this); // the Keystore-backed store Python's connector backend calls into
         Intent launch = getIntent(); // a cold start from an a0lite:// OAuth redirect lands here

@@ -5235,7 +5235,10 @@ public class MainActivity extends Activity {
         runBg(() -> {
             terminalEngine.refreshState();
             String text = terminalDiagnosis();
-            runUi(() -> { if (terminalDialogDiagnose != null) terminalDialogDiagnose.setText(text); });
+            runUi(() -> {
+                if (terminalDialogDiagnose != null) terminalDialogDiagnose.setText(text);
+                if (terminalDialogStatus != null) terminalDialogStatus.setText(terminalStatusText());
+            });
         });
     }
 

@@ -73,7 +73,7 @@ def main():
     check("workspace bind targets /root/workspace", ':/root/workspace' in engine)
     check("Yarn cache is inside root", 'YARN_CACHE_FOLDER' in engine and '/root/.cache/yarn' in engine)
     check("npm cache is inside root", 'npm_config_cache' in engine and '/root/.cache/npm' in engine)
-    for package in ("bash", "git", "curl", "ca-certificates", "nodejs", "npm", "yarn", "openssh-client"):
+    for package in ("bash", "git", "curl", "ca-certificates", "openssl", "nodejs", "npm", "yarn", "openssh-client"):
         check(f"required package listed: {package}", f'"{package}"' in engine)
     check("package checks use apk info -e", "apk info -e " in engine)
     check("missing packages install with apk add --no-cache", "apk add --no-cache " in engine)

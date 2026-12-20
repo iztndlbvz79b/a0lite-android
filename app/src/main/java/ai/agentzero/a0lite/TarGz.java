@@ -1,5 +1,6 @@
 package ai.agentzero.a0lite;
 
+import android.system.Os;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
@@ -10,7 +11,13 @@ final class TarGz {
     static void extract(InputStream source, File root) throws Exception {
         File base = root.getCanonicalFile();
         byte[] h = new byte[512], buf = new byte[32768];
-        try (GZIPInputStream in = new GZIPInputStream(source)) {
+        InputStream tar = source;
+        if (source.markSupported()) source.mark(2);
+        int first = source.read(), second = source.read();
+        if (source.markSupported()) source.reset();
+        else throw new java.io.IOException("asset stream does not support probing");
+        if (first == 0x1f && second == 0x8b) tar = new GZIPInputStream(source);
+        try (InputStream in = tar) {
             while (true) {
                 read(in, h, 0, 512);
                 if (h[0] == 0) return;
@@ -25,7 +32,7 @@ final class TarGz {
                     File parent=f.getParentFile(); if(parent!=null) parent.mkdirs();
                     try(FileOutputStream out=new FileOutputStream(f)) { long left=size; while(left>0){int n=in.read(buf,0,(int)Math.min(buf.length,left));if(n<0)throw new java.io.EOFException();out.write(buf,0,n);left-=n;} }
                     int mode=(int)octal(h,100,8);
-                    f.setExecutable((mode & 0111)!=0,false);
+                    if ((mode & 0111)!=0) try { Os.chmod(f.getAbsolutePath(), 0755); } catch (Throwable ignored) { f.setExecutable(true, false); }
                 } else if (type == '2') {
                     String link=field(h,157,100);
                     File parent=f.getParentFile(); if(parent!=null)parent.mkdirs();
@@ -33,8 +40,14 @@ final class TarGz {
                     if (linkPath.isAbsolute()) linkPath=java.nio.file.Paths.get(link.substring(1));
                     java.nio.file.Path resolved=f.getParentFile().toPath().resolve(linkPath).normalize();
                     if (!resolved.startsWith(base.toPath())) throw new SecurityException("tar symlink escaped root");
-                    try { java.nio.file.Files.createSymbolicLink(f.toPath(), linkPath); }
-                    catch (java.nio.file.FileAlreadyExistsException ignored) {}
+                    try { Os.symlink(linkPath.toString(), f.getAbsolutePath()); }
+                    catch (Throwable ignored) {}
+                } else if (type == '1') {
+                    String link=field(h,157,100);
+                    File hardlinkSource=new File(base, link).getCanonicalFile();
+                    if (!hardlinkSource.toPath().startsWith(base.toPath()) || !hardlinkSource.isFile()) throw new SecurityException("invalid tar hardlink");
+                    File parent=f.getParentFile(); if(parent!=null) parent.mkdirs();
+                    try (java.io.FileInputStream input=new java.io.FileInputStream(hardlinkSource); FileOutputStream output=new FileOutputStream(f)) { byte[] copy=new byte[32768]; int n; while((n=input.read(copy))!=-1) output.write(copy,0,n); }
                 } else skip(in,size);
                 skip(in,(512-size%512)%512);
             }

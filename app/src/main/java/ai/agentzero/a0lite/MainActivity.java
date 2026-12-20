@@ -5056,10 +5056,11 @@ public class MainActivity extends Activity {
         try { if (logFile.exists()) logFile.delete(); } catch (Throwable ignored) {}
         spikeLog("BEGIN terminal spike");
         String abi = Build.SUPPORTED_ABIS.length == 0 ? "unknown" : Build.SUPPORTED_ABIS[0];
-        String archive = abi.equals("arm64-v8a") ? "rootfs/aarch64.tar.gz"
-                : abi.equals("armeabi-v7a") ? "rootfs/armv7.tar.gz" : null;
-        runBg(() -> {
-        try {
+         final String requestedArchive = abi.equals("arm64-v8a") ? "rootfs/aarch64.tar.gz"
+                 : abi.equals("armeabi-v7a") ? "rootfs/armv7.tar.gz" : null;
+         runBg(() -> {
+         try {
+         String archive = requestedArchive;
         spikeLog("reading ABIs: " + java.util.Arrays.toString(Build.SUPPORTED_ABIS));
         StringBuilder report = new StringBuilder();
         report.append("SDK_INT: ").append(Build.VERSION.SDK_INT).append('\n')
@@ -5074,12 +5075,20 @@ public class MainActivity extends Activity {
         for (String name : expected) { File f = new File(getApplicationInfo().nativeLibraryDir, name); spikeLog("checking " + f + " exists=" + f.isFile() + " executable=" + f.canExecute() + " size=" + f.length()); if (!f.isFile() || f.length() <= 0) { showSpikeReport("Missing native file: " + f); return; } }
         if (archive == null) report.append("Unsupported ABI: ").append(abi).append('\n');
         else {
+             String[] assetNames = getAssets().list("rootfs");
+             String archiveName = archive.substring(archive.indexOf('/') + 1);
+             if (!assetExists(assetNames, archiveName)) {
+                 String tarName = archiveName.endsWith(".tar.gz") ? archiveName.substring(0, archiveName.length() - 3) : archiveName + ".tar";
+                 if (assetExists(assetNames, tarName)) archive = "rootfs/" + tarName;
+             }
+             report.append("Asset path tried: ").append(archive).append("\nAssetManager rootfs list: ").append(java.util.Arrays.toString(assetNames)).append('\n');
+             if (!assetExists(assetNames, archive.substring(archive.indexOf('/') + 1))) { showSpikeReport("Missing asset: " + archive + "\nAssetManager rootfs list: " + java.util.Arrays.toString(assetNames)); return; }
             report.append("Pinned Alpine 3.25.1 archive: ").append(archive).append('\n');
-            File root = new File(getCacheDir(), "terminal-spike/rootfs");
+            File root = new File(getFilesDir(), "terminal/rootfs");
+            File marker = new File(root, ".complete");
             long started = System.currentTimeMillis();
             try {
-                root.mkdirs();
-                spikeLog("before rootfs extraction"); TarGz.extract(getAssets().open(archive), root); spikeLog("after rootfs extraction");
+                if (!marker.isFile()) { File temp = new File(getFilesDir(), "terminal/rootfs.tmp"); deleteTree(temp); temp.mkdirs(); spikeLog("before rootfs extraction"); TarGz.extract(getAssets().open(archive), temp); new File(temp, "etc").mkdirs(); java.io.FileOutputStream resolv=new java.io.FileOutputStream(new File(temp, "etc/resolv.conf")); resolv.write("nameserver 1.1.1.1\nnameserver 8.8.8.8\n".getBytes(java.nio.charset.StandardCharsets.UTF_8)); resolv.close(); new File(temp, ".complete").createNewFile(); deleteTree(root); temp.renameTo(root); spikeLog("after rootfs extraction"); }
                 report.append("rootfs extraction: exit=0; elapsed_ms=")
                         .append(System.currentTimeMillis() - started).append('\n');
             } catch (Exception e) {
@@ -5093,14 +5102,14 @@ public class MainActivity extends Activity {
             report.append(version);
             if (!version.contains("exit=0")) { showSpikeReport(report.toString()); return; }
             String first = runSpikeProcess(proot, root, loader,
-                    java.util.Arrays.asList("-0", "-r", root.getAbsolutePath(), "--link2symlink", "-b", "/dev", "-b", "/proc", "-b", "/sys", "-b", "/etc/resolv.conf", "/bin/sh", "-c", "uname -a; apk --version"), false);
+                    java.util.Arrays.asList("-0", "-r", root.getAbsolutePath(), "--link2symlink", "-b", "/dev", "-b", "/proc", "-b", "/sys", "-w", "/root", "/bin/sh", "-c", "uname -a; apk --version"), false);
             boolean fallback = !first.startsWith("proot step:") || !first.matches("(?s).*\\nexit=0\\n.*");
             if (fallback) first = runSpikeProcess(proot, root, loader,
-                    java.util.Arrays.asList("-0", "-r", root.getAbsolutePath(), "--link2symlink", "-b", "/dev", "-b", "/proc", "-b", "/sys", "-b", "/etc/resolv.conf", "/bin/sh", "-c", "uname -a; apk --version"), true);
+                    java.util.Arrays.asList("-0", "-r", root.getAbsolutePath(), "--link2symlink", "-b", "/dev", "-b", "/proc", "-b", "/sys", "-w", "/root", "/bin/sh", "-c", "uname -a; apk --version"), true);
             boolean noSeccompWorked = fallback && first.matches("(?s).*\\nexit=0\\n.*");
             report.append("PROOT_NO_SECCOMP=1 worked: ").append(noSeccompWorked).append('\n').append(first);
             spikeLog("before apk add"); report.append(runSpikeProcess(proot, root, loader,
-                    java.util.Arrays.asList("-0", "-r", root.getAbsolutePath(), "--link2symlink", "-b", "/dev", "-b", "/proc", "-b", "/sys", "-b", "/etc/resolv.conf", "/bin/sh", "-c", "apk add nodejs yarn git; node -v; yarn -v; git --version"), false));
+                    java.util.Arrays.asList("-0", "-r", root.getAbsolutePath(), "--link2symlink", "-b", "/dev", "-b", "/proc", "-b", "/sys", "-w", "/root", "/bin/sh", "-c", "apk add nodejs yarn git; node -v; yarn -v; git --version"), false));
         }
         spikeLog("END terminal spike"); showSpikeReport(report.toString());
         } catch (Throwable error) { spikeLog("fatal step error: " + error); showSpikeReport("Spike error: " + error); }
@@ -5108,6 +5117,8 @@ public class MainActivity extends Activity {
     }
 
     private boolean isSpikeBuild() { return BuildConfig.APPLICATION_ID.endsWith(".spike"); }
+    private boolean assetExists(String[] names, String target) { if (names == null) return false; for (String name : names) if (target.equals(name)) return true; return false; }
+    private static void deleteTree(File file) { if (file == null || !file.exists()) return; if (file.isDirectory()) { File[] children=file.listFiles(); if(children!=null) for(File child:children) deleteTree(child); } file.delete(); }
     private String readSpikeFile(File file) { try { return SpikeIO.readText(file, java.nio.charset.StandardCharsets.UTF_8); } catch (Throwable e) { return "Unable to read " + file + ": " + e; } }
     private File spikeLogFile() { return new File(getFilesDir(), "spike-log.txt"); }
     private void spikeLog(String line) { if (!isSpikeBuild()) return; try (FileOutputStream out = new FileOutputStream(spikeLogFile(), true)) { out.write((new java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSSZ", java.util.Locale.US).format(new java.util.Date()) + " " + line + "\n").getBytes(java.nio.charset.StandardCharsets.UTF_8)); out.flush(); } catch (Throwable ignored) {} }
@@ -5186,6 +5197,10 @@ public class MainActivity extends Activity {
         tmp.mkdirs();
         builder.environment().put("PROOT_TMP_DIR", tmp.getAbsolutePath());
         builder.environment().put("HOME", "/root");
+        builder.environment().put("PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin");
+        builder.environment().put("TERM", "xterm-256color");
+        builder.environment().put("LANG", "C.UTF-8");
+        builder.environment().put("TMPDIR", "/tmp");
         if (noSeccomp) builder.environment().put("PROOT_NO_SECCOMP", "1");
         StringBuilder out = new StringBuilder("proot step: ").append(args).append('\n');
         try {

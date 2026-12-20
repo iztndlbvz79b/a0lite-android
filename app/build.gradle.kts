@@ -81,6 +81,9 @@ android {
     packaging {
         jniLibs.useLegacyPackaging = true
     }
+    androidResources {
+        noCompress += "gz"
+    }
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

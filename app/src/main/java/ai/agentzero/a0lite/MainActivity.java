@@ -162,6 +162,7 @@ public class MainActivity extends Activity {
     private java.util.concurrent.Future<?> terminalSetupFuture;
     private AlertDialog terminalDialog;
     private TextView terminalDialogStatus;
+    private TextView terminalDialogDiagnose;
     private ProgressBar terminalDialogProgress;
     private Button terminalDialogCancel;
     private final UpdateManager updateManager = new UpdateManager();
@@ -5191,6 +5192,14 @@ public class MainActivity extends Activity {
         TextView storage = monoText(12, MUTED_COLOR());
         storage.setText("Rootfs storage used: " + directoryBytes(terminalEngine.root()) + " bytes");
         content.addView(storage, new LinearLayout.LayoutParams(-1, -2));
+        terminalDialogDiagnose = monoText(11, MUTED_COLOR());
+        terminalDialogDiagnose.setText("Diagnosing Terminal…");
+        terminalDialogDiagnose.setTextIsSelectable(true);
+        content.addView(terminalDialogDiagnose, new LinearLayout.LayoutParams(-1, -2));
+        Button copyDiagnose = new Button(this);
+        copyDiagnose.setText("Copy Diagnose");
+        copyDiagnose.setOnClickListener(v -> copyText("Terminal diagnosis", terminalDialogDiagnose.getText().toString()));
+        content.addView(copyDiagnose, new LinearLayout.LayoutParams(-1, -2));
         terminalDialog = Dialogs.newBuilder(this).setTitle("Execution backend")
                 .setView(content).setPositiveButton("Set up Terminal", null)
                 .setNeutralButton("Reset Terminal", null).setNegativeButton("Close", null).create();
@@ -5200,6 +5209,34 @@ public class MainActivity extends Activity {
             status.setText(terminalStatusText());
         });
         terminalDialog.show();
+        refreshTerminalDiagnosis();
+    }
+
+    private String terminalDiagnosis() {
+        File root = terminalEngine.root();
+        File busybox = new File(root, "bin/busybox");
+        File sh = new File(root, "bin/sh");
+        File marker = new File(root, ".complete");
+        String shResolved;
+        try { shResolved = sh.getCanonicalPath() + " exists=" + sh.getCanonicalFile().isFile(); }
+        catch (Exception e) { shResolved = "error=" + e.getClass().getSimpleName() + ": " + e.getMessage(); }
+        SharedPreferences prefs = getSharedPreferences("terminal", Context.MODE_PRIVATE);
+        return "rootfs=" + root.getAbsolutePath() + " exists=" + root.isDirectory()
+                + "\nbusybox=" + busybox.getAbsolutePath() + " exists=" + busybox.isFile() + " executable=" + busybox.canExecute()
+                + "\nsh=" + shResolved + "\nmarker=" + marker.getAbsolutePath() + " exists=" + marker.isFile()
+                + "\nrootfs_bytes=" + directoryBytes(root)
+                + "\nbackend_selected=" + prefs.getBoolean("agent_backend_terminal", false)
+                + "\nbackend_store=" + new File(getApplicationInfo().dataDir, "shared_prefs/terminal.xml").getAbsolutePath()
+                + " key=agent_backend_terminal\nversionCode=" + BuildConfig.VERSION_CODE
+                + "\nengine_state=" + terminalEngine.state() + " reason=" + terminalEngine.readinessReason();
+    }
+
+    private void refreshTerminalDiagnosis() {
+        runBg(() -> {
+            terminalEngine.refreshState();
+            String text = terminalDiagnosis();
+            runUi(() -> { if (terminalDialogDiagnose != null) terminalDialogDiagnose.setText(text); });
+        });
     }
 
     private void startTerminalSetup() {

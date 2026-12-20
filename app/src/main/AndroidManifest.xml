@@ -2,6 +2,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <application
         android:name=".A0Application"
         android:label="@string/app_name"
@@ -30,6 +32,7 @@
             </intent-filter>
         </activity>
         <activity android:name=".CrashActivity" android:process=":crash" android:exported="false" android:theme="@android:style/Theme.Material.Light.NoActionBar" />
+        <service android:name=".TerminalService" android:exported="false" android:foregroundServiceType="dataSync" />
         <!-- Files the agent made and attachments are shared with other apps through this
              provider only: never file:// URIs. No CAMERA permission: the camera INTENT is
              used, which needs none, so nothing is asked of the user. -->

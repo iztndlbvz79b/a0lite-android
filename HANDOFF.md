@@ -1,4 +1,5 @@
-State: setup done. Milestone 0 Step 2 in progress (Step 1 inspection complete; Step 2 runtime UI unfinished).
+State: setup done. Milestone 0 Step 2 incomplete. Debug and spike Java compile tasks succeeded; emojiLint passed. assembleSpike succeeded; signed APK app/build/outputs/apk/spike/app-spike.apk is 29,021,819 bytes. apksigner fingerprint equals the required release SHA-256. No device test.
+Current unpushed work: partial Terminal spike UI and process runner. The Java TarGz implementation extracts files/directories but skips symlinks and modes; Alpine rootfs use is therefore unverified. The dialog runs proot --version and initial/install commands, but no Android 8 runtime execution has been performed. ABI native payload sizes: arm64-v8a 11,160,268 bytes; armeabi-v7a 234,020 bytes; x86_64 10,820,112 bytes. No comparative per-ABI increase available.
 
 Official Termux stable/main package index metadata (downloaded .deb SHA256 verified):
 - proot 5.1.107.105 aarch64; Depends: libandroid-shmem, libtalloc; SHA256 da329490a50b9708d3be17357013cb3cd1c20b84c1849b51d437cb19ea2b1439

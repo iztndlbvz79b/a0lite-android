@@ -1,0 +1,36 @@
+package ai.agentzero.a0lite;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.util.zip.GZIPInputStream;
+
+final class TarGz {
+    private TarGz() {}
+    static void extract(InputStream source, File root) throws Exception {
+        File base = root.getCanonicalFile();
+        byte[] h = new byte[512], buf = new byte[32768];
+        try (GZIPInputStream in = new GZIPInputStream(source)) {
+            while (true) {
+                read(in, h, 0, 512);
+                if (h[0] == 0) return;
+                String name = field(h,0,100), prefix = field(h,345,155);
+                if (!prefix.isEmpty()) name = prefix + "/" + name;
+                long size = octal(h,124,12);
+                int type = h[156];
+                File f = new File(base,name).getCanonicalFile();
+                if (!f.toPath().startsWith(base.toPath())) throw new SecurityException("tar path escaped root");
+                if (type == '5') f.mkdirs();
+                else if (type == 0 || type == '0') {
+                    File parent=f.getParentFile(); if(parent!=null) parent.mkdirs();
+                    try(FileOutputStream out=new FileOutputStream(f)) { long left=size; while(left>0){int n=in.read(buf,0,(int)Math.min(buf.length,left));if(n<0)throw new java.io.EOFException();out.write(buf,0,n);left-=n;} }
+                } else skip(in,size);
+                skip(in,(512-size%512)%512);
+            }
+        }
+    }
+    private static void read(InputStream in,byte[] b,int o,int n)throws Exception {while(n>0){int r=in.read(b,o,n);if(r<0)throw new java.io.EOFException();o+=r;n-=r;}}
+    private static String field(byte[] b,int o,int n){int i=0;while(i<n&&b[o+i]!=0)i++;return new String(b,o,i,java.nio.charset.StandardCharsets.UTF_8);}
+    private static long octal(byte[] b,int o,int n){long v=0;for(int i=o;i<o+n&&b[i]!=0;i++)if(b[i]>='0'&&b[i]<='7')v=(v<<3)+(b[i]-'0');return v;}
+    private static void skip(InputStream in,long n)throws Exception{while(n>0){long x=in.skip(n);if(x<=0){if(in.read()<0)throw new java.io.EOFException();x=1;}n-=x;}}
+}

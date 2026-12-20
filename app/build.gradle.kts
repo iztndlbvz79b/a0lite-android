@@ -36,10 +36,11 @@ android {
         targetSdk = 36
         versionCode = 69
         versionName = "0.20.27"
+        resValue("string", "app_name", "A0 Lite")
         buildConfigField("String", "CRASH_TOKEN", "\"${crashProps.getProperty("crashToken") ?: ""}\"")
         buildConfigField("String", "CRASH_REPO", "\"${crashProps.getProperty("crashRepo") ?: ""}\"")
         ndk {
-            abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
+            abiFilters += listOf("arm64-v8a", "x86_64")
         }
     }
 
@@ -65,6 +66,7 @@ android {
         }
         create("spike") {
             initWith(getByName("debug"))
+            ndk { abiFilters += "armeabi-v7a" }
             applicationIdSuffix = ".spike"
             versionNameSuffix = "-spike"
             resValue("string", "app_name", "A0Lite Spike")
@@ -74,6 +76,10 @@ android {
 
     buildFeatures {
         buildConfig = true
+    }
+
+    packaging {
+        jniLibs.useLegacyPackaging = true
     }
 
     compileOptions {

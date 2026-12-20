@@ -822,6 +822,7 @@ public class MainActivity extends Activity {
         settingsAdd("Connector tool timeout", prefs.getInt(PREF_TOOL_TIMEOUT, 60) + " seconds",
                 v -> editToolTimeout());
         settingsAdd("Tools", "Standard agent tools and web search", v -> showPage(5));
+        settingsAdd("Terminal spike", "Run the Alpine + proot compatibility report", v -> terminalSpikeDialog());
         settingsAdd("Provider & model", "Choose without touching the chat", v -> providerSettings());
         settingsAdd("Memory", "Notes the model keeps across chats", v -> memoryDialog());
         buildUpdateSettings();
@@ -1232,7 +1233,10 @@ public class MainActivity extends Activity {
     private void buildAbout() {
         String head = "A0 Lite " + BuildConfig.VERSION_NAME + " (versionCode " + BuildConfig.VERSION_CODE + ")";
         String text = head + "\n\nA small, local agent: your keys and your chats stay on the phone.\n\n"
-                + "Icons: Material Symbols (Apache License 2.0). The a0lite core keeps its own license.";
+                + "Icons: Material Symbols (Apache License 2.0). The a0lite core keeps its own license.\n\n"
+                + "Terminal spike includes proot (GPL-2.0, https://github.com/termux/proot) and "
+                + "talloc (LGPL-3.0-or-later, https://github.com/samba-team/samba/tree/master/lib/talloc). "
+                + "Corresponding source and license notices are available from those projects.";
         SpannableString body = new SpannableString(text);
         body.setSpan(new android.text.style.StyleSpan(Typeface.BOLD), 0, head.length(),
                 Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
@@ -5038,6 +5042,131 @@ public class MainActivity extends Activity {
                 .setView(wrap)
                 .setPositiveButton("Close", null)
                 .show();
+    }
+
+    private void terminalSpikeDialog() {
+        String abi = Build.SUPPORTED_ABIS.length == 0 ? "unknown" : Build.SUPPORTED_ABIS[0];
+        String archive = abi.equals("arm64-v8a") ? "rootfs/aarch64.tar.gz"
+                : abi.equals("armeabi-v7a") ? "rootfs/armv7.tar.gz" : null;
+        runBg(() -> {
+        StringBuilder report = new StringBuilder();
+        report.append("SDK_INT: ").append(Build.VERSION.SDK_INT).append('\n')
+                .append("SUPPORTED_ABIS: ").append(java.util.Arrays.toString(Build.SUPPORTED_ABIS)).append('\n')
+                .append("targetSdkVersion: ").append(getApplicationInfo().targetSdkVersion).append('\n')
+                .append("uname -r: ").append(readKernelRelease()).append('\n')
+                .append("nativeLibraryDir: ").append(java.util.Arrays.toString(
+                        new File(getApplicationInfo().nativeLibraryDir).list())).append('\n');
+        if (archive == null) report.append("Unsupported ABI: ").append(abi).append('\n');
+        else {
+            report.append("Pinned Alpine 3.25.1 archive: ").append(archive).append('\n');
+            File root = new File(getCacheDir(), "terminal-spike/rootfs");
+            long started = System.currentTimeMillis();
+            try {
+                root.mkdirs();
+                TarGz.extract(getAssets().open(archive), root);
+                report.append("rootfs extraction: exit=0; elapsed_ms=")
+                        .append(System.currentTimeMillis() - started).append('\n');
+            } catch (Exception e) {
+                report.append("rootfs extraction: error=").append(e.getClass().getSimpleName())
+                        .append(": ").append(String.valueOf(e.getMessage())).append('\n');
+            }
+            report.append("rootfs bytes on disk: ").append(directoryBytes(root)).append('\n');
+            String proot = new File(getApplicationInfo().nativeLibraryDir, "libproot.so").getAbsolutePath();
+            String loader = new File(getApplicationInfo().nativeLibraryDir, "libproot-loader.so").getAbsolutePath();
+            String version = runSpikeProcess(proot, root, loader, java.util.Arrays.asList("--version"), false);
+            report.append(version);
+            if (!version.contains("exit=0")) { showSpikeReport(report.toString()); return; }
+            String first = runSpikeProcess(proot, root, loader,
+                    java.util.Arrays.asList("-0", "-r", root.getAbsolutePath(), "--link2symlink", "-b", "/dev", "-b", "/proc", "-b", "/sys", "-b", "/etc/resolv.conf", "/bin/sh", "-c", "uname -a; apk --version"), false);
+            boolean fallback = first.contains("exit=") && !first.contains("exit=0");
+            if (fallback) first = runSpikeProcess(proot, root, loader,
+                    java.util.Arrays.asList("-0", "-r", root.getAbsolutePath(), "--link2symlink", "-b", "/dev", "-b", "/proc", "-b", "/sys", "-b", "/etc/resolv.conf", "/bin/sh", "-c", "uname -a; apk --version"), true);
+            report.append("PROOT_NO_SECCOMP=1 worked: ").append(fallback).append('\n').append(first);
+            report.append(runSpikeProcess(proot, root, loader,
+                    java.util.Arrays.asList("-0", "-r", root.getAbsolutePath(), "--link2symlink", "-b", "/dev", "-b", "/proc", "-b", "/sys", "-b", "/etc/resolv.conf", "/bin/sh", "-c", "apk add nodejs yarn git; node -v; yarn -v; git --version"), false));
+        }
+        showSpikeReport(report.toString());
+        });
+    }
+
+    private void showSpikeReport(String text) {
+        runUi(() -> {
+        ScrollView wrap = new ScrollView(this);
+        TextView view = new TextView(this);
+        view.setText(text);
+        view.setTextColor(TEXT_COLOR());
+        view.setTextSize(TypedValue.COMPLEX_UNIT_SP, FONT_SIZES[fontIndex]);
+        view.setTypeface(fontTypeface);
+        view.setPadding(dip(16), dip(12), dip(16), dip(12));
+        wrap.addView(view);
+        Button copy = new Button(this);
+        copy.setText("Copy report");
+        copy.setOnClickListener(v -> {
+            ClipboardManager clipboard = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+            clipboard.setPrimaryClip(ClipData.newPlainText("Terminal spike report", text));
+            Toast.makeText(this, "Report copied", Toast.LENGTH_SHORT).show();
+        });
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.addView(wrap, new LinearLayout.LayoutParams(-1, 0, 1));
+        content.addView(copy);
+        Dialogs.newBuilder(this).setTitle("Terminal spike").setView(content)
+                .setPositiveButton("Close", null).show();
+        });
+    }
+
+    private String readKernelRelease() {
+        try {
+            Process p = new ProcessBuilder("uname", "-r").redirectErrorStream(true).start();
+            if (!p.waitFor(2, java.util.concurrent.TimeUnit.SECONDS)) {
+                p.destroyForcibly();
+                return "timeout";
+            }
+            try (java.io.InputStream in = p.getInputStream()) {
+                return new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8).trim();
+            }
+        } catch (Exception e) {
+            return "error: " + e.getClass().getSimpleName();
+        }
+    }
+
+    private static long directoryBytes(File file) {
+        if (file == null || !file.exists()) return 0;
+        if (file.isFile()) return file.length();
+        long total = 0;
+        File[] children = file.listFiles();
+        if (children != null) for (File child : children) total += directoryBytes(child);
+        return total;
+    }
+
+    private String runSpikeProcess(String proot, File root, String loader, java.util.List<String> args, boolean noSeccomp) {
+        java.util.List<String> command = new ArrayList<>();
+        command.add(proot);
+        command.addAll(args);
+        ProcessBuilder builder = new ProcessBuilder(command).directory(root);
+        builder.redirectErrorStream(true);
+        builder.environment().put("PROOT_LOADER", loader);
+        if (Build.SUPPORTED_32_BIT_ABIS.length > 0) {
+            File loader32 = new File(getApplicationInfo().nativeLibraryDir, "libproot-loader32.so");
+            if (loader32.isFile()) builder.environment().put("PROOT_LOADER32", loader32.getAbsolutePath());
+        }
+        builder.environment().put("LD_LIBRARY_PATH", getApplicationInfo().nativeLibraryDir);
+        builder.environment().put("PROOT_TMP_DIR", new File(getCacheDir(), "proot-tmp").getAbsolutePath());
+        builder.environment().put("HOME", "/root");
+        if (noSeccomp) builder.environment().put("PROOT_NO_SECCOMP", "1");
+        StringBuilder out = new StringBuilder("proot step: ").append(args).append('\n');
+        try {
+            Process process = builder.start();
+            java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
+            Thread reader = new Thread(() -> { try { process.getInputStream().transferTo(bytes); } catch (Exception ignored) {} });
+            reader.start();
+            boolean ended = process.waitFor(120, java.util.concurrent.TimeUnit.SECONDS);
+            if (!ended) process.destroyForcibly();
+            reader.join(2000);
+            out.append("exit=").append(ended ? process.exitValue() : "timeout").append('\n')
+                    .append(bytes.toString(java.nio.charset.StandardCharsets.UTF_8)).append('\n');
+        } catch (Exception e) { out.append("error=").append(e.getClass().getSimpleName()).append(':').append(e.getMessage()).append('\n'); }
+        return out.toString();
     }
 
     private void toggleSkill(String name, boolean on) {

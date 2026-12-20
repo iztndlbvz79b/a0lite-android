@@ -16,6 +16,7 @@ import android.os.Bundle;
 import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
+import android.system.Os;
 import android.text.Editable;
 import android.text.SpannableString;
 import android.text.SpannableStringBuilder;
@@ -38,6 +39,7 @@ import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import java.io.IOException;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.HorizontalScrollView;
@@ -5088,14 +5090,14 @@ public class MainActivity extends Activity {
             File marker = new File(root, ".complete");
             long started = System.currentTimeMillis();
             try {
-                if (!marker.isFile()) { File temp = new File(getFilesDir(), "terminal/rootfs.tmp"); deleteTree(temp); temp.mkdirs(); spikeLog("before rootfs extraction"); TarGz.extract(getAssets().open(archive), temp); new File(temp, "etc").mkdirs(); java.io.FileOutputStream resolv=new java.io.FileOutputStream(new File(temp, "etc/resolv.conf")); resolv.write("nameserver 1.1.1.1\nnameserver 8.8.8.8\n".getBytes(java.nio.charset.StandardCharsets.UTF_8)); resolv.close(); new File(temp, ".complete").createNewFile(); deleteTree(root); temp.renameTo(root); spikeLog("after rootfs extraction"); }
+                if (!marker.isFile()) { File temp = new File(getFilesDir(), "terminal/rootfs.tmp"); deleteTree(temp); if (!temp.mkdirs()) throw new IOException("cannot create temp rootfs"); spikeLog("before rootfs extraction"); TarGz.Stats st=TarGz.extract(getAssets().open(archive), temp); report.append("tar entries: files=").append(st.files).append(" dirs=").append(st.dirs).append(" symlinks=").append(st.links).append(" skipped=").append(st.skipped).append(" skipped_types=").append(st.skippedTypes).append(" first_names=").append(st.firstNames).append('\n'); new File(temp, "etc").mkdirs(); new File(temp, "root").mkdirs(); new File(temp, "tmp").mkdirs(); try { Os.chmod(new File(temp,"tmp").getAbsolutePath(),01777); } catch(Throwable ignored) {} java.io.FileOutputStream resolv=new java.io.FileOutputStream(new File(temp, "etc/resolv.conf")); resolv.write("nameserver 1.1.1.1\nnameserver 8.8.8.8\n".getBytes(java.nio.charset.StandardCharsets.UTF_8)); resolv.close(); new File(temp, ".complete").createNewFile(); deleteTree(root); if(!temp.renameTo(root)) throw new IOException("rootfs rename failed"); spikeLog("after rootfs extraction"); }
                 report.append("rootfs extraction: exit=0; elapsed_ms=")
                         .append(System.currentTimeMillis() - started).append('\n');
             } catch (Exception e) {
                 report.append("rootfs extraction: error=").append(e.getClass().getSimpleName())
                         .append(": ").append(String.valueOf(e.getMessage())).append('\n');
             }
-            report.append("rootfs bytes on disk: ").append(directoryBytes(root)).append('\n');
+            report.append("rootfs bytes on disk: ").append(directoryBytes(root)).append('\n').append(describeSpikeTree(root)).append('\n');
             String proot = new File(getApplicationInfo().nativeLibraryDir, "libproot.so").getAbsolutePath();
             String loader = new File(getApplicationInfo().nativeLibraryDir, "libproot-loader.so").getAbsolutePath();
             spikeLog("before proot --version"); String version = runSpikeProcess(proot, root, loader, java.util.Arrays.asList("--version"), false); spikeLog("after proot --version");
@@ -5108,7 +5110,8 @@ public class MainActivity extends Activity {
                     java.util.Arrays.asList("-0", "-r", root.getAbsolutePath(), "--link2symlink", "-b", "/dev", "-b", "/proc", "-b", "/sys", "-w", "/root", "/bin/sh", "-c", "uname -a; apk --version"), true);
             boolean noSeccompWorked = fallback && first.matches("(?s).*\\nexit=0\\n.*");
             report.append("PROOT_NO_SECCOMP=1 worked: ").append(noSeccompWorked).append('\n').append(first);
-            spikeLog("before apk add"); report.append(runSpikeProcess(proot, root, loader,
+             if (!first.matches("(?s).*\\nexit=0\\n.*")) report.append("busybox fallback:\n").append(runSpikeProcess(proot, root, loader, java.util.Arrays.asList("-0", "-r", root.getAbsolutePath(), "--link2symlink", "-b", "/dev", "-b", "/proc", "-b", "/sys", "-w", "/root", "/bin/busybox", "sh", "-c", "echo ok; uname -a"), false));
+             spikeLog("before apk add"); report.append(runSpikeProcess(proot, root, loader,
                     java.util.Arrays.asList("-0", "-r", root.getAbsolutePath(), "--link2symlink", "-b", "/dev", "-b", "/proc", "-b", "/sys", "-w", "/root", "/bin/sh", "-c", "apk add nodejs yarn git; node -v; yarn -v; git --version"), false));
         }
         spikeLog("END terminal spike"); showSpikeReport(report.toString());
@@ -5180,6 +5183,8 @@ public class MainActivity extends Activity {
         if (children != null) for (File child : children) total += directoryBytes(child);
         return total;
     }
+    private String describeSpikeTree(File root) { StringBuilder s=new StringBuilder("rootfs diagnostics:\n"); describeSpikeTree(root,"",s,40); return s.toString(); }
+    private void describeSpikeTree(File f,String rel,StringBuilder s,int left){ if(left<=0||f==null||!f.exists())return; File[] c=f.listFiles(); if(c==null)return; for(File x:c){ if(left--<=0)break; try{String type=java.nio.file.Files.isSymbolicLink(x.toPath())?"symlink":x.isDirectory()?"dir":"file"; String target=type.equals("symlink")?java.nio.file.Files.readSymbolicLink(x.toPath()).toString():""; s.append(rel+x.getName()).append(" ").append(type).append(" size=").append(x.length()).append(" mode=").append(x.canExecute()?"x":"-").append(target.isEmpty()?"":" -> "+target).append('\n');}catch(Throwable ignored){} if(x.isDirectory())describeSpikeTree(x,rel+x.getName()+"/",s,left);}}
 
     private String runSpikeProcess(String proot, File root, String loader, java.util.List<String> args, boolean noSeccomp) {
         java.util.List<String> command = new ArrayList<>();
@@ -5187,7 +5192,8 @@ public class MainActivity extends Activity {
         command.addAll(args);
         ProcessBuilder builder = new ProcessBuilder(command).directory(root);
         builder.redirectErrorStream(false);
-        builder.environment().put("PROOT_LOADER", loader);
+         builder.environment().clear();
+         builder.environment().put("PROOT_LOADER", loader);
         if (Build.SUPPORTED_32_BIT_ABIS.length > 0) {
             File loader32 = new File(getApplicationInfo().nativeLibraryDir, "libproot-loader32.so");
             if (loader32.isFile()) builder.environment().put("PROOT_LOADER32", loader32.getAbsolutePath());
@@ -5201,8 +5207,8 @@ public class MainActivity extends Activity {
         builder.environment().put("TERM", "xterm-256color");
         builder.environment().put("LANG", "C.UTF-8");
         builder.environment().put("TMPDIR", "/tmp");
-        if (noSeccomp) builder.environment().put("PROOT_NO_SECCOMP", "1");
-        StringBuilder out = new StringBuilder("proot step: ").append(args).append('\n');
+         if (noSeccomp) builder.environment().put("PROOT_NO_SECCOMP", "1");
+         StringBuilder out = new StringBuilder("proot step: ").append(args).append(" env_keys=").append(builder.environment().keySet()).append('\n');
         try {
             Process process = builder.start();
             java.io.ByteArrayOutputStream stdout = new java.io.ByteArrayOutputStream();

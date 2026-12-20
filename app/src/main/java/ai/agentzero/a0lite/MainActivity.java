@@ -275,6 +275,8 @@ public class MainActivity extends Activity {
         setTheme(Theme.isDark(this) ? R.style.AppTheme : R.style.AppThemeLight);
         super.onCreate(savedInstanceState);
         current = this; // before anything can paint: writes from now on land here
+        boolean previousSpikeRun = isSpikeBuild() && spikeLogFile().isFile();
+        spikeLog("MainActivity.onCreate");
         if (savedInstanceState != null) {
             pendingSkillName = savedInstanceState.getString("pendingSkillName", "");
         }
@@ -466,6 +468,7 @@ public class MainActivity extends Activity {
             new Thread(() -> boot.callAttr("start", getFilesDir().getAbsolutePath(), bridge, BuildConfig.VERSION_NAME), "a0lite").start();
         }
         new Handler(Looper.getMainLooper()).postDelayed(() -> checkForUpdates(false, false), 1800);
+        if (previousSpikeRun) new Handler(Looper.getMainLooper()).postDelayed(() -> showSpikeReport("Last run did not finish\n\n" + readSpikeFile(spikeLogFile())), 400);
     }
 
     // --- Font size --------------------------------------------------------------------------------
@@ -5105,6 +5108,7 @@ public class MainActivity extends Activity {
     }
 
     private boolean isSpikeBuild() { return BuildConfig.APPLICATION_ID.endsWith(".spike"); }
+    private String readSpikeFile(File file) { try { return new String(java.nio.file.Files.readAllBytes(file.toPath()), java.nio.charset.StandardCharsets.UTF_8); } catch (Throwable e) { return "Unable to read " + file + ": " + e; } }
     private File spikeLogFile() { return new File(getFilesDir(), "spike-log.txt"); }
     private void spikeLog(String line) { if (!isSpikeBuild()) return; try (FileOutputStream out = new FileOutputStream(spikeLogFile(), true)) { out.write((new java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSSZ", java.util.Locale.US).format(new java.util.Date()) + " " + line + "\n").getBytes(java.nio.charset.StandardCharsets.UTF_8)); out.flush(); } catch (Throwable ignored) {} }
     private void installSpikeDiagnostics() { if (!isSpikeBuild()) return; Thread.setDefaultUncaughtExceptionHandler((thread, error) -> { try (FileOutputStream out = new FileOutputStream(new File(getFilesDir(), "spike-crash.txt"))) { StringWriter sw = new StringWriter(); error.printStackTrace(new PrintWriter(sw)); String text = "timestamp=" + System.currentTimeMillis() + "\nSDK_INT=" + Build.VERSION.SDK_INT + "\nSUPPORTED_ABIS=" + java.util.Arrays.toString(Build.SUPPORTED_ABIS) + "\n" + sw; out.write(text.getBytes(java.nio.charset.StandardCharsets.UTF_8)); out.flush(); } catch (Throwable ignored) {} }); }

@@ -34,13 +34,13 @@ android {
         applicationId = "ai.agentzero.a0lite"
         minSdk = 26
         targetSdk = 36
-        versionCode = 75
-        versionName = "0.20.27"
+        versionCode = 76
+        versionName = "0.20.28"
         resValue("string", "app_name", "A0 Lite")
         buildConfigField("String", "CRASH_TOKEN", "\"${crashProps.getProperty("crashToken") ?: ""}\"")
         buildConfigField("String", "CRASH_REPO", "\"${crashProps.getProperty("crashRepo") ?: ""}\"")
         ndk {
-            abiFilters += "arm64-v8a"
+            abiFilters += listOf("arm64-v8a", "x86_64")
         }
     }
 

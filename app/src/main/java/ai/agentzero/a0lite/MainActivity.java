@@ -209,6 +209,8 @@ public class MainActivity extends Activity {
     private static boolean bootStarted;
     private static volatile boolean terminalVersionCheckStarted;
     private static MainActivity current; // the activity whose views the Python bridge paints into
+    private static boolean spikeProcessSeen; // survives rotation, not a fresh process
+    private boolean previousSpikeUnfinished;
 
     private LinearLayout skillList;
     private EditText instructions;
@@ -286,7 +288,9 @@ public class MainActivity extends Activity {
         setTheme(Theme.isDark(this) ? R.style.AppTheme : R.style.AppThemeLight);
         super.onCreate(savedInstanceState);
         current = this; // before anything can paint: writes from now on land here
-        boolean previousSpikeRun = isSpikeBuild() && spikeLogFile().isFile();
+        boolean firstSpikeActivity = isSpikeBuild() && !spikeProcessSeen;
+        if (isSpikeBuild()) spikeProcessSeen = true;
+        previousSpikeUnfinished = firstSpikeActivity && spikeRunUnfinished(spikeLogFile());
         spikeLog("MainActivity.onCreate");
         if (savedInstanceState != null) {
             pendingSkillName = savedInstanceState.getString("pendingSkillName", "");
@@ -482,7 +486,7 @@ public class MainActivity extends Activity {
             new Thread(() -> boot.callAttr("start", getFilesDir().getAbsolutePath(), bridge, BuildConfig.VERSION_NAME), "a0lite").start();
         }
         new Handler(Looper.getMainLooper()).postDelayed(() -> checkForUpdates(false, false), 1800);
-        if (previousSpikeRun) new Handler(Looper.getMainLooper()).postDelayed(() -> showSpikeReport("Last run did not finish\n\n" + readSpikeFile(spikeLogFile())), 400);
+        if (previousSpikeUnfinished) new Handler(Looper.getMainLooper()).postDelayed(() -> { if (!new File(getFilesDir(), "spike-crash.txt").isFile()) showSpikeReport("Last run did not finish\n\n" + readSpikeFile(spikeLogFile())); }, 400);
     }
 
     // --- Font size --------------------------------------------------------------------------------
@@ -5070,8 +5074,15 @@ public class MainActivity extends Activity {
         final File logFile = spikeLogFile();
         try { if (logFile.exists()) logFile.delete(); } catch (Throwable ignored) {}
         spikeLog("BEGIN terminal spike");
-        String abi = Build.SUPPORTED_ABIS.length == 0 ? "unknown" : Build.SUPPORTED_ABIS[0];
-         final String requestedArchive = abi.equals("arm64-v8a") ? "rootfs/aarch64.tar.gz" : null;
+        String deviceAbi = Build.SUPPORTED_ABIS.length == 0 ? "unknown" : Build.SUPPORTED_ABIS[0];
+        String mappedAbi = null;
+        for (String candidate : Build.SUPPORTED_ABIS) {
+            if (candidate.equals("arm64-v8a")) { mappedAbi = "aarch64"; break; }
+            if (candidate.equals("x86_64")) { mappedAbi = "x86_64"; break; }
+        }
+        final String abi = mappedAbi != null ? mappedAbi : deviceAbi;
+        final String requestedArchive = "aarch64".equals(mappedAbi) ? "rootfs/aarch64.tar.gz"
+                : "x86_64".equals(mappedAbi) ? "rootfs/x86_64.tar.gz" : null;
          runBg(() -> {
          try {
          String archive = requestedArchive;
@@ -5086,7 +5097,7 @@ public class MainActivity extends Activity {
         spikeLog("listing nativeLibraryDir");
         String[] expected = {"libproot.so", "libproot-loader.so", "libtalloc.so"};
         if (Build.SUPPORTED_32_BIT_ABIS.length > 0) expected = new String[]{"libproot.so", "libproot-loader.so", "libtalloc.so"};
-        for (String name : expected) { File f = new File(getApplicationInfo().nativeLibraryDir, name); spikeLog("checking " + f + " exists=" + f.isFile() + " executable=" + f.canExecute() + " size=" + f.length()); if (!f.isFile() || f.length() <= 0) { showSpikeReport("Missing native file: " + f); return; } }
+        for (String name : expected) { File f = new File(getApplicationInfo().nativeLibraryDir, name); spikeLog("checking " + f + " exists=" + f.isFile() + " executable=" + f.canExecute() + " size=" + f.length()); if (!f.isFile() || f.length() <= 0) { spikeLog("END terminal spike"); showSpikeReport("Missing native file: " + f); return; } }
         if (archive == null) report.append("Unsupported ABI: ").append(abi).append('\n');
         else {
              String[] assetNames = getAssets().list("rootfs");
@@ -5096,7 +5107,7 @@ public class MainActivity extends Activity {
                  if (assetExists(assetNames, tarName)) archive = "rootfs/" + tarName;
              }
              report.append("Asset path tried: ").append(archive).append("\nAssetManager rootfs list: ").append(java.util.Arrays.toString(assetNames)).append('\n');
-             if (!assetExists(assetNames, archive.substring(archive.indexOf('/') + 1))) { showSpikeReport("Missing asset: " + archive + "\nAssetManager rootfs list: " + java.util.Arrays.toString(assetNames)); return; }
+             if (!assetExists(assetNames, archive.substring(archive.indexOf('/') + 1))) { spikeLog("END terminal spike"); showSpikeReport("Missing asset: " + archive + "\nAssetManager rootfs list: " + java.util.Arrays.toString(assetNames)); return; }
             report.append("Pinned Alpine 3.25.1 archive: ").append(archive).append('\n');
             File root = new File(getFilesDir(), "terminal/rootfs");
             File marker = new File(root, ".complete");
@@ -5114,7 +5125,7 @@ public class MainActivity extends Activity {
             String loader = new File(getApplicationInfo().nativeLibraryDir, "libproot-loader.so").getAbsolutePath();
             spikeLog("before proot --version"); String version = runSpikeProcess(proot, root, loader, java.util.Arrays.asList("--version"), false); spikeLog("after proot --version");
             report.append(version);
-            if (!version.contains("exit=0")) { showSpikeReport(report.toString()); return; }
+            if (!version.contains("exit=0")) { spikeLog("END terminal spike"); showSpikeReport(report.toString()); return; }
             String first = runSpikeProcess(proot, root, loader,
                     java.util.Arrays.asList("-0", "-r", root.getAbsolutePath(), "--link2symlink", "-b", "/dev", "-b", "/proc", "-b", "/sys", "-w", "/root", "/bin/sh", "-c", "uname -a; apk --version"), false);
             boolean fallback = !first.startsWith("proot step:") || !first.matches("(?s).*\\nexit=0\\n.*");
@@ -5127,7 +5138,7 @@ public class MainActivity extends Activity {
                     java.util.Arrays.asList("-0", "-r", root.getAbsolutePath(), "--link2symlink", "-b", "/dev", "-b", "/proc", "-b", "/sys", "-w", "/root", "/bin/sh", "-c", "apk add nodejs yarn git; node -v; yarn -v; git --version"), false));
         }
         spikeLog("END terminal spike"); showSpikeReport(report.toString());
-        } catch (Throwable error) { spikeLog("fatal step error: " + error); showSpikeReport("Spike error: " + error); }
+        } catch (Throwable error) { spikeLog("fatal step error: " + error); spikeLog("END terminal spike"); showSpikeReport("Spike error: " + error); }
         });
     }
 
@@ -5150,7 +5161,7 @@ public class MainActivity extends Activity {
 
     private String terminalStatusText() {
         if (terminalEngine == null || !terminalEngine.backendSelected()) return "Sandbox";
-        if (!terminalEngine.supportsAbi()) return "This device isn't supported (needs 64-bit ARM)";
+        if (!terminalEngine.supportsAbi()) return "This device isn't supported (needs 64-bit ARM or x86_64)";
         return terminalEngine.isReady() ? "Terminal ready" : "Terminal not set up";
     }
 
@@ -5301,7 +5312,8 @@ public class MainActivity extends Activity {
     private File spikeLogFile() { return new File(getFilesDir(), "spike-log.txt"); }
     private void spikeLog(String line) { if (!isSpikeBuild()) return; try (FileOutputStream out = new FileOutputStream(spikeLogFile(), true)) { out.write((new java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSSZ", java.util.Locale.US).format(new java.util.Date()) + " " + line + "\n").getBytes(java.nio.charset.StandardCharsets.UTF_8)); out.flush(); } catch (Throwable ignored) {} }
     private void installSpikeDiagnostics() { if (!isSpikeBuild()) return; Thread.setDefaultUncaughtExceptionHandler((thread, error) -> { try (FileOutputStream out = new FileOutputStream(new File(getFilesDir(), "spike-crash.txt"))) { StringWriter sw = new StringWriter(); error.printStackTrace(new PrintWriter(sw)); String text = "timestamp=" + System.currentTimeMillis() + "\nSDK_INT=" + Build.VERSION.SDK_INT + "\nSUPPORTED_ABIS=" + java.util.Arrays.toString(Build.SUPPORTED_ABIS) + "\n" + sw; out.write(text.getBytes(java.nio.charset.StandardCharsets.UTF_8)); out.flush(); } catch (Throwable ignored) {} }); }
-    private void showSpikeCrashIfPresent() { File crash = new File(getFilesDir(), "spike-crash.txt"); File log = spikeLogFile(); if (!crash.isFile() && !log.isFile()) return; StringBuilder text = new StringBuilder(); try { if (crash.isFile()) text.append("CRASH\n").append(SpikeIO.readText(crash, java.nio.charset.StandardCharsets.UTF_8)); if (log.isFile()) text.append("\nSTEP LOG\n").append(SpikeIO.readText(log, java.nio.charset.StandardCharsets.UTF_8)); } catch (Throwable e) { text.append("Unable to read diagnostics: ").append(e); } showSpikeReport(text.toString()); }
+    private boolean spikeRunUnfinished(File log) { if (log == null || !log.isFile()) return false; String text = readSpikeFile(log); int begin = text.lastIndexOf("BEGIN terminal spike"); if (begin < 0) return false; return text.lastIndexOf("END terminal spike") < begin; }
+    private void showSpikeCrashIfPresent() { File crash = new File(getFilesDir(), "spike-crash.txt"); if (!crash.isFile()) return; File log = spikeLogFile(); StringBuilder text = new StringBuilder(); try { text.append("CRASH\n").append(SpikeIO.readText(crash, java.nio.charset.StandardCharsets.UTF_8)); if (log.isFile()) text.append("\nSTEP LOG\n").append(SpikeIO.readText(log, java.nio.charset.StandardCharsets.UTF_8)); } catch (Throwable e) { text.append("Unable to read diagnostics: ").append(e); } showSpikeReport(text.toString()); }
 
     private void showSpikeReport(String text) {
         runUi(() -> {
@@ -5352,6 +5364,7 @@ public class MainActivity extends Activity {
 
     private static long directoryBytes(File file) {
         if (file == null || !file.exists()) return 0;
+        try { if (java.nio.file.Files.isSymbolicLink(file.toPath())) return 0; } catch (Throwable ignored) {}
         if (file.isFile()) return file.length();
         long total = 0;
         File[] children = file.listFiles();
@@ -8382,8 +8395,8 @@ public class MainActivity extends Activity {
 
     // --- Terminal page ----------------------------------------------------------------------------
     //
-    // A plain shell session beside the chat, its own shells apart from the agent's. The
-    // transcript and the running process live in Python (a0lite_android/term_ui.py); this
+    // An Alpine shell session beside the chat, using TerminalEngine's proot backend.
+    // The transcript and command state live in Python (a0lite_android/term_ui.py); this
     // side polls it while the page is open (or a command runs) and paints the entries.
 
     private void setupTerminal() {

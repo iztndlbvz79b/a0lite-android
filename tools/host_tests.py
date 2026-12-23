@@ -69,6 +69,7 @@ def main():
     with open(engine_path, encoding="utf-8") as handle:
         engine = handle.read()
     check("ABI selection keeps arm64-v8a", 'a.equals("arm64-v8a")' in engine)
+    check("ABI selection includes x86_64", 'a.equals("x86_64")' in engine and 'return "x86_64"' in engine)
     check("ABI selection has no armv7 path", "armeabi-v7a" not in engine and "armv7" not in engine)
     check("workspace bind targets /root/workspace", ':/root/workspace' in engine)
     check("Yarn cache is inside root", 'YARN_CACHE_FOLDER' in engine and '/root/.cache/yarn' in engine)
@@ -81,7 +82,7 @@ def main():
     check("package check records app version", "terminal_packages_version" in engine and "BuildConfig.VERSION_CODE" in engine)
     check("state derives from disk on a fresh engine", "worker.submit(this::refreshState)" in engine and "new File(root(),\".complete\")" in engine)
     check("intact rootfs checks executable busybox", 'new File(r,"bin/busybox")' in engine and "busybox.canExecute()" in engine)
-    check("intact rootfs checks resolving sh", 'new File(r,"bin/sh").getCanonicalFile()' in engine)
+    check("intact rootfs checks resolving sh", 'File sh=new File(r,"bin/sh");if(!sh.isFile())' in engine)
     check("missing busybox has a reason code", 'rootfs missing busybox' in engine)
     check("missing packages have a reason code", 'packages missing: ' in engine)
     check("fresh process does not trust old enum state", 'public TerminalEngine(Context context){this.context=context.getApplicationContext(); active=this; worker.submit(this::refreshState);}' in engine)

@@ -14,10 +14,14 @@ Run from the repository root:
 import json
 import os
 import shutil
+import signal
+import subprocess
 import sys
 import tempfile
+import threading
 import time
 import traceback
+from contextlib import suppress
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -33,6 +37,143 @@ os.environ["A0LITE_HOME"] = HOME_DIR
 os.chdir(WORKSPACE)
 
 from a0lite_android import boot, term_ui  # noqa: E402
+
+
+class HostTerminalEngine:
+    """Host test double for the Java TerminalEngine singleton."""
+
+    def __init__(self, workspace):
+        self.workspace = workspace
+        self.ready = True
+        self.reason = "ready"
+        self.force_busy = False
+        self._lock = threading.RLock()
+        self._proc = None
+        self._running = False
+        self._output = ""
+        self._offset = 0
+        self._exit = -1
+        self._timed_out = False
+        self._cwd = workspace
+        self._reader_done = threading.Event()
+
+    def workspacePath(self):
+        return self.workspace
+
+    def isReady(self):
+        return self.ready
+
+    def readinessReason(self):
+        return self.reason
+
+    def terminalRunning(self):
+        return self._running or self.force_busy
+
+    def beginTerminal(self, command, cwd, timeout_ms):
+        with self._lock:
+            if self._running or self.force_busy or not self.ready:
+                return False
+            self._output = ""
+            self._offset = 0
+            self._exit = -1
+            self._timed_out = False
+            self._cwd = cwd or self.workspace
+            script = "set +e\n" + str(command) + "\nrc=$?\nprintf '__A0_CWD__%s\\n' \"$PWD\"\nexit $rc\n"
+            self._reader_done.clear()
+            try:
+                proc = subprocess.Popen(
+                    ["/bin/sh", "-c", script], cwd=self._cwd, stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True, bufsize=0)
+            except Exception as e:
+                self._output = f"[Terminal failed: {e}]\n"
+                self._exit = 127
+                return False
+            self._proc = proc
+            self._running = True
+        threading.Thread(target=self._read, args=(proc,), daemon=True).start()
+        threading.Thread(target=self._wait, args=(proc, timeout_ms), daemon=True).start()
+        return True
+
+    def _read(self, proc):
+        try:
+            while True:
+                chunk = proc.stdout.read(4096)
+                if not chunk:
+                    break
+                with self._lock:
+                    if len(self._output) < 1024 * 1024:
+                        room = 1024 * 1024 - len(self._output)
+                        self._output += chunk[:room].decode("utf-8", "replace")
+        except Exception:
+            pass
+        finally:
+            self._reader_done.set()
+
+    def _kill(self, proc):
+        with suppress(OSError):
+            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+        with suppress(OSError):
+            proc.kill()
+
+    def _wait(self, proc, timeout_ms):
+        code = -1
+        try:
+            try:
+                code = proc.wait(timeout=timeout_ms / 1000.0)
+            except subprocess.TimeoutExpired:
+                self._timed_out = True
+                self._kill(proc)
+                proc.wait(timeout=2.0)
+                code = -1
+            self._reader_done.wait(2.0)
+        except Exception:
+            code = -1
+        with self._lock:
+            at = self._output.rfind("__A0_CWD__")
+            if at >= 0:
+                found = self._output[at + 10:].strip().split("\n", 1)[0]
+                if found:
+                    self._cwd = found
+            self._exit = code
+            self._running = False
+            self._proc = None
+
+    def pollTerminal(self):
+        with self._lock:
+            all_text = self._output
+            delta = all_text[min(self._offset, len(all_text)):]
+            self._offset = len(all_text)
+            marker = delta.rfind("__A0_CWD__")
+            if marker >= 0:
+                delta = delta[:marker]
+            return json.dumps({
+                "running": self._running, "output": delta,
+                "exit": None if self._running else self._exit,
+                "timed_out": self._timed_out, "cwd": self._cwd,
+            })
+
+    def inputTerminal(self, text):
+        with self._lock:
+            if self._proc is None or not self._running:
+                return False
+            try:
+                self._proc.stdin.write((text or "").encode("utf-8"))
+                self._proc.stdin.flush()
+                return True
+            except Exception:
+                return False
+
+    def cancelTerminal(self):
+        with self._lock:
+            if self._proc is None or not self._running:
+                return False
+            self._timed_out = False
+            self._kill(self._proc)
+            return True
+
+
+ENGINE = HostTerminalEngine(WORKSPACE)
+term_ui.set_engine_for_tests(ENGINE)
 
 failures = 0
 passed = 0
@@ -160,6 +301,39 @@ def part_quoting():
 
     res, new = run("printf '%s\\n' 'a  b' | cat")
     check("spaces inside quotes survive", out(new) == "a  b\n", repr(out(new)))
+
+
+def part_backend():
+    before = state(0)["seq"]
+    ENGINE.ready = False
+    ENGINE.reason = "rootfs missing"
+    res = json.loads(term_ui.term_exec("echo host-shell-must-not-run"))
+    check("not-ready backend returns an explicit error",
+          res.get("ok") is False and "not ready" in res.get("error", "") and "rootfs missing" in res.get("error", ""), res)
+    st = state(0)
+    new = [e for e in st["entries"] if e["i"] > before]
+    check("not-ready backend does not silently run the host shell",
+          out(new) == "" and st["running"] is False and kinds(new) == ["cmd"], (kinds(new), out(new), st["running"]))
+    ENGINE.ready = True
+    ENGINE.reason = "ready"
+    res, new = run("echo engine-recovered")
+    check("the engine runs once ready again", res.get("ok") is True and out(new) == "engine-recovered\n", (res, out(new)))
+
+    ENGINE.force_busy = True
+    res = json.loads(term_ui.term_exec("echo busy-nope"))
+    check("busy backend returns an explicit error",
+          res.get("ok") is False and "busy" in res.get("error", ""), res)
+    ENGINE.force_busy = False
+
+    term_ui.set_engine_for_tests(None)
+    before = state(0)["seq"]
+    res = json.loads(term_ui.term_exec("echo unavailable-nope"))
+    check("missing backend returns an explicit error",
+          res.get("ok") is False and "not available" in res.get("error", ""), res)
+    st = state(0)
+    new = [e for e in st["entries"] if e["i"] > before]
+    check("missing backend never falls back to a host shell", out(new) == "" and st["running"] is False, new)
+    term_ui.set_engine_for_tests(ENGINE)
 
 
 def part_refusal():
@@ -339,6 +513,7 @@ def part_boot():
 
 
 def main():
+    part_backend()
     part_echo()
     part_cwd()
     part_quoting()

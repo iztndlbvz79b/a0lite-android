@@ -70,13 +70,20 @@ def register_secrets(values) -> None:
 
 
 def permission_request(request_id: str, connector: str, tool: str, arguments: str,
-                       readonly: bool = False) -> None:
-    """The model wants to call a connector tool: the app shows the Allow card (item 22)."""
+                       readonly: bool = False, approval_required: bool = False) -> None:
+    """Show an Allow card; high-risk calls use the optional explicit approval flag."""
     if sink is None:
         return
     try:
-        sink.permissionRequest(str(request_id), redact(str(connector)), redact(str(tool)),
-                               redact(str(arguments or "")), bool(readonly))
+        if approval_required:
+            # Newer Android sink: keeps renamed GitHub connectors high-risk too.
+            # Older host/test sinks retain the original five-argument call for
+            # ordinary tools, so their behavior is unchanged.
+            sink.permissionRequest(str(request_id), redact(str(connector)), redact(str(tool)),
+                                   redact(str(arguments or "")), bool(readonly), True)
+        else:
+            sink.permissionRequest(str(request_id), redact(str(connector)), redact(str(tool)),
+                                   redact(str(arguments or "")), bool(readonly))
     except Exception:
         pass  # no card possible: the ask times out and the call is denied
 
@@ -119,6 +126,16 @@ def clear_view() -> None:
         sink.clearView()
     except AttributeError:
         pass  # an older sink without the method: the replay appends to what is there
+
+
+def replay_done() -> None:
+    """Finish an archive replay, including its single copy/retry/share action row."""
+    if sink is None:
+        return
+    try:
+        sink.replayDone()
+    except AttributeError:
+        pass  # host/test sinks predate the optional row
 
 
 def write_tool(text: str) -> None:

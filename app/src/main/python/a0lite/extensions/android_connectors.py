@@ -89,6 +89,60 @@ def _timeout() -> float:
         return 60.0
 
 
+def _github_device_entry(entry) -> bool:
+    """Whether an entry uses GitHub's secret-less device authorization flow."""
+    auth = (entry or {}).get("auth") or {}
+    if auth.get("deviceFlow"):
+        return True
+    try:
+        from urllib.parse import urlsplit
+
+        host = urlsplit(str(entry.get("url") or "")).hostname or ""
+    except Exception:
+        host = ""
+    return host in {"api.githubcopilot.com", "api.github.com", "github.com"}
+
+
+def _github_action_required(tool, arguments) -> bool:
+    """GitHub operations that need a fresh approval on every call."""
+    action = str(tool or "").lower()
+    if any(word in action for word in ("push", "delete", "merge")):
+        return True
+    if any(word in action for word in (
+            "create_release", "update_release", "edit_release", "upload_release",
+            "create_or_update_file_contents")):
+        return True
+    if "visibility" in action:
+        return True
+    try:
+        return "visibility" in json.dumps(arguments or {}).lower()
+    except Exception:
+        return False
+
+
+def _github_approval_required(connector, tool, arguments) -> bool:
+    return "github" in str(connector or "").lower() and _github_action_required(tool, arguments)
+
+
+def _github_call_required(connector, qualified, tool, arguments) -> bool:
+    """Also recognize a GitHub connector renamed by the user."""
+    if _github_approval_required(connector, tool, arguments):
+        return True
+    try:
+        s = store()
+        target = s._qualified_map.get(str(qualified))
+        if target is None:
+            s._qualify_all()
+            target = s._qualified_map.get(str(qualified))
+        if target:
+            entry = next((e for e in s.entries if e.get("id") == target[0]), {})
+            if _github_device_entry(entry) and _github_action_required(tool, arguments):
+                return True
+    except Exception:
+        pass
+    return False
+
+
 # --- Tool exposure ------------------------------------------------------------------------------
 
 @after("extensions.tools.schemas")
@@ -115,8 +169,9 @@ def connector_schemas(call) -> None:
 # --- Permission prompts -------------------------------------------------------------------------
 
 async def _permission(qualified: str, connector: str, tool: str, arguments: dict) -> bool:
-    """First use in a session: the app asks; the future carries the answer (item 22)."""
-    if qualified in _allowed_chat:
+    """Ask for tool use; GitHub write actions always need a fresh approval."""
+    always_approve = _github_call_required(connector, qualified, tool, arguments)
+    if qualified in _allowed_chat and not always_approve:
         return True
     if bridge.sink is None:  # nobody to ask (headless run): deny, never wait
         return False
@@ -125,9 +180,9 @@ async def _permission(qualified: str, connector: str, tool: str, arguments: dict
     future: asyncio.Future = loop.create_future()
     _pending[request_id] = (future, qualified)
     try:
-        readonly = store().tool_risk(qualified) == "readonly"
+        readonly = store().tool_risk(qualified) == "readonly" and not always_approve
         bridge.permission_request(request_id, connector, tool,
-                                  json.dumps(arguments or {})[:2000], readonly)
+                                  json.dumps(arguments or {})[:2000], readonly, always_approve)
         return bool(await asyncio.wait_for(future, PERMISSION_TIMEOUT))
     except asyncio.TimeoutError:
         return False
@@ -297,6 +352,8 @@ def connectors_view() -> dict:
             "error": entry.get("error") or "",
             "auth": auth.get("kind") or "none",
             "header_name": auth.get("headerName") or "",
+            "device_flow": _github_device_entry(entry),
+            "username": "",
             "scopes": [str(scope) for scope in (auth.get("scopes") or [])],
             "tool_count": len(cache),
             "tokens": s.estimate_tool_tokens(mine),
@@ -307,6 +364,10 @@ def connectors_view() -> dict:
                 row["oauth_status"] = oauth.status(entry["id"])
             except Exception:
                 row["oauth_status"] = "none"
+            try:
+                row["username"] = oauth.username(entry["id"])
+            except Exception:
+                row["username"] = ""
             # Pre-registered servers (v0.18.1): the client ID is config and safe to
             # show; the client secret only says whether it is configured, never its value.
             row["client_id"] = str(auth.get("clientId") or "")
@@ -458,6 +519,8 @@ def connectors_library() -> dict:
             "popular": bool(item.get("popular")),
             "version": str(item.get("version") or ""),
             "registration": str(item.get("registration") or ""),
+            "deviceFlow": bool(item.get("deviceFlow")),
+            "clientId": str(item.get("clientId") or ""),
             "authAlternatives": [str(a) for a in (item.get("authAlternatives") or [])],
             "authAlternativesNote": str(item.get("authAlternativesNote") or ""),
             "docsUrl": str(item.get("docsUrl") or ""),
@@ -509,7 +572,8 @@ def connectors_install(cid, name=None, url=None, api_key=None, header_name=None)
         elif auth == "oauth":
             entry = s.add(conn_name, conn_url, "oauth", None, None,
                           scopes=[str(x) for x in (cat.get("scopes") or [])],
-                          client_id=(str(cat["clientId"]) if cat.get("clientId") else None))
+                          client_id=(str(cat["clientId"]) if cat.get("clientId") else None),
+                          device_flow=bool(cat.get("deviceFlow")))
             needs_oauth = True
         elif auth == "bearer":
             if not api_key:
@@ -537,16 +601,27 @@ def connectors_install(cid, name=None, url=None, api_key=None, header_name=None)
 
 
 def connectors_oauth_start(cid) -> dict:
-    """Begin the OAuth login for an installed connector: the URL the app must open."""
+    """Begin GitHub's device grant or the generic OAuth login for a connector."""
     s = store()
     try:
         entry = s._find(str(cid))
     except Exception:
         return {"error": "unknown connector"}
     auth = entry.get("auth") or {}
-    result = oauth.start(str(cid), entry.get("url") or "",
-                         [str(x) for x in (auth.get("scopes") or [])],
-                         client_id=(str(auth["clientId"]) if auth.get("clientId") else None))
+    scopes = [str(x) for x in (auth.get("scopes") or [])]
+    client_id = str(auth.get("clientId") or "")
+    if _github_device_entry(entry):
+        if not client_id:
+            cat = next((c for c in _catalog()
+                        if str(c.get("endpoint") or "") == str(entry.get("url") or "")), None)
+            client_id = str((cat or {}).get("clientId") or "")
+        result = oauth.device_start(str(cid), client_id, scopes)
+        _register_secrets()  # redact a pending device code immediately, before any log/output
+        if result.get("error"):
+            return {"error": str(result["error"])}
+        return result
+    result = oauth.start(str(cid), entry.get("url") or "", scopes,
+                         client_id=(client_id or None))
     if result.get("error"):
         out = {"error": str(result["error"])}
         if result.get("code"):  # e.g. "no_client_registration": the UI ignores it
@@ -604,6 +679,44 @@ def connectors_oauth_status(cid) -> dict:
     except Exception:
         state = "none"
     return {"status": state, "kind": kind}
+
+
+def connectors_oauth_poll(state) -> dict:
+    """Advance one GitHub device grant without returning any token material."""
+    result = oauth.device_poll(str(state or ""))
+    _register_secrets()  # rotate redaction before refreshing or reporting any connector data
+    if result.get("status") == "connected":
+        cid = str(result.get("connector_id") or "")
+        try:
+            entry = store().refresh(cid)
+            result["name"] = str(entry.get("name") or "")
+            result["tool_count"] = len((store()._tools.get(cid) or {}).get("tools") or [])
+        except Exception:
+            pass
+    return result
+
+
+def connectors_oauth_cancel(state) -> dict:
+    """Cancel a device grant that the user dismissed."""
+    return oauth.device_cancel(str(state or ""))
+
+
+def connectors_oauth_disconnect(cid) -> dict:
+    """Revoke and forget GitHub authorization while keeping the connector installed."""
+    cid = str(cid)
+    try:
+        oauth.disconnect(cid)
+        s = store()
+        with s._lock:
+            entry = s._find(cid)
+            entry["status"] = "expired"
+            entry["error"] = "authorization expired - reauthorize"
+            entry["failures"] = 0
+            s._save()
+        _register_secrets()
+        return {"ok": True}
+    except Exception as e:
+        return {"ok": False, "error": _short(str(e) or e.__class__.__name__)}
 
 
 # --- Lifecycle -----------------------------------------------------------------------------------

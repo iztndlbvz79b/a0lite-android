@@ -23,7 +23,7 @@ import time
 from pathlib import Path
 
 from a0lite_android import bridge
-from core import paths
+from core import paths, ui
 from core.extensions import after, before, wrap
 
 _OPEN = object()  # a dialog nobody completed yet
@@ -752,7 +752,8 @@ def android_env(call) -> None:
     lines.append("- Installed skills, if any, are listed in the <skills> section; read a skill's SKILL.md (path there) when it is relevant.")
     lines += [f"- Skills are installed under {home}/.agents/skills, one folder per skill with a SKILL.md (front matter: name, description); disabled skills wait in {home}/.agents/skills-off. Add or edit SKILL.md files there when the user asks, and tell them to switch tabs if they want to see the change.",
               "- $A0LITE is this installation's folder, $A0LITE_SESSION the session folder.",
-              "- Slash commands (/model, /provider, ...) are typed in the chat input by the user; they cannot be run from the terminal."]
+              "- Slash commands (/model, /provider, ...) are typed in the chat input by the user; they cannot be run from the terminal.",
+              "- Loopback HTTP servers on this device are reachable from the terminal (curl http://127.0.0.1:PORT/ works); web_fetch is HTTPS-only and refuses private/local URLs by design."]
     call.result["android"] = "\n".join(lines)
 
 
@@ -1178,8 +1179,11 @@ def new_chat() -> None:
 
 @before("core.kernel.handle")
 def keep_app_commands(call) -> None:
-    """`/clear` and `/new` replace the process upstream (os.execve), which would kill the app:
-    the + button and the app's own handling do the same job, so they are answered here instead."""
+    """Keep process-replacing commands out of Android's in-process session.
+
+    `/clear` and `/new` have app-side handling. `/resume` uses the archive instead of
+    `chat.load`/`os.execve`, which would replace the Python process and lose the app session.
+    """
     first = str(call.args[0]).strip().split(" ")[0].lower() if call.args else ""
     if first in ("/clear", "/new"):
         call.result = None
@@ -1187,6 +1191,23 @@ def keep_app_commands(call) -> None:
     elif first == "/reload":
         call.result = None
         ui.write("/reload would restart the whole process, which an app cannot do. Close and reopen the app instead.\n", True)
+    elif first == "/resume":
+        call.result = None
+        parts = str(call.args[0]).strip().split()
+        if len(parts) != 2:
+            ui.write("Use the drawer to choose a saved chat, or type /resume <id>.\n")
+            return
+        try:
+            from extensions.android_history import history_open
+
+            result = json.loads(history_open(parts[1]))
+            if result.get("ok"):
+                ui.write(f"Resuming chat {parts[1]}...\n")
+            else:
+                ui.write("Could not resume that chat: "
+                         + str(result.get("error") or "unknown error") + "\n", True)
+        except Exception as e:
+            ui.write(f"Could not resume that chat: {e}\n", True)
 
 
 # --- What a tool call is as a card: it starts, streams, and ends -----------------------------------

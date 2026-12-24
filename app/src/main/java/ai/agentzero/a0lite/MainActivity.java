@@ -75,7 +75,7 @@ import org.json.JSONObject;
 public class MainActivity extends Activity {
 
     // The palette is the theme tokens of Theme.java (section E): dark default, light and
-    // pure black switchable in Settings. These shorthands exist for the many call sites.
+    // Dark navy, light, and system themes. These shorthands exist for the many call sites.
     private static int BG0() { return Theme.BG; }
     private static int SURFACE() { return Theme.SURFACE; }
     private static int SURFACE_WELL() { return Theme.SURFACE_WELL; }
@@ -108,6 +108,8 @@ public class MainActivity extends Activity {
     private static final String K_ACTION = "action";  // the switch-to-Build button under a plan
     private static final String K_FILE = "file";      // a file card: agent-made or a sent attachment
     private static final String K_SUBAGENT = "subagent"; // [0]=record JSON [3]=status [4]=id
+    private static final String K_PERMISSION = "permission"; // [0]=connector/tool [2]=arguments [3]=mode:status [4]=request id
+    private static final String K_REPLY_ACTIONS = "reply_actions"; // one replayable row for the latest reply
 
     // The chat as segments: {text, kind, extra, state, id}, kept for the process's lifetime:
     // a rotation or a tab switch rebuilds the view, the conversation stays.
@@ -118,8 +120,9 @@ public class MainActivity extends Activity {
 
     private LinearLayout chatList; // one view per segment; cards fold by visibility, never by re-appending
     private final java.util.IdentityHashMap<String[], View> blockOf = new java.util.IdentityHashMap<>();
-    private TextView mdBlock; // the reply being streamed: consecutive md segments land in one view
+    private MdReply mdBlock; // the reply being streamed: consecutive md segments land in one view
     private final java.util.HashMap<String, ToolCard> cards = new java.util.HashMap<>();
+    private final java.util.HashMap<String, PermissionCard> permissionCards = new java.util.HashMap<>();
     private final java.util.HashMap<String, SubagentCard> subagentCards = new java.util.HashMap<>();
     private EditText input;
     private ScrollView scroll;
@@ -150,6 +153,7 @@ public class MainActivity extends Activity {
     private static volatile String pendingOauthCallback = ""; // a0lite:// redirect that beat Python's boot
     private static String handledLaunchOauthUri = ""; // the launch redirect handled, so a recreate does not repeat it
     private static final String OAUTH_CALLBACK = "a0lite://oauth/callback";
+    private GithubDeviceFlow githubDeviceFlow; // the visible device-code dialog and its poller
     private static volatile boolean turnBusy; // static: survives rotation; Python re-asserts it anyway
     private TouchFeedback touchFeedback;
     private View touchTarget;
@@ -219,7 +223,8 @@ public class MainActivity extends Activity {
     private boolean settingsGroupStart; // true right after a section header: no divider before its first row
     private boolean loadingInstructions; // true while the editor is filled from disk, not typed in
 
-    private static final int[] FONT_SIZES = {14, 16, 18}; // sp, small to large; 16sp body default
+    // SP units retain Android's system fontScale; these are slightly tighter than before.
+    private static final int[] FONT_SIZES = {13, 15, 17}; // sp, small to large; 15sp body default
     private static final String PREFS = "ui";
     private static final String PREF_TOOL_TIMEOUT = "tool_timeout"; // connector calls, seconds
     private static final String PREF_FREE_MODELS = "free_models"; // model picker: list free models only
@@ -237,9 +242,17 @@ public class MainActivity extends Activity {
     private Typeface fontTypeface = Typeface.create("sans-serif", Typeface.NORMAL);
 
     private boolean atBottom = true;
+    private boolean jumpShown; // desired jump-button state, separate from its fade animation
+    private boolean scrollingToBottom; // suppress jump-button flicker during programmatic scrolling
+    private boolean suppressScrollMotion; // replay/rotation positioning is intentionally instant
+    private boolean replayScrollRequested; // coalesce replay scrolling into one instant pass
+    private boolean followBottom = true; // the latest scrollAfter request's follow preference
     private String lastUserText; // for the retry action under the last reply // the user reads the latest: new output may scroll
     private static int thinkSeq = 0; // static: a rotation replays old "think#N" ids, so counting must not restart
     private boolean replaying; // true while the transcript is being rebuilt: entrances stay off
+    private boolean archiveReplay; // true from clearView until replayDone: archive rows stay still
+    private int sendModeState = -1; // -1 means the first paint of a new Activity: no replay animation
+    private int terminalSendState = -1;
     private boolean planOffered; // one switch-to-Build button per turn
 
     private final Handler ticker = new Handler(Looper.getMainLooper());
@@ -305,22 +318,21 @@ public class MainActivity extends Activity {
         touchFeedback.bringToFront();
         getWindow().setStatusBarColor(Theme.BG);
         getWindow().setNavigationBarColor(Theme.BG);
-        findViewById(android.R.id.content).setBackgroundColor(Theme.BG);
+        findViewById(android.R.id.content).setBackground(Glass.screen(this));
+        Glass.windowBlur(getWindow(), false);
         CrashReporter.configure(BuildConfig.CRASH_REPO, BuildConfig.CRASH_TOKEN);
         CrashReporter.install();
         checkUncleanExit();
         chatList = findViewById(R.id.chat_list);
         input = findViewById(R.id.input);
         scroll = findViewById(R.id.scroll);
+        installChatInsets();
         jumpLatest = findViewById(R.id.jump_latest);
         workIndicator = findViewById(R.id.work_indicator);
         chipThinking = findViewById(R.id.chip_thinking);
         chipMode = findViewById(R.id.chip_mode);
-        GradientDrawable chipShape = new GradientDrawable(); // the design's 16dp-radius chips
-        chipShape.setColor(CARD_BG());
-        chipShape.setCornerRadius(dip(16));
-        chipThinking.setBackground(chipShape);
-        chipMode.setBackground(chipShape);
+        chipThinking.setBackground(Glass.surface(this, 18));
+        chipMode.setBackground(Glass.surface(this, 18));
         sendButton = findViewById(R.id.send);
         attachScroll = findViewById(R.id.attach_scroll);
         attachChips = findViewById(R.id.attach_chips);
@@ -338,8 +350,8 @@ public class MainActivity extends Activity {
         scroll.setOnScrollChangeListener((v, x, y, oldX, oldY) -> updateBottom());
         jumpLatest.setOnClickListener(v -> {
             atBottom = true;
-            jumpLatest.setVisibility(View.GONE);
-            scroll.post(() -> scroll.fullScroll(View.FOCUS_DOWN));
+            setJumpVisible(false, true);
+            scrollAfter();
         });
         replaySegments();
 
@@ -493,7 +505,7 @@ public class MainActivity extends Activity {
 
     /**
      * Every color of the static chrome comes from the theme tokens here, so a theme change
-     * (Dark / Light / System / Pure black) is a recreate away. Shapes stay in the XML.
+     * (Dark / Light / System) is a recreate away. Shapes stay in the XML.
      */
     @Override
     public boolean dispatchTouchEvent(android.view.MotionEvent event) {
@@ -534,9 +546,10 @@ public class MainActivity extends Activity {
     }
 
     private void paintChrome() {
-        findViewById(android.R.id.content).setBackgroundColor(BG0());
+        findViewById(android.R.id.content).setBackground(Glass.screen(this));
+        Glass.windowBlur(getWindow(), false);
         int[][] colored = {
-                {R.id.top_bar, BG0()}, {R.id.divider_top, STROKE()},
+                {R.id.top_bar, Color.TRANSPARENT}, {R.id.divider_top, STROKE()},
                 {R.id.page_skills, BG0()}, {R.id.page_instructions, BG0()},
                 {R.id.page_settings, BG0()}, {R.id.page_about, BG0()},
                 {R.id.page_connectors, BG0()}, {R.id.page_library, BG0()},
@@ -546,8 +559,8 @@ public class MainActivity extends Activity {
                 {R.id.divider_connectors, STROKE()}, {R.id.divider_library, STROKE()},
                 {R.id.divider_tools, STROKE()}, {R.id.divider_terminal, STROKE()},
                 {R.id.divider_browser, STROKE()},
-                {R.id.attach_scroll, BG0()},
-                {R.id.drawer, SURFACE()}, {R.id.drawer_scrim, 0x66000000},
+                {R.id.attach_scroll, Color.TRANSPARENT},
+                {R.id.drawer, Color.TRANSPARENT}, {R.id.drawer_scrim, 0xE6000000},
         };
         for (int[] pair : colored) {
             View v = findViewById(pair[0]);
@@ -555,6 +568,10 @@ public class MainActivity extends Activity {
                 v.setBackgroundColor(pair[1]);
             }
         }
+        Glass.apply(findViewById(R.id.top_bar), this, 24, true);
+        Glass.apply(findViewById(R.id.drawer), this, 28, true);
+        findViewById(R.id.drawer).setElevation(dip(12));
+        Glass.hideScrollbars(findViewById(android.R.id.content));
         // the overlay pages' header titles and back arrows take the theme text colour
         for (int pageId : new int[]{R.id.page_skills, R.id.page_instructions, R.id.page_connectors,
                 R.id.page_settings, R.id.page_about, R.id.page_tools, R.id.page_library,
@@ -564,6 +581,7 @@ public class MainActivity extends Activity {
                 View header = ((android.view.ViewGroup) page).getChildAt(0);
                 if (header instanceof android.view.ViewGroup) {
                     android.view.ViewGroup row = (android.view.ViewGroup) header;
+                    Glass.apply(row, this, 22, true);
                     for (int i = 0; i < row.getChildCount(); i++) {
                         View child = row.getChildAt(i);
                         if (child instanceof TextView) {
@@ -596,29 +614,23 @@ public class MainActivity extends Activity {
         if (titleBar != null) {
             titleBar.setTextColor(TEXT_COLOR());
         }
-        GradientDrawable pill = new GradientDrawable();
-        pill.setColor(BG0());
-        pill.setCornerRadius(dip(40));
-        pill.setStroke(dip(1), STROKE());
-        jumpLatest.setBackground(pill);
+        jumpLatest.setBackground(Glass.surface(this, 20, true));
+        jumpLatest.setClipToOutline(true);
+        jumpLatest.setElevation(dip(3));
         jumpLatest.setColorFilter(TEXT_COLOR());
-        GradientDrawable chip = new GradientDrawable();
-        chip.setColor(SURFACE());
-        chip.setCornerRadius(dip(16));
-        chipThinking.setBackground(chip);
-        chipMode.setBackground(chip);
+        chipThinking.setBackground(Glass.surface(this, 18));
+        chipMode.setBackground(Glass.surface(this, 18));
         chipThinking.setTextColor(WARN_COLOR());
         chipMode.setTextColor("plan".equals(getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                 .getString(PREF_MODE, "build")) ? WARN_COLOR() : OK_COLOR());
         workIndicator.setTextColor(MUTED_COLOR());
-        // The input pill: 28dp radius, 1dp outline (item 36).
-        GradientDrawable field = new GradientDrawable();
-        field.setColor(SURFACE());
-        field.setCornerRadius(dip(28));
-        field.setStroke(dip(1), STROKE());
+        // The floating composer: a translucent pill with a soft edge and elevation fallback.
+        GradientDrawable field = Glass.surface(this, 30, true);
         LinearLayout inputPill = findViewById(R.id.input_pill);
         if (inputPill != null) {
             inputPill.setBackground(field);
+            inputPill.setClipToOutline(true);
+            inputPill.setElevation(dip(4));
         }
         pillField = field;
         input.setOnFocusChangeListener((v, has) -> { // the pill lights up purple while typing
@@ -631,9 +643,8 @@ public class MainActivity extends Activity {
         input.setHintTextColor(MUTED_COLOR());
         ImageView attach = findViewById(R.id.attach);
         attach.setColorFilter(TEXT_COLOR());
-        GradientDrawable attachBg = new GradientDrawable();
+        GradientDrawable attachBg = Glass.well(this, 20);
         attachBg.setShape(GradientDrawable.OVAL);
-        attachBg.setColor(SURFACE_WELL());
         attach.setBackground(attachBg);
         applySendMode();
         // Pages, drawer rows, empty state.
@@ -648,7 +659,7 @@ public class MainActivity extends Activity {
         }
         LinearLayout undoBar = findViewById(R.id.history_undo_bar);
         if (undoBar != null) {
-            undoBar.setBackgroundColor(SURFACE());
+            Glass.apply(undoBar, this, 18, true);
             ((TextView) undoBar.findViewById(R.id.history_undo_text)).setTextColor(MUTED_COLOR());
             TextView undo = undoBar.findViewById(R.id.history_undo);
             undo.setTextColor(OK_COLOR());
@@ -770,30 +781,22 @@ public class MainActivity extends Activity {
                 android.content.res.ColorStateList.valueOf(Theme.ACCENT_SOFT);
         button.setBackground(new android.graphics.drawable.RippleDrawable(
                 ripple, pillShape(primary), pillShape(primary)));
-        button.setTextColor(primary ? OK_COLOR() : TEXT_COLOR());
+        button.setTextColor(TEXT_COLOR());
         button.setAllCaps(false);
         button.setStateListAnimator(null);
-        button.setMinimumHeight(dip(40));
+        button.setMinimumHeight(dip(44));
     }
 
     private GradientDrawable pillShape(boolean primary) {
-        GradientDrawable shape = new GradientDrawable();
-        shape.setColor(primary ? Theme.ACCENT_SOFT : CARD_BG());
-        shape.setCornerRadius(dip(12));
-        shape.setStroke(dip(1), STROKE());
-        return shape;
+        return primary ? Glass.accent(this, 22) : Glass.surface(this, 22);
     }
 
     /** The rounded well of a page search box. */
     private android.graphics.drawable.Drawable searchWell() {
-        GradientDrawable well = new GradientDrawable();
-        well.setColor(SURFACE_WELL());
-        well.setCornerRadius(dip(14));
-        well.setStroke(dip(1), STROKE());
-        return well;
+        return Glass.well(this, 18);
     }
 
-    /** A platform Switch tinted with the theme tokens, so dark, light and pure black agree. */
+    /** A platform Switch tinted with the theme tokens, so dark navy and light agree. */
     private android.widget.Switch themedSwitch(boolean checked, String description) {
         android.widget.Switch sw = new android.widget.Switch(this);
         sw.setChecked(checked);
@@ -827,9 +830,8 @@ public class MainActivity extends Activity {
         SharedPreferences prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         String theme = prefs.getString(Theme.PREF_THEME, "dark");
         settingsSection("Appearance");
-        settingsAdd("Theme", ("dark".equals(theme) ? "Dark" : "light".equals(theme) ? "Light" : "System")
-                + (Theme.isDark(this) && prefs.getBoolean(Theme.PREF_PURE_BLACK, false)
-                        ? " + pure black" : ""), v -> cycleFontSize());
+        settingsAdd("Theme", "dark".equals(theme) ? "Dark" : "light".equals(theme) ? "Light" : "System",
+                v -> cycleFontSize());
         settingsAdd("Font size", "Small, medium (16sp), large", v -> cycleFontSize());
         String fontFamily = prefs.getString(PREF_FONT_FAMILY, "sans-serif");
         settingsAdd("Font family", fontFamilyLabel(fontFamily), v -> fontFamilyDialog());
@@ -1129,17 +1131,15 @@ public class MainActivity extends Activity {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(android.view.Gravity.CENTER_VERTICAL);
-        row.setMinimumHeight(dip(68));
+        row.setMinimumHeight(dip(72));
+        row.setElevation(dip(2));
         int horizontal = dip(12);
         row.setPadding(horizontal, dip(9), horizontal, dip(9));
-        GradientDrawable panel = new GradientDrawable();
-        panel.setColor(SURFACE());
-        panel.setCornerRadius(dip(14));
-        panel.setStroke(dip(1), STROKE());
+        GradientDrawable panel = Glass.surface(this, 18);
         if (open != null) {
             GradientDrawable mask = new GradientDrawable();
             mask.setColor(android.graphics.Color.WHITE);
-            mask.setCornerRadius(dip(14));
+            mask.setCornerRadius(dip(18));
             row.setBackground(new android.graphics.drawable.RippleDrawable(
                     android.content.res.ColorStateList.valueOf(Theme.ACCENT_SOFT), panel, mask));
             row.setClickable(true);
@@ -1152,9 +1152,7 @@ public class MainActivity extends Activity {
         ImageView icon = new ImageView(this);
         icon.setImageResource(settingsIcon(label));
         icon.setColorFilter(Theme.ACCENT);
-        GradientDrawable iconWell = new GradientDrawable();
-        iconWell.setColor(Theme.ACCENT_SOFT);
-        iconWell.setCornerRadius(dip(12));
+        GradientDrawable iconWell = Glass.accent(this, 14);
         icon.setBackground(iconWell);
         int iconPad = dip(9);
         icon.setPadding(iconPad, iconPad, iconPad, iconPad);
@@ -1195,12 +1193,16 @@ public class MainActivity extends Activity {
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         rowParams.bottomMargin = dip(7);
         settingsList.addView(row, rowParams);
-        if (open != null && Motion.enabled(this)) {
-            int delay = Math.min(220, settingsList.getChildCount() * 18);
+        if (open != null) {
+            int delay = Math.min(60, settingsList.getChildCount() * 6);
             row.postDelayed(() -> {
                 if (row.getParent() == settingsList && settingsList.getVisibility() == View.VISIBLE
                         && overlayPages[3].getVisibility() == View.VISIBLE) {
-                    Motion.enter(row, 6, Motion.SMALL);
+                    enterView(row, 6, Motion.SMALL);
+                } else {
+                    row.animate().cancel();
+                    row.setAlpha(1f);
+                    row.setTranslationY(0f);
                 }
             }, delay);
         }
@@ -1451,6 +1453,8 @@ public class MainActivity extends Activity {
             ((ToolCard) block).applyFontSize();
         } else if (block instanceof SubagentCard) {
             ((SubagentCard) block).applyFontSize();
+        } else if (block instanceof MdReply) {
+            ((MdReply) block).applyFontSize();
         } else if (block instanceof TextView) {
             ((TextView) block).setTextSize(TypedValue.COMPLEX_UNIT_SP, FONT_SIZES[fontIndex]);
         }
@@ -1459,7 +1463,6 @@ public class MainActivity extends Activity {
     private void cycleFontSize() {
         SharedPreferences prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         String theme = prefs.getString(Theme.PREF_THEME, "dark");
-        boolean pure = prefs.getBoolean(Theme.PREF_PURE_BLACK, false);
         java.util.List<SheetModel.Row> rows = new java.util.ArrayList<>();
         String[] fontNames = {"Font: small", "Font: medium", "Font: large"};
         for (int i = 0; i < FONT_SIZES.length; i++) {
@@ -1472,8 +1475,6 @@ public class MainActivity extends Activity {
                 "Bright rooms"));
         rows.add(new SheetModel.Row("theme_system", "System" + ("system".equals(theme) ? " (current)" : ""),
                 "Follows the phone's day/night"));
-        rows.add(new SheetModel.Row("pure_black", "Pure black: " + (pure ? "on" : "off"),
-                "True black background in dark, for OLED"));
         SheetModel.Model model = new SheetModel.Model("Font and theme", rows.toArray(new SheetModel.Row[0]),
                 "", new String[0]);
         Sheet.show(this, model, model.currentId, (d, which) -> {
@@ -1482,9 +1483,6 @@ public class MainActivity extends Activity {
                 fontIndex = Integer.parseInt(id.substring(4));
                 prefs.edit().putInt(PREF_FONT, fontIndex).apply();
                 applyFontSize();
-            } else if ("pure_black".equals(id)) {
-                prefs.edit().putBoolean(Theme.PREF_PURE_BLACK, !pure).apply();
-                recreate();
             } else if (id.startsWith("theme_")) {
                 prefs.edit().putString(Theme.PREF_THEME, id.substring(6)).apply();
                 recreate();
@@ -1686,7 +1684,30 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** Keep the last message scrollable above the chips, composer, and system navigation bar. */
+    private void installChatInsets() {
+        if (scroll == null || chatList == null || !(scroll.getParent() instanceof ViewGroup)
+                || !(scroll.getParent().getParent() instanceof ViewGroup)) {
+            return;
+        }
+        ViewGroup base = (ViewGroup) scroll.getParent().getParent();
+        base.setOnApplyWindowInsetsListener((v, insets) -> {
+            final boolean follow = atBottom; // do not yank someone reading older messages
+            int bottom = Build.VERSION.SDK_INT >= 30
+                    ? insets.getInsets(android.view.WindowInsets.Type.navigationBars()).bottom
+                    : insets.getSystemWindowInsetBottom();
+            base.setPadding(base.getPaddingLeft(), base.getPaddingTop(), base.getPaddingRight(), bottom);
+            // adjustResize supplies the IME space; re-follow the latest message after it settles.
+            scrollAfter(follow);
+            return insets;
+        });
+    }
+
     private void clearAndStart() {
+        clearAndStart(true);
+    }
+
+    private void clearAndStart(boolean startNewChat) {
         welcomeShown = false; // the fresh chat gets its own welcome line
         synchronized (SEGMENTS) {
             SEGMENTS.clear();
@@ -1694,6 +1715,10 @@ public class MainActivity extends Activity {
         }
         blockOf.clear();
         cards.clear();
+        for (PermissionCard card : permissionCards.values()) {
+            card.dispose();
+        }
+        permissionCards.clear();
         subagentCards.clear();
         stopSubagentTicker();
         mdBlock = null;
@@ -1703,23 +1728,23 @@ public class MainActivity extends Activity {
         stopThinking();
         markdown = new Md();
         atBottom = true;
-        if (jumpLatest != null) {
-            jumpLatest.setVisibility(View.GONE);
-        }
+        setJumpVisible(false, false);
         if (input != null) {
             input.setText("");
         }
         CrashReporter.clearLog(); // the old chat's output is not context for a crash of the new one
         clearAttachments(); // no chips carry over, and no staged images either
         turnBefore = null;
-        runBg(() -> {
-            try {
-                boot.callAttr("new_chat");
-            } catch (Exception e) {
-                String reason = pythonMessage(e);
-                runUi(() -> chatNote("The new chat could not be started: " + reason));
-            }
-        });
+        if (startNewChat) {
+            runBg(() -> {
+                try {
+                    boot.callAttr("new_chat");
+                } catch (Exception e) {
+                    String reason = pythonMessage(e);
+                    runUi(() -> chatNote("The new chat could not be started: " + reason));
+                }
+            });
+        }
         showWelcome();
         lastUserText = null;
     }
@@ -1766,10 +1791,37 @@ public class MainActivity extends Activity {
 
     /** Whether the latest output is on screen; new output scrolls only then. */
     private void updateBottom() {
+        updateBottom(!suppressScrollMotion);
+    }
+
+    private void updateBottom(boolean animate) {
+        if (scroll == null || chatList == null || jumpLatest == null) {
+            return;
+        }
+        if (scrollingToBottom) {
+            atBottom = true;
+            setJumpVisible(false, animate);
+            return;
+        }
         int limit = scroll.getHeight() - scroll.getPaddingTop() - scroll.getPaddingBottom();
         boolean bottom = scroll.getScrollY() + limit >= chatList.getHeight() - dip(48);
         atBottom = bottom;
-        jumpLatest.setVisibility(bottom ? View.GONE : View.VISIBLE);
+        setJumpVisible(!bottom, animate);
+    }
+
+    private void setJumpVisible(boolean show, boolean animate) {
+        if (jumpLatest == null) {
+            return;
+        }
+        if (animate && jumpShown == show) {
+            return;
+        }
+        jumpShown = show;
+        if (animate && canAnimate()) {
+            Motion.fadeVisibility(jumpLatest, show);
+        } else {
+            Motion.setVisibilityImmediate(jumpLatest, show);
+        }
     }
 
     private int dip(int value) {
@@ -1786,7 +1838,7 @@ public class MainActivity extends Activity {
             page.animate().cancel();
             if (i == which) {
                 page.setVisibility(View.VISIBLE);
-                Motion.enter(page, 12, Motion.ENTRANCE); // each overlay settles in from the chat
+                enterView(page, 8, Motion.SMALL); // same quick settle as the drawer
             } else {
                 page.setVisibility(View.GONE);
                 page.setAlpha(1f);
@@ -1818,25 +1870,42 @@ public class MainActivity extends Activity {
         }
     }
 
-    /** The drawer slides in 180ms; the scrim catches taps outside (item 43 timing). */
+    /** The drawer, scrim and rows share one 180ms transition (item 43 timing). */
     private void openDrawer(boolean open) {
         if (drawer == null) {
             return;
         }
-        long duration = reducedMotion() ? 0 : Motion.SMALL;
-        drawer.animate().translationX(open ? 0 : -drawer.getWidth()).setDuration(duration).start();
-        drawerScrim.setVisibility(open ? View.VISIBLE : View.GONE);
-        if (open) {
-            drawerScrim.setAlpha(0f);
-            drawerScrim.animate().alpha(1f).setDuration(duration).start();
-            if (Motion.enabled(this)) { // rows arrive with a slight stagger
-                int i = 0;
-                for (int c = 0; c < drawer.getChildCount(); c++) {
-                    View row = drawer.getChildAt(c);
-                    row.postDelayed(() -> Motion.enter(row, 6, Motion.SMALL), i * 30L);
-                    i++;
-                }
+        float closedX = -(drawer.getWidth() > 0
+                ? drawer.getLeft() + drawer.getWidth() + dip(12) : dip(304));
+        if (canAnimate()) {
+            drawer.animate().translationX(open ? 0 : closedX).setDuration(Motion.SMALL)
+                    .setInterpolator(new android.view.animation.DecelerateInterpolator()).start();
+            if (drawerScrim != null) {
+                Motion.fadeVisibility(drawerScrim, open);
             }
+        } else {
+            drawer.animate().cancel();
+            drawer.setTranslationX(open ? 0 : closedX);
+            if (drawerScrim != null) {
+                Motion.setVisibilityImmediate(drawerScrim, open);
+            }
+        }
+        int i = 0;
+        for (int c = 0; c < drawer.getChildCount(); c++) {
+            View row = drawer.getChildAt(c);
+            final long delay = open && canAnimate() ? Math.min(i, 4) * 15L : 0L;
+            row.postDelayed(() -> {
+                if (open) {
+                    enterView(row, 6, Motion.SMALL);
+                } else {
+                    row.animate().cancel();
+                    row.setAlpha(1f);
+                    row.setTranslationY(0f);
+                }
+            }, delay);
+            i++;
+        }
+        if (open) {
             refreshHistory();
         }
     }
@@ -1844,6 +1913,26 @@ public class MainActivity extends Activity {
     /** Motion off: the system "remove animations" setting or the in-app toggle (item 43). */
     private boolean reducedMotion() {
         return !Motion.enabled(this);
+    }
+
+    /** Live UI may animate; transcript replay and the system/app reduced-motion gates may not. */
+    private boolean canAnimate() {
+        return !replaying && !archiveReplay && Motion.enabled(this);
+    }
+
+    private void enterView(View view, float fromDp, long duration) {
+        if (view == null) {
+            return;
+        }
+        if (canAnimate()) {
+            Motion.enter(view, fromDp, duration);
+        } else {
+            view.animate().cancel();
+            view.setAlpha(1f);
+            view.setTranslationY(0f);
+            view.setScaleX(1f);
+            view.setScaleY(1f);
+        }
     }
 
     /** The overflow menu of the top bar (item 31). */
@@ -2213,6 +2302,7 @@ public class MainActivity extends Activity {
             box.addView(emptyFree);
         }
         android.widget.ListView list = new android.widget.ListView(this);
+        Glass.hideScrollbars(list);
         list.setDivider(null);
         list.setChoiceMode(android.widget.AbsListView.CHOICE_MODE_SINGLE);
         // a FIXED height: the dialog panel measures wrap-content, so weight-0-and-expand
@@ -2877,10 +2967,7 @@ public class MainActivity extends Activity {
                 chip.setTextColor(selected ? OK_COLOR() : MUTED_COLOR());
                 chip.setPadding(dip(12), 0, dip(12), 0);
                 chip.setGravity(android.view.Gravity.CENTER_VERTICAL);
-                GradientDrawable pill = new GradientDrawable();
-                pill.setCornerRadius(dip(15));
-                pill.setColor(selected ? Theme.ACCENT_SOFT : CARD_BG());
-                pill.setStroke(dip(1), STROKE());
+                GradientDrawable pill = selected ? Glass.accent(this, 18) : Glass.surface(this, 18);
                 chip.setBackground(pill);
                 chip.setContentDescription(choice[1] + " " + name + " tool calls");
                 chip.setOnClickListener(v -> {
@@ -3198,10 +3285,8 @@ public class MainActivity extends Activity {
         TextView title = new TextView(this);
         title.setText(name);
         title.setTextColor("error".equals(status) ? ERROR_COLOR() : enabled ? TEXT_COLOR() : MUTED_COLOR());
-        title.setTextSize(15);
+        title.setTextSize(14);
         title.setTypeface(Typeface.DEFAULT_BOLD);
-        title.setSingleLine(true);
-        title.setEllipsize(android.text.TextUtils.TruncateAt.END);
         title.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         head.addView(title);
         android.widget.Switch on = themedSwitch(enabled, "Enable " + name);
@@ -3225,8 +3310,6 @@ public class MainActivity extends Activity {
         sub.setText(line);
         sub.setTextColor("error".equals(status) ? ERROR_COLOR() : MUTED_COLOR());
         sub.setTextSize(12);
-        sub.setSingleLine(true);
-        sub.setEllipsize(android.text.TextUtils.TruncateAt.END);
         sub.setPadding(0, dip(2), 0, 0);
         row.addView(sub);
         row.setOnClickListener(v -> connectorDetail(id, name, c));
@@ -3297,6 +3380,8 @@ public class MainActivity extends Activity {
             box.addView(errorLine);
         }
         if ("oauth".equals(c.optString("auth"))) {
+            JSONObject catalogEntry = catalogEntryFor(name, c.optString("url"));
+            if (!isGithubDevice(catalogEntry)) {
             LinearLayout authRow = new LinearLayout(this);
             authRow.setOrientation(LinearLayout.HORIZONTAL);
             authRow.setGravity(android.view.Gravity.CENTER_VERTICAL);
@@ -3316,8 +3401,13 @@ public class MainActivity extends Activity {
             reauthorize.setContentDescription("Reauthorize " + name);
             authRow.addView(reauthorize);
             box.addView(authRow);
-            JSONObject catalogEntry = catalogEntryFor(name, c.optString("url"));
-            if (preRegisteredOauth(catalogEntry)) { // v0.18.1: GitHub-style setup
+            }
+            if (isGithubDevice(catalogEntry)) {
+                addGithubAuth(box, catalogEntry, c,
+                        () -> oauthStart(id, name),
+                        () -> personalAccessTokenDialog(catalogEntry, c, null),
+                        () -> githubDisconnect(id, name));
+            } else if (preRegisteredOauth(catalogEntry)) { // other pre-registered providers
                 String clientId = c.optString("client_id", "");
                 addPreRegisteredAuth(box, catalogEntry, clientId,
                         c.optBoolean("client_secret_set", false),
@@ -3371,6 +3461,7 @@ public class MainActivity extends Activity {
             box.addView(none);
         }
         android.widget.ScrollView scroll = new android.widget.ScrollView(this); // long forms scroll
+        Glass.hideScrollbars(scroll);
         scroll.addView(box);
         Dialogs.newBuilder(this)
                 .setTitle(name)
@@ -3392,6 +3483,7 @@ public class MainActivity extends Activity {
     /** Add (id == null) or edit a connector: name, URL, auth, test, save (items 18-19, 24). */
     private void connectorForm(String id, String name, JSONObject c) {
         android.widget.ScrollView scroll = new android.widget.ScrollView(this);
+        Glass.hideScrollbars(scroll);
         android.widget.LinearLayout box = new android.widget.LinearLayout(this);
         box.setOrientation(android.widget.LinearLayout.VERTICAL);
         int pad = dip(16); // the screen-margin rhythm the other forms use
@@ -3492,11 +3584,7 @@ public class MainActivity extends Activity {
     /** The input well every dialog field sits in: the output-well token (docs/ui-style.md)
      * with a 1dp border, so form dialogs match the cards instead of floating bare. */
     private android.graphics.drawable.Drawable inputWell() {
-        android.graphics.drawable.GradientDrawable well = new android.graphics.drawable.GradientDrawable();
-        well.setColor(SURFACE_WELL());
-        well.setCornerRadius(dip(6));
-        well.setStroke(dip(1), STROKE());
-        return well;
+        return Glass.well(this, 16);
     }
 
     /** A muted 12sp label above a dialog input, with the 10/3dp rhythm of the forms. */
@@ -3534,6 +3622,7 @@ public class MainActivity extends Activity {
 
     private ScrollView scrollableForm(View form) {
         ScrollView scroll = new ScrollView(this);
+        Glass.hideScrollbars(scroll);
         scroll.addView(form);
         return scroll;
     }
@@ -3629,10 +3718,7 @@ public class MainActivity extends Activity {
             chip.setTextColor(selected ? OK_COLOR() : MUTED_COLOR());
             chip.setPadding(dip(12), 0, dip(12), 0);
             chip.setGravity(android.view.Gravity.CENTER_VERTICAL);
-            GradientDrawable pill = new GradientDrawable();
-            pill.setCornerRadius(dip(16));
-            pill.setColor(selected ? Theme.ACCENT_SOFT : CARD_BG());
-            pill.setStroke(dip(1), STROKE());
+            GradientDrawable pill = selected ? Glass.accent(this, 18) : Glass.surface(this, 18);
             chip.setBackground(pill);
             chip.setContentDescription("Show " + category + " connectors");
             chip.setOnClickListener(v -> {
@@ -3901,10 +3987,11 @@ public class MainActivity extends Activity {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.HORIZONTAL);
         card.setGravity(android.view.Gravity.CENTER_VERTICAL);
-        card.setMinimumHeight(dip(64));
+        card.setMinimumHeight(dip(56));
         card.setBackground(cardBackdrop());
-        int pad = dip(12);
-        card.setPadding(pad, dip(8), pad, dip(8));
+        card.setElevation(dip(2));
+        int pad = dip(10);
+        card.setPadding(pad, dip(6), pad, dip(6));
         card.setClickable(true);
         card.setFocusable(true);
         card.setContentDescription(name + ", " + authBadge(auth)
@@ -3918,32 +4005,26 @@ public class MainActivity extends Activity {
         avatar.setTextSize(16);
         avatar.setTypeface(Typeface.DEFAULT_BOLD);
         avatar.setGravity(android.view.Gravity.CENTER);
-        GradientDrawable circle = new GradientDrawable();
+        GradientDrawable circle = Glass.well(this, 20);
         circle.setShape(GradientDrawable.OVAL);
-        circle.setColor(SURFACE_WELL());
-        circle.setStroke(dip(1), STROKE());
         avatar.setBackground(circle);
-        card.addView(avatar, new LinearLayout.LayoutParams(dip(40), dip(40)));
+        card.addView(avatar, new LinearLayout.LayoutParams(dip(36), dip(36)));
 
         LinearLayout text = new LinearLayout(this);
         text.setOrientation(LinearLayout.VERTICAL);
-        text.setPadding(dip(10), 0, dip(8), 0);
+        text.setPadding(dip(8), 0, dip(6), 0);
         TextView title = new TextView(this);
         title.setText(name);
         title.setTextColor(TEXT_COLOR());
-        title.setTextSize(15);
+        title.setTextSize(14);
         title.setTypeface(Typeface.DEFAULT_BOLD);
-        title.setSingleLine(true);
-        title.setEllipsize(android.text.TextUtils.TruncateAt.END);
         text.addView(title);
         String description = entry.optString("description");
         if (!description.isEmpty()) {
             TextView body = new TextView(this);
             body.setText(description);
             body.setTextColor(MUTED_COLOR());
-            body.setTextSize(12);
-            body.setMaxLines(2);
-            body.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            body.setTextSize(11);
             text.addView(body);
         }
         // publisher and auth badge, with the connection state tinted when installed
@@ -3974,12 +4055,12 @@ public class MainActivity extends Activity {
         metaView.setText(metaLine);
         metaView.setTextColor(MUTED_COLOR());
         metaView.setTextSize(11);
-        metaView.setSingleLine(true);
-        metaView.setEllipsize(android.text.TextUtils.TruncateAt.END);
         text.addView(metaView);
         card.addView(text, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         Button action = skillButton(isInstalled ? "Configure" : "Connect", v -> toggleLibraryDetail(id));
+        action.setTextSize(12);
+        action.setMinHeight(dip(40));
         if (!isInstalled) {
             paintPill(action, true); // the main action of the card leads in the accent tint
         }
@@ -4042,11 +4123,9 @@ public class MainActivity extends Activity {
         String headerName = entry.optString("header_name", "");
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
-        GradientDrawable well = new GradientDrawable(); // the inset well inside the card
-        well.setColor(SURFACE_WELL());
-        well.setCornerRadius(dip(8));
-        well.setStroke(dip(1), STROKE());
+        GradientDrawable well = Glass.well(this, 16); // the inset well inside the card
         card.setBackground(well);
+        card.setElevation(dip(2));
         int pad = dip(12);
         card.setPadding(pad, pad, pad, pad);
         LinearLayout.LayoutParams cardSpan = new LinearLayout.LayoutParams(
@@ -4077,7 +4156,20 @@ public class MainActivity extends Activity {
         String scopes = joinArray(entry.optJSONArray("scopes"));
         card.addView(detailLine("Auth", authBadge(auth)
                 + (scopes.isEmpty() ? "" : " · asks for: " + scopes)));
-        if (preRegisteredOauth(entry)) { // v0.18.1: GitHub-style setup
+        boolean githubDeviceOAuth = isGithubDevice(entry)
+                && (installed == null || "oauth".equals(installed.optString("auth", "")));
+        if (githubDeviceOAuth) {
+            addGithubAuth(card, entry, installed,
+                    () -> {
+                        if (installed == null) {
+                            installFromLibrary(entry, "", "", null);
+                        } else {
+                            oauthStart(cid, entry.optString("name"));
+                        }
+                    },
+                    () -> personalAccessTokenDialog(entry, installed, null),
+                    () -> githubDisconnect(cid, entry.optString("name")));
+        } else if (preRegisteredOauth(entry)) { // other pre-registered providers
             String clientId = installed == null ? "" : installed.optString("client_id", "");
             addPreRegisteredAuth(card, entry, clientId,
                     installed != null && installed.optBoolean("client_secret_set", false),
@@ -4117,8 +4209,9 @@ public class MainActivity extends Activity {
         }
         card.addView(detailLine("State", installStateOf(installed)));
 
+        if (!githubDeviceOAuth) {
         LinearLayout actions = new LinearLayout(this);
-        actions.setOrientation(LinearLayout.HORIZONTAL);
+        actions.setOrientation(LinearLayout.VERTICAL);
         if (installed == null) {
             actions.addView(skillButton("Connect", v -> connectLibraryEntry(entry, (Button) v)));
         } else {
@@ -4126,9 +4219,13 @@ public class MainActivity extends Activity {
             actions.addView(skillButton("Reconnect", v -> reconnectConnector(cid, name)));
             actions.addView(skillButton("Configure", v -> configureInstalled(entry, installed)));
         }
+        for (int i = 0; i < actions.getChildCount(); i++) {
+            actions.getChildAt(i).setLayoutParams(new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        }
         card.addView(actions);
         LinearLayout actions2 = new LinearLayout(this);
-        actions2.setOrientation(LinearLayout.HORIZONTAL);
+        actions2.setOrientation(LinearLayout.VERTICAL);
         actions2.addView(skillButtonDim("Test connection",
                 v -> testConnector(name, url, auth, headerName,
                         installed == null ? null : cid, (Button) v)));
@@ -4137,7 +4234,12 @@ public class MainActivity extends Activity {
                     "Remove " + name + " and its stored token from this phone?", "Remove",
                     () -> removeInstalled(cid, name))));
         }
+        for (int i = 0; i < actions2.getChildCount(); i++) {
+            actions2.getChildAt(i).setLayoutParams(new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        }
         card.addView(actions2);
+        }
         return card;
     }
 
@@ -4427,7 +4529,9 @@ public class MainActivity extends Activity {
                 try {
                     JSONObject data = new JSONObject(payload);
                     String authorizationUrl = data.optString("authorization_url", "");
-                    if (!authorizationUrl.isEmpty()) {
+                    if (data.optBoolean("device_flow", false)) {
+                        showGithubDeviceDialog(data, cid, name);
+                    } else if (!authorizationUrl.isEmpty()) {
                         pendingOauthId = cid;
                         try {
                             startActivity(new Intent(Intent.ACTION_VIEW,
@@ -4444,6 +4548,182 @@ public class MainActivity extends Activity {
                 }
             });
         });
+    }
+
+    /** Show the one-time GitHub code and poll without exposing device or token secrets. */
+    private void showGithubDeviceDialog(JSONObject data, String cid, String name) {
+        if (githubDeviceFlow != null) {
+            githubDeviceFlow.close(false);
+        }
+        githubDeviceFlow = new GithubDeviceFlow(
+                data.optString("state", ""), cid, name,
+                data.optString("user_code", ""),
+                data.optString("verification_uri", "https://github.com/login/device"),
+                Math.max(1, data.optInt("interval", 5)));
+        githubDeviceFlow.show();
+    }
+
+    private final class GithubDeviceFlow {
+        final String state;
+        final String cid;
+        final String name;
+        final String userCode;
+        final String verificationUri;
+        final Handler handler = new Handler(Looper.getMainLooper());
+        final Runnable poll = new Runnable() {
+            @Override public void run() {
+                pollOnce();
+            }
+        };
+        AlertDialog dialog;
+        TextView status;
+        int interval;
+        boolean stopped;
+
+        GithubDeviceFlow(String state, String cid, String name, String userCode,
+                         String verificationUri, int interval) {
+            this.state = state;
+            this.cid = cid;
+            this.name = name;
+            this.userCode = userCode;
+            this.verificationUri = verificationUri;
+            this.interval = interval;
+        }
+
+        void show() {
+            LinearLayout box = new LinearLayout(MainActivity.this);
+            box.setOrientation(LinearLayout.VERTICAL);
+            int pad = dip(12);
+            box.setPadding(pad, 0, pad, 0);
+            TextView intro = new TextView(MainActivity.this);
+            intro.setText("Enter this code at github.com/login/device");
+            intro.setTextColor(MUTED_COLOR());
+            intro.setTextSize(14);
+            box.addView(intro);
+            TextView code = textView(userCode, TEXT_COLOR(), true, false);
+            code.setTypeface(Typeface.MONOSPACE);
+            code.setTextSize(TypedValue.COMPLEX_UNIT_SP, 28);
+            code.setGravity(Gravity.CENTER);
+            code.setBackground(Glass.well(MainActivity.this, 16));
+            code.setPadding(dip(16), dip(12), dip(16), dip(12));
+            LinearLayout.LayoutParams codeParams = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            codeParams.setMargins(0, dip(10), 0, dip(10));
+            box.addView(code, codeParams);
+            LinearLayout actions = new LinearLayout(MainActivity.this);
+            actions.setOrientation(LinearLayout.VERTICAL);
+            Button copyCode = skillButton("Copy code", v -> copyText("GitHub code", userCode));
+            copyCode.setLayoutParams(new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            actions.addView(copyCode);
+            Button openGithub = skillButton("Open github.com/login/device", v -> {
+                try {
+                    startActivity(new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(verificationUri)));
+                } catch (Exception e) {
+                    chatNote("Nothing on this phone opens web links.");
+                }
+            });
+            openGithub.setLayoutParams(new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            actions.addView(openGithub);
+            box.addView(actions);
+            status = textView("Waiting for GitHub approval...", MUTED_COLOR(), false, false);
+            status.setPadding(0, dip(12), 0, dip(4));
+            box.addView(status);
+            dialog = Dialogs.newBuilder(MainActivity.this)
+                    .setTitle("Sign in with GitHub - " + name)
+                    .setView(box)
+                    .setNegativeButton("Cancel", null)
+                    .show();
+            dialog.setOnDismissListener(d -> {
+                if (!stopped) {
+                    close(true);
+                }
+            });
+            schedule(interval);
+        }
+
+        void schedule(int seconds) {
+            if (!stopped) {
+                handler.removeCallbacks(poll);
+                handler.postDelayed(poll, Math.max(1, seconds) * 1000L);
+            }
+        }
+
+        void pollOnce() {
+            if (stopped) {
+                return;
+            }
+            runBg(() -> {
+                String payload;
+                try {
+                    payload = boot.callAttr("connectors_oauth_poll", state).toString();
+                } catch (Exception e) {
+                    payload = "{\"status\":\"error\",\"error\":\"" + pythonMessage(e).replace("\"", "'") + "\"}";
+                }
+                final String result = payload;
+                runUi(() -> handle(result));
+            });
+        }
+
+        void handle(String payload) {
+            if (stopped) {
+                return;
+            }
+            try {
+                JSONObject data = new JSONObject(payload);
+                String stateName = data.optString("status", "error");
+                if ("pending".equals(stateName)) {
+                    interval = Math.max(1, data.optInt("interval", interval));
+                    status.setText("Waiting for GitHub approval...");
+                    schedule(interval);
+                } else if ("slow_down".equals(stateName)) {
+                    interval = Math.max(interval + 5, data.optInt("interval", interval + 5));
+                    status.setText("GitHub asked us to slow down; retrying shortly...");
+                    schedule(interval);
+                } else if ("connected".equals(stateName)) {
+                    String username = data.optString("username", "");
+                    close(false);
+                    refreshConnectors();
+                    refreshLibrary();
+                    Dialogs.newBuilder(MainActivity.this)
+                            .setTitle("Connected")
+                            .setMessage("GitHub connected" + (username.isEmpty() ? "" : " as @" + username))
+                            .setPositiveButton("OK", null)
+                            .show();
+                } else {
+                    String error = data.optString("error", "GitHub authorization could not be completed");
+                    close(false);
+                    oauthFailure(name, error);
+                }
+            } catch (Exception e) {
+                close(false);
+                oauthFailure(name, "Invalid response from GitHub authorization");
+            }
+        }
+
+        void close(boolean notifyPython) {
+            if (stopped) {
+                return;
+            }
+            stopped = true;
+            handler.removeCallbacks(poll);
+            if (notifyPython) {
+                runBg(() -> {
+                    try {
+                        boot.callAttr("connectors_oauth_cancel", state);
+                    } catch (Exception ignored) {
+                    }
+                });
+            }
+            if (dialog != null) {
+                dialog.setOnDismissListener(null);
+                dialog.dismiss();
+            }
+            if (githubDeviceFlow == this) {
+                githubDeviceFlow = null;
+            }
+        }
     }
 
     @Override
@@ -4543,6 +4823,19 @@ public class MainActivity extends Activity {
                 .show();
     }
 
+    /** GitHub uses the device grant; a private server merely named GitHub does not qualify. */
+    private static boolean isGithubDevice(JSONObject entry) {
+        if (entry == null) {
+            return false;
+        }
+        if (entry.optBoolean("deviceFlow", false)) {
+            return true;
+        }
+        String host = hostOf(entryUrl(entry));
+        return "api.githubcopilot.com".equals(host) || "api.github.com".equals(host)
+                || "github.com".equals(host);
+    }
+
     /** A catalog entry whose OAuth server cannot register the app itself (v0.18.1, GitHub). */
     private static boolean preRegisteredOauth(JSONObject entry) {
         return entry != null && "oauth".equals(entry.optString("auth"))
@@ -4578,6 +4871,83 @@ public class MainActivity extends Activity {
         } catch (Exception ignored) {
         }
         return null;
+    }
+
+    /** GitHub's simple device sign-in, with PAT kept as a quiet fallback. */
+    private void addGithubAuth(LinearLayout card, JSONObject entry, JSONObject installed,
+                               Runnable onSignIn, Runnable onPat, Runnable onDisconnect) {
+        String name = entry.optString("name", "GitHub");
+        TextView header = new TextView(this);
+        header.setText("GitHub account");
+        header.setTextColor(TEXT_COLOR());
+        header.setTextSize(13);
+        header.setTypeface(Typeface.DEFAULT_BOLD);
+        header.setPadding(0, dip(6), 0, 0);
+        card.addView(header);
+        TextView body = new TextView(this);
+        body.setText("Sign in with a one-time code. No client secret or redirect URI is needed.");
+        body.setTextColor(MUTED_COLOR());
+        body.setTextSize(12);
+        body.setPadding(0, dip(2), 0, 0);
+        card.addView(body);
+        String username = installed == null ? "" : installed.optString("username", "");
+        if (!username.isEmpty()) {
+            TextView account = new TextView(this);
+            account.setText("Connected as @" + username);
+            account.setTextColor(OK_COLOR());
+            account.setTextSize(14);
+            account.setPadding(0, dip(8), 0, 0);
+            card.addView(account);
+            Button disconnect = skillButton("Disconnect", v -> onDisconnect.run());
+            disconnect.setContentDescription("Disconnect GitHub account " + username);
+            card.addView(disconnect);
+        } else {
+            Button signIn = skillButton("Sign in with GitHub", v -> onSignIn.run());
+            signIn.setContentDescription("Sign in with GitHub using a device code");
+            signIn.setMinHeight(dip(52));
+            signIn.setLayoutParams(new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            paintPill(signIn, true);
+            card.addView(signIn);
+        }
+        Button pat = skillButtonDim("Use a personal access token instead", v -> onPat.run());
+        pat.setContentDescription("Use a personal access token for " + name);
+        pat.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        card.addView(pat);
+    }
+
+    /** Revoke GitHub authorization without removing the installed connector. */
+    private void githubDisconnect(String cid, String name) {
+        Dialogs.confirm(this, "Disconnect GitHub",
+                "Revoke GitHub authorization for " + name + " on this phone?", "Disconnect",
+                () -> runBg(() -> {
+                    String payload;
+                    try {
+                        payload = boot.callAttr("connectors_oauth_disconnect", cid).toString();
+                    } catch (Exception e) {
+                        payload = "{\"ok\":false,\"error\":\"" + pythonMessage(e).replace("\"", "'") + "\"}";
+                    }
+                    final String result = payload;
+                    runUi(() -> {
+                        boolean ok = false;
+                        String error = "unknown error";
+                        try {
+                            JSONObject data = new JSONObject(result);
+                            ok = data.optBoolean("ok", false);
+                            error = data.optString("error", error);
+                        } catch (Exception ignored) {
+                        }
+                        if (ok) {
+                            Toast.makeText(this, "Disconnected " + name, Toast.LENGTH_SHORT).show();
+                        } else {
+                            Dialogs.newBuilder(this).setTitle("Could not disconnect")
+                                    .setMessage(error).setPositiveButton("OK", null).show();
+                        }
+                        refreshConnectors();
+                        refreshLibrary();
+                    });
+                }));
     }
 
     /** The Authentication section of a pre-registered OAuth connector: what to set up,
@@ -4871,28 +5241,215 @@ public class MainActivity extends Activity {
         });
     }
 
-    /** The Allow card for a connector tool call (item 22); the answer resolves the Python ask. */
+    /** Paint a permission request as a chat card, never inside the collapsible Activity group. */
+    private void paintPermission(String[] segment) {
+        String requestId = segment[4];
+        String mode = "write:", status = "waiting";
+        if (segment[3] != null) {
+            int colon = segment[3].indexOf(':');
+            if (colon > 0) {
+                mode = segment[3].substring(0, colon + 1);
+                status = segment[3].substring(colon + 1);
+            }
+        }
+        boolean readOnly = "readonly:".equals(mode);
+        boolean approvalRequired = "approval:".equals(mode);
+        if (approvalRequired) {
+            mode = "write:";
+        }
+        PermissionCard card = permissionCards.get(requestId);
+        if (card == null) {
+            card = new PermissionCard(requestId, segment[0], segment[2], readOnly, approvalRequired);
+            permissionCards.put(requestId, card);
+            addBlock(card, segment, false);
+        } else {
+            blockOf.put(segment, card);
+        }
+        card.segment = segment;
+        card.updateStatus(status);
+    }
+
+    /** High-risk GitHub actions need a fresh card even after an Allow for chat. */
+    private static boolean githubApprovalRequired(String connector, String tool, String arguments) {
+        if (connector == null || !connector.toLowerCase(java.util.Locale.US).contains("github")) {
+            return false;
+        }
+        String action = (tool == null ? "" : tool).toLowerCase(java.util.Locale.US);
+        if (action.contains("push") || action.contains("delete") || action.contains("merge")
+                || action.contains("create_release") || action.contains("update_release")
+                || action.contains("edit_release") || action.contains("upload_release")
+                || action.contains("create_or_update_file_contents") || action.contains("visibility")) {
+            return true;
+        }
+        return arguments != null
+                && arguments.toLowerCase(java.util.Locale.US).contains("visibility");
+    }
+
+    /** The Allow card for a connector or built-in tool call (item 22). */
     private void showPermissionCard(String requestId, String connector, String tool,
-                                    String arguments, boolean readOnly) {
+                                    String arguments, boolean readOnly, boolean approvalRequired) {
         CrashReporter.log("Allow " + connector + " / " + tool + "?");
-        Dialogs.newBuilder(this)
-                .setTitle("Allow " + connector + " / " + tool + "?")
-                .setMessage("The agent wants to call this tool with: " + arguments)
-                .setPositiveButton(readOnly ? "Allow for this chat" : "Allow once",
-                        (d, w) -> answerPermission(requestId, readOnly ? "chat" : "once"))
-                .setNeutralButton(readOnly ? "Allow once" : "Allow for this chat",
-                        (d, w) -> answerPermission(requestId, readOnly ? "once" : "chat"))
-                .setNegativeButton("Deny", (d, w) -> answerPermission(requestId, "deny"))
-                .show();
+        if (permissionCards.containsKey(requestId)) {
+            return;
+        }
+        approvalRequired = approvalRequired || githubApprovalRequired(connector, tool, arguments);
+        String title = (connector == null || connector.isEmpty() ? "Tool" : connector)
+                + " / " + (tool == null ? "" : tool)
+                + (approvalRequired ? " - approval required" : "");
+        append(title, K_PERMISSION, arguments == null ? "" : arguments,
+                (approvalRequired ? "approval:" : readOnly ? "readonly:" : "write:") + "waiting",
+                requestId);
     }
 
     private void answerPermission(String requestId, String decision) {
+        PermissionCard card = permissionCards.get(requestId);
         runBg(() -> {
+            String payload = "";
             try {
-                boot.callAttr("connectors_answer", requestId, decision);
+                payload = boot.callAttr("connectors_answer", requestId, decision).toString();
             } catch (Exception ignored) {
             }
+            boolean confirmed = false;
+            try {
+                confirmed = new JSONObject(payload).optBoolean("ok", false);
+            } catch (Exception ignored) {
+            }
+            final boolean confirmedAnswer = confirmed;
+            runUi(() -> {
+                if (card != null) {
+                    card.settle(confirmedAnswer ? decision : "error");
+                }
+            });
         });
+    }
+
+    /** A persistent approval card with the same decisions as the old dialog. */
+    private class PermissionCard extends LinearLayout {
+        final String requestId;
+        final boolean readOnly;
+        final boolean approvalRequired;
+        final String mode;
+        final TextView status;
+        final LinearLayout actions;
+        final Handler timeout = new Handler(Looper.getMainLooper());
+        String[] segment;
+        boolean settled;
+        final Runnable timeoutTask = () -> settle("timeout");
+
+        PermissionCard(String requestId, String title, String arguments, boolean readOnly,
+                       boolean approvalRequired) {
+            super(MainActivity.this);
+            this.requestId = requestId;
+            this.readOnly = readOnly;
+            this.approvalRequired = approvalRequired;
+            this.mode = readOnly ? "readonly:" : "write:";
+            setOrientation(LinearLayout.VERTICAL);
+            setBackground(cardBackdrop());
+            setElevation(dip(2));
+            setPadding(dip(8), dip(6), dip(8), dip(6));
+
+            LinearLayout head = new LinearLayout(MainActivity.this);
+            head.setOrientation(LinearLayout.HORIZONTAL);
+            head.setGravity(Gravity.CENTER_VERTICAL);
+            head.addView(tintedIcon(R.drawable.ic_hourglass, WARN_COLOR(), 16));
+            status = textView("Waiting for approval", TEXT_COLOR(), false, false);
+            status.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.BOLD));
+            status.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+            LinearLayout.LayoutParams statusParams = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            statusParams.setMargins(dip(6), 0, 0, 0);
+            head.addView(status, statusParams);
+            addView(head);
+
+            TextView details = monoText(11, MUTED_COLOR());
+            details.setText(title);
+            details.setTextIsSelectable(true);
+            addView(details, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            if (arguments != null && !arguments.isEmpty()) {
+                TextView argumentView = monoText(11, MUTED_COLOR());
+                argumentView.setText(arguments);
+                argumentView.setTextIsSelectable(true);
+                addView(argumentView, new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            }
+
+            actions = new LinearLayout(MainActivity.this);
+            actions.setOrientation(LinearLayout.HORIZONTAL);
+            actions.addView(permissionButton("Allow once", OK_COLOR(),
+                    v -> answerPermission(requestId, "once")));
+            if (!approvalRequired) {
+                actions.addView(permissionButton("Allow for chat", OK_COLOR(),
+                        v -> answerPermission(requestId, "chat")));
+            }
+            actions.addView(permissionButton("Deny", ERROR_COLOR(),
+                    v -> answerPermission(requestId, "deny")));
+            addView(actions, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            timeout.postDelayed(timeoutTask, 120_000);
+        }
+
+        private Button permissionButton(String label, int color, View.OnClickListener listener) {
+            Button button = new Button(MainActivity.this);
+            button.setText(label);
+            button.setAllCaps(false);
+            button.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+            button.setTextColor(color);
+            button.setBackground(cardBackdrop());
+            button.setElevation(dip(2));
+            button.setPadding(dip(4), dip(4), dip(4), dip(4));
+            button.setMinHeight(0);
+            button.setOnClickListener(listener);
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            params.setMargins(0, dip(4), dip(2), 0);
+            button.setLayoutParams(params);
+            return button;
+        }
+
+        void updateStatus(String value) {
+            if (!"waiting".equals(value)) {
+                settle(value);
+            }
+        }
+
+        void settle(String decision) {
+            if (settled) {
+                return;
+            }
+            settled = true;
+            timeout.removeCallbacks(timeoutTask);
+            if ("deny".equals(decision)) {
+                status.setText("Denied");
+                status.setTextColor(ERROR_COLOR());
+            } else if ("timeout".equals(decision)) {
+                status.setText("Approval timed out");
+                status.setTextColor(WARN_COLOR());
+            } else if ("error".equals(decision)) {
+                status.setText("Approval could not be confirmed");
+                status.setTextColor(ERROR_COLOR());
+            } else {
+                status.setText("Approved");
+                status.setTextColor(OK_COLOR());
+            }
+            if (canAnimate()) {
+                Motion.stateChange(status);
+                Motion.fadeVisibility(actions, false);
+            } else {
+                status.animate().cancel();
+                status.setAlpha(1f);
+                status.setScaleX(1f);
+                status.setScaleY(1f);
+                Motion.setVisibilityImmediate(actions, false);
+            }
+            if (segment != null) {
+                segment[3] = mode + decision;
+            }
+        }
+
+        void dispose() {
+            timeout.removeCallbacks(timeoutTask);
+        }
     }
 
     private android.graphics.drawable.Drawable touchHighlight() {
@@ -4953,6 +5510,7 @@ public class MainActivity extends Activity {
         int pad = dip(12);
         row.setPadding(pad, dip(10), pad, dip(4));
         row.setBackground(cardBackdrop());
+        row.setElevation(dip(2));
 
         TextView title = new TextView(this);
         title.setText(enabled ? name : name + " (disabled)");
@@ -4989,11 +5547,7 @@ public class MainActivity extends Activity {
 
     /** The rounded card backdrop the design gives cards, chips and pills. */
     private GradientDrawable cardBackdrop() {
-        GradientDrawable drawable = new GradientDrawable();
-        drawable.setColor(CARD_BG());
-        drawable.setCornerRadius(dip(8)); // the compact card's radius (item 56)
-        drawable.setStroke(dip(1), STROKE());
-        return drawable;
+        return Glass.surface(this, 18);
     }
 
     private Button skillButton(String label, View.OnClickListener onClick) {
@@ -5054,6 +5608,7 @@ public class MainActivity extends Activity {
 
     private void showTextDialog(String title, String text) {
         ScrollView wrap = new ScrollView(this);
+        Glass.hideScrollbars(wrap);
         TextView view = new TextView(this);
         view.setText(text);
         view.setTextIsSelectable(true);
@@ -5318,6 +5873,7 @@ public class MainActivity extends Activity {
     private void showSpikeReport(String text) {
         runUi(() -> {
         ScrollView wrap = new ScrollView(this);
+        Glass.hideScrollbars(wrap);
         TextView view = new TextView(this);
         view.setText(text);
         view.setTextColor(TEXT_COLOR());
@@ -5671,19 +6227,31 @@ public class MainActivity extends Activity {
         if (sendButton == null) {
             return;
         }
-        GradientDrawable circle = new GradientDrawable();
-        circle.setShape(GradientDrawable.OVAL);
+        int state = turnBusy ? 1 : 0;
+        boolean changed = sendModeState != state;
+        boolean hadState = sendModeState >= 0;
+        sendModeState = state;
+        GradientDrawable circle = Glass.button(this, turnBusy);
         if (turnBusy) {
             sendButton.setImageResource(R.drawable.ic_stop);
             sendButton.setContentDescription("Stop the running task");
-            circle.setColor(Theme.STOP_BG);
         } else {
             sendButton.setImageResource(R.drawable.ic_send);
             sendButton.setContentDescription("Send the message");
-            circle.setColor(Theme.SEND_BG);
         }
         sendButton.setBackground(circle);
+        sendButton.setElevation(dip(3));
         sendButton.setColorFilter(turnBusy ? ERROR_COLOR() : OK_COLOR());
+        if (hadState && changed) {
+            if (canAnimate()) {
+                Motion.stateChange(sendButton);
+            } else {
+                sendButton.animate().cancel();
+                sendButton.setAlpha(1f);
+                sendButton.setScaleX(1f);
+                sendButton.setScaleY(1f);
+            }
+        }
     }
 
     /** STOP pressed: end the turn, its connection and its commands within about a second.
@@ -5895,7 +6463,20 @@ public class MainActivity extends Activity {
             runOnUi(() -> {
                 MainActivity me = current;
                 if (me != null) {
-                    me.clearAndStart();
+                    me.archiveReplay = true; // suppress entrances until replayDone
+                    me.clearAndStart(false); // replay only: never start another chat
+                }
+            });
+        }
+
+        // The archive replay is complete: restore the one reply-actions row after its messages.
+        public void replayDone() {
+            runOnUi(() -> {
+                MainActivity me = current;
+                if (me != null) {
+                    me.appendActionBar();
+                    me.archiveReplay = false;
+                    me.updateBottom(false);
                 }
             });
         }
@@ -5904,11 +6485,18 @@ public class MainActivity extends Activity {
         public void permissionRequest(final String requestId, final String connector,
                                       final String tool, final String arguments,
                                       final boolean readOnly) {
+            permissionRequest(requestId, connector, tool, arguments, readOnly, false);
+        }
+
+        public void permissionRequest(final String requestId, final String connector,
+                                      final String tool, final String arguments,
+                                      final boolean readOnly, final boolean approvalRequired) {
             CrashReporter.log("permission ask: " + connector + " / " + tool);
             runOnUi(() -> {
                 MainActivity me = current;
                 if (me != null) {
-                    me.showPermissionCard(requestId, connector, tool, arguments, readOnly);
+                    me.showPermissionCard(requestId, connector, tool, arguments, readOnly,
+                            approvalRequired);
                 }
             });
         }
@@ -6105,7 +6693,7 @@ public class MainActivity extends Activity {
         leadingIcon(workIndicator, R.drawable.ic_thinking, THINK_COLOR(), 13);
         ticker.removeCallbacks(tick);
         ticker.post(tick);
-        if (Motion.enabled(this)) { // a quiet breathing of the label; the ticker still owns text and icon
+        if (canAnimate()) { // a quiet breathing of the label; the ticker still owns text and icon
             if (pulseAnim != null) {
                 pulseAnim.cancel();
             }
@@ -6177,6 +6765,11 @@ public class MainActivity extends Activity {
                             subagentCards.remove(gone.st.id);
                         }
                     }
+                    if (view instanceof PermissionCard) {
+                        PermissionCard gone = (PermissionCard) view;
+                        permissionCards.remove(gone.requestId);
+                        gone.dispose();
+                    }
                     chatList.removeView(view);
                 }
             }
@@ -6210,10 +6803,9 @@ public class MainActivity extends Activity {
                 addBlock(textView(rest.toString(), TEXT_COLOR(), true, false), null, false);
             }
         }
-        scroll.post(() -> {
-            scroll.fullScroll(View.FOCUS_DOWN);
-            updateBottom();
-        });
+        replayScrollRequested = true;
+        scroll.removeCallbacks(bottomScroll);
+        scroll.post(bottomScroll);
     }
 
     private void paint(final String[] segment) {
@@ -6226,6 +6818,8 @@ public class MainActivity extends Activity {
             case K_FILE -> addBlock(fileCardView(text), segment, false);
             case K_TOOL -> paintCard(segment, segment[4], segment[3], segment[2]);
             case K_SUBAGENT -> paintSubagent(segment, text);
+            case K_PERMISSION -> paintPermission(segment);
+            case K_REPLY_ACTIONS -> addBlock(replyActionBar(text), segment, false);
             case K_THINK -> paintCard(segment, segment[4], "ok", text); // the reasoning rides as the output
             case K_ACTION -> addBlock(planButtonView(), segment, false);
             case K_STATUS -> addBlock(statusLine(text), segment, false);
@@ -6242,13 +6836,13 @@ public class MainActivity extends Activity {
      * fenced block that arrives in pieces still renders as one. */
     private void paintMd(final String[] segment, final String text) {
         if (mdBlock == null) {
-                TextView view = textView("", TEXT_COLOR(), true, false);
-            mdBlock = view;
-            addBlock(view, segment, false);
-        }
-        CharSequence rendered = markdown.render(text);
-        if (rendered.length() > 0) {
-            mdBlock.append(rendered);
+            mdBlock = new MdReply();
+            // Render the first chunk before starting its entrance; otherwise the view
+            // animates from an empty height and the streaming layout can jump.
+            mdBlock.append(markdown.renderParts(text));
+            addBlock(mdBlock, segment, false);
+        } else {
+            mdBlock.append(markdown.renderParts(text));
         }
     }
 
@@ -6262,7 +6856,7 @@ public class MainActivity extends Activity {
         } else {
             view.setTextSize(TypedValue.COMPLEX_UNIT_SP, FONT_SIZES[fontIndex]);
         }
-        view.setLineSpacing(0f, 1.4f); // the agreed ~1.4 line spacing for chat text
+        view.setLineSpacing(0f, 1.25f); // tighter chat text, still in system-scaled SP units
         view.setTextIsSelectable(selectable);
         if (selectable) {
             // selectable alone installs ArrowKeyMovementMethod, which never dispatches
@@ -6270,6 +6864,165 @@ public class MainActivity extends Activity {
             view.setMovementMethod(LinkMovementMethod.getInstance());
         }
         return view;
+    }
+
+    /** A streamed markdown reply: prose views and native code views stay in order. */
+    private class MdReply extends LinearLayout {
+        private TextView prose;
+        private boolean afterCode;
+
+        MdReply() {
+            super(MainActivity.this);
+            setOrientation(LinearLayout.VERTICAL);
+        }
+
+        void append(java.util.List<Md.Part> parts) {
+            for (Md.Part part : parts) {
+                if (part.isRule()) {
+                    trimProseEnd();
+                    prose = null;
+                    View divider = new View(MainActivity.this);
+                    divider.setBackgroundColor(STROKE());
+                    LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT, dip(1));
+                    params.setMargins(0, dip(6), 0, dip(6));
+                    addView(divider, params);
+                    afterCode = true;
+                    continue;
+                }
+                if (part.isCode()) {
+                    trimProseEnd();
+                    prose = null; // the next prose run gets a new TextView after this block
+                    if (part.code.trim().isEmpty()) {
+                        afterCode = true;
+                        continue;
+                    }
+                    CodeBlockView block = new CodeBlockView(part.code);
+                    LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                    params.setMargins(0, dip(2), 0, dip(2));
+                    addView(block, params);
+                    afterCode = true;
+                    continue;
+                }
+                CharSequence text = part.text;
+                if (afterCode) {
+                    SpannableStringBuilder trimmed = new SpannableStringBuilder();
+                    trimmed.append(text);
+                    while (trimmed.length() > 0 && trimmed.charAt(0) == '\n') {
+                        trimmed.delete(0, 1);
+                    }
+                    text = trimmed;
+                }
+                if (text.length() == 0 || (afterCode && text.toString().trim().isEmpty())) {
+                    continue;
+                }
+                if (prose == null) {
+                    prose = textView("", TEXT_COLOR(), true, false);
+                    LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                    params.setMargins(0, afterCode ? dip(1) : 0, 0, 0);
+                    addView(prose, params);
+                }
+                prose.append(text);
+                afterCode = false;
+            }
+        }
+
+        private void trimProseEnd() {
+            if (prose == null) {
+                return;
+            }
+            CharSequence current = prose.getText();
+            int end = current.length();
+            while (end > 0 && current.charAt(end - 1) == '\n') {
+                end--;
+            }
+            if (end == current.length()) {
+                return;
+            }
+            if (end == 0) {
+                removeView(prose);
+                return;
+            }
+            SpannableStringBuilder trimmed = new SpannableStringBuilder();
+            trimmed.append(current.subSequence(0, end));
+            prose.setText(trimmed);
+        }
+
+        /** Raw text used only for an unclosed fence at session end or during replay. */
+        void append(CharSequence raw) {
+            if (raw == null || raw.length() == 0) {
+                return;
+            }
+            if (prose == null) {
+                prose = textView("", TEXT_COLOR(), true, false);
+                LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                params.setMargins(0, afterCode ? dip(1) : 0, 0, 0);
+                addView(prose, params);
+            }
+            prose.append(raw);
+            afterCode = false;
+        }
+
+        void applyFontSize() {
+            for (int i = 0; i < getChildCount(); i++) {
+                View child = getChildAt(i);
+                if (child instanceof CodeBlockView) {
+                    ((CodeBlockView) child).applyFontSize();
+                } else if (child instanceof TextView) {
+                    TextView text = (TextView) child;
+                    text.setTextSize(TypedValue.COMPLEX_UNIT_SP, FONT_SIZES[fontIndex]);
+                    text.setLineSpacing(0f, 1.25f);
+                }
+            }
+        }
+    }
+
+    /** A darker rounded code well with a corner copy action and horizontal overflow. */
+    private class CodeBlockView extends LinearLayout {
+        final TextView codeView;
+
+        CodeBlockView(String code) {
+            super(MainActivity.this);
+            setOrientation(LinearLayout.VERTICAL);
+            setBackground(Glass.well(MainActivity.this, 16));
+            setElevation(dip(2));
+            setPadding(dip(8), dip(4), dip(8), dip(6));
+
+            LinearLayout top = new LinearLayout(MainActivity.this);
+            top.setOrientation(LinearLayout.HORIZONTAL);
+            top.setGravity(Gravity.END);
+            top.setMinimumHeight(dip(30));
+            ImageView copy = cardHeaderIcon(R.drawable.ic_copy, "Copy code");
+            copy.setVisibility(View.VISIBLE);
+            copy.setOnClickListener(v -> copyText("Code", code));
+            top.addView(copy);
+            addView(top, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+            HorizontalScrollView scroll = new HorizontalScrollView(MainActivity.this);
+            scroll.setHorizontalScrollBarEnabled(false);
+            scroll.setVerticalScrollBarEnabled(false);
+            scroll.setFillViewport(false);
+            codeView = monoText(11, TEXT_COLOR());
+            codeView.setText(code);
+            codeView.setSingleLine(false);
+            codeView.setHorizontallyScrolling(true);
+            codeView.setMaxLines(Integer.MAX_VALUE);
+            codeView.setLineSpacing(0f, 1.2f);
+            codeView.setTextIsSelectable(true);
+            codeView.setPadding(dip(6), dip(2), dip(6), dip(4));
+            scroll.addView(codeView, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            addView(scroll, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        }
+
+        void applyFontSize() {
+            codeView.setTextSize(TypedValue.COMPLEX_UNIT_SP, Math.max(10, FONT_SIZES[fontIndex] - 4));
+        }
     }
 
     /** The centered welcome replaces itself with the chat (item 39). */
@@ -6280,12 +7033,16 @@ public class MainActivity extends Activity {
         boolean empty = chatList == null || chatList.getChildCount() == 0;
         emptyState.setVisibility(empty ? View.VISIBLE : View.GONE);
         if (empty) { // welcome pieces arrive in a short stagger; the logo floats gently
-            startHomeMotion();
+            if (canAnimate()) {
+                startHomeMotion();
+            } else {
+                stopHomeMotion();
+            }
             View welcome = findViewById(R.id.empty_welcome);
             View provider = findViewById(R.id.empty_provider);
-            if (welcome != null) Motion.enter(welcome, 8, Motion.ENTRANCE);
+            enterView(welcome, 6, Motion.SMALL);
             if (provider != null) {
-                provider.postDelayed(() -> Motion.enter(provider, 8, Motion.ENTRANCE), 80);
+                provider.postDelayed(() -> enterView(provider, 6, Motion.SMALL), 60);
             }
         } else {
             stopHomeMotion();
@@ -6298,7 +7055,7 @@ public class MainActivity extends Activity {
             return;
         }
         View logo = findViewById(R.id.empty_logo);
-        if (logo == null || !Motion.enabled(this)) {
+        if (logo == null || !canAnimate()) {
             return;
         }
         floatAnim = android.animation.ValueAnimator.ofFloat(0f, 1f);
@@ -6357,31 +7114,52 @@ public class MainActivity extends Activity {
         return line;
     }
 
-    /** The copy/retry/more row under the last agent reply (item 35). */
+    /** Keep one reply-actions row, stored as a segment so rotation and archive replay restore it. */
     private void appendActionBar() {
         String reply = lastReplyText();
+        removeReplyActionBar();
         if (reply == null || reply.isEmpty()) {
             return;
         }
+        append(reply, K_REPLY_ACTIONS, null, null, null);
+    }
+
+    /** Remove the old row before replacing it: status lines can arrive several times per turn. */
+    private void removeReplyActionBar() {
+        java.util.List<String[]> found = new ArrayList<>();
+        synchronized (SEGMENTS) {
+            java.util.Iterator<String[]> iterator = SEGMENTS.iterator();
+            while (iterator.hasNext()) {
+                String[] segment = iterator.next();
+                if (K_REPLY_ACTIONS.equals(segment[1])) {
+                    found.add(segment);
+                    iterator.remove();
+                    segmentChars -= Math.min(segment[0].length(), 200);
+                }
+            }
+        }
+        for (String[] segment : found) {
+            View view = blockOf.remove(segment);
+            if (view != null) {
+                chatList.removeView(view);
+            }
+        }
+    }
+
+    /** Direct Copy and Regenerate actions under the last reply; Share stays in overflow. */
+    private LinearLayout replyActionBar(final String reply) {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setPadding(0, dip(2), 0, 0);
-        row.addView(iconAction(R.drawable.ic_copy, "Copy the reply", OK_COLOR(),
+        row.addView(iconAction(R.drawable.ic_copy, "Copy reply", MUTED_COLOR(),
                 v -> copyText("reply", reply)));
-        row.addView(iconAction(R.drawable.ic_retry, "Regenerate the reply", OK_COLOR(),
+        row.addView(iconAction(R.drawable.ic_retry, "Regenerate reply", MUTED_COLOR(),
                 v -> retryLast()));
-        row.addView(iconAction(R.drawable.ic_more, "More actions", MUTED_COLOR(), v -> {
+        row.addView(iconAction(R.drawable.ic_more, "Reply actions", MUTED_COLOR(), v -> {
             PopupMenu menu = new PopupMenu(this, v);
-            menu.getMenu().add("Copy reply");
-            menu.getMenu().add("Retry");
             menu.getMenu().add("Share");
             menu.setOnMenuItemClickListener(item -> {
-                String what = item.getTitle().toString();
-                if ("Copy reply".equals(what)) {
-                    copyText("reply", reply);
-                } else if ("Retry".equals(what)) {
-                    retryLast();
-                } else {
+                if ("Share".equals(item.getTitle().toString())) {
                     android.content.Intent send = new android.content.Intent(android.content.Intent.ACTION_SEND);
                     send.setType("text/plain");
                     send.putExtra(android.content.Intent.EXTRA_TEXT, reply);
@@ -6391,16 +7169,7 @@ public class MainActivity extends Activity {
             });
             menu.show();
         }));
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        params.setMargins(0, dip(4), 0, 0);
-        row.setLayoutParams(params);
-        chatList.addView(row);
-        scroll.post(() -> {
-            if (atBottom) {
-                scroll.fullScroll(View.FOCUS_DOWN);
-            }
-        });
+        return row;
     }
 
     /** One 24dp icon action with a 48dp touch target and a content description. */
@@ -6418,10 +7187,14 @@ public class MainActivity extends Activity {
 
     /** The text of the last agent reply, for copy/retry/share. */
     private String lastReplyText() {
-        for (String[] segment : SEGMENTS) {
-            String kind = segment[1];
-            if (kind.equals(K_MD) || kind.equals(K_TEXT)) {
-                return segment[0];
+        synchronized (SEGMENTS) {
+            java.util.Iterator<String[]> iterator = SEGMENTS.descendingIterator();
+            while (iterator.hasNext()) {
+                String[] segment = iterator.next();
+                String kind = segment[1];
+                if (kind.equals(K_MD) || kind.equals(K_TEXT)) {
+                    return segment[0];
+                }
             }
         }
         return null;
@@ -6447,11 +7220,10 @@ public class MainActivity extends Activity {
     private View echoBubble(String text) {
         TextView message = textView(text, TEXT_COLOR(), true, false);
         message.setBackground(null);
-        GradientDrawable bubble = new GradientDrawable();
-        bubble.setColor(USER_BLOCK());
-        bubble.setCornerRadius(dip(16));
+        GradientDrawable bubble = Glass.user(this, 20);
         message.setBackground(bubble);
-        int pad = dip(10);
+        message.setElevation(dip(2));
+        int pad = dip(12);
         message.setPadding(pad, pad, pad, pad);
         LinearLayout wrapper = new LinearLayout(this);
         wrapper.setOrientation(LinearLayout.HORIZONTAL);
@@ -6486,6 +7258,11 @@ public class MainActivity extends Activity {
         chatList.addView(view);
         if (segment != null) {
             blockOf.put(segment, view);
+            // Translation does not affect layout: a new row never moves old messages sideways.
+            // Replay and archive restoration deliberately skip this entrance.
+            if (!K_REPLY_ACTIONS.equals(segment[1])) {
+                enterView(view, 6, Motion.SMALL);
+            }
         }
         // Chat content stays still while reading, selecting and streaming.
     }
@@ -6493,6 +7270,7 @@ public class MainActivity extends Activity {
     /** A thinking or tool card joins the response's activity group: a new one after a break
      * in the activity run, the existing one otherwise. The group itself animates in once. */
     private void addToActivityGroup(ToolCard card, String[] segment) {
+        boolean created = false;
         if (openGroup == null || openGroup.getParent() == null) { // null parent: evicted away
             openGroup = new ActivityGroup();
             LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
@@ -6500,9 +7278,13 @@ public class MainActivity extends Activity {
             params.setMargins(0, dip(4), 0, 0);
             openGroup.setLayoutParams(params);
             chatList.addView(openGroup);
+            created = true;
         }
         openGroup.add(card, segment);
         blockOf.put(segment, card); // eviction still finds the member through its segment
+        if (created) {
+            enterView(openGroup, 6, Motion.SMALL);
+        }
     }
 
     /** One assistant response's activity: its thinking and tool cards grouped under a single
@@ -6514,24 +7296,27 @@ public class MainActivity extends Activity {
         final TextView head;
         final ImageView arrow;
         boolean open; // the group's fold; default collapsed
+        boolean rowsExpanded; // last requested fold state, independent of an in-flight animation
         final java.util.ArrayList<String[]> members = new ArrayList<>(); // eviction bookkeeping
 
         ActivityGroup() {
             super(MainActivity.this);
             setOrientation(LinearLayout.VERTICAL);
             setBackground(cardBackdrop());
-            setPadding(dip(6), dip(2), dip(6), dip(3)); // the tight card metrics, same as a ToolCard
+            setElevation(dip(2));
+            setPadding(dip(6), dip(1), dip(6), dip(2));
+            open = false; // Activity starts as one slim line; failures may opt into opening it
             LinearLayout headRow = new LinearLayout(MainActivity.this);
             headRow.setOrientation(LinearLayout.HORIZONTAL);
             headRow.setGravity(Gravity.CENTER_VERTICAL);
-            headRow.setMinimumHeight(dip(24)); // 2+24+3 = 29dp closed, like a tool card
-            headRow.setPadding(0, dip(1), 0, dip(1));
+            headRow.setMinimumHeight(dip(20));
+            headRow.setPadding(0, 0, 0, 0);
             headRow.setOnClickListener(v -> toggle());
             headRow.setContentDescription("Tool activity; tap to expand or collapse");
-            arrow = tintedIcon(R.drawable.ic_chevron_right, MUTED_COLOR(), 12);
-            LinearLayout.LayoutParams ap = new LinearLayout.LayoutParams(dip(12), dip(12));
+            arrow = tintedIcon(R.drawable.ic_chevron_right, MUTED_COLOR(), 10);
+            LinearLayout.LayoutParams ap = new LinearLayout.LayoutParams(dip(10), dip(10));
             headRow.addView(arrow, ap);
-            head = monoText(12, MUTED_COLOR());
+            head = monoText(11, MUTED_COLOR());
             head.setSingleLine(true);
             head.setEllipsize(android.text.TextUtils.TruncateAt.END);
             LinearLayout.LayoutParams hp = new LinearLayout.LayoutParams(0,
@@ -6541,6 +7326,8 @@ public class MainActivity extends Activity {
             addView(headRow);
             rows = new LinearLayout(MainActivity.this);
             rows.setOrientation(LinearLayout.VERTICAL);
+            rowsExpanded = open;
+            rows.setVisibility(open ? View.VISIBLE : View.GONE);
             addView(rows);
             applyAll();
         }
@@ -6614,13 +7401,13 @@ public class MainActivity extends Activity {
             head.setText(text);
             head.setTextColor(run > 0 ? WARN_COLOR() : bad > 0 ? ERROR_COLOR() : MUTED_COLOR());
             arrow.setImageResource(open ? R.drawable.ic_chevron_down : R.drawable.ic_chevron_right);
-            boolean wasOpen = rows.getVisibility() == View.VISIBLE;
-            rows.setVisibility(open ? View.VISIBLE : View.GONE);
-            if (open && !wasOpen && !replaying && Motion.enabled(MainActivity.this)) {
-                rows.setAlpha(0f); // the same brief fold fade the tool cards use
-                rows.animate().alpha(1f).setDuration(Motion.SMALL).start();
-            } else if (!open) {
-                rows.setAlpha(1f);
+            boolean changed = rowsExpanded != open;
+            rowsExpanded = open;
+            if (changed && canAnimate()) {
+                Motion.fold(rows, open);
+            } else if (!canAnimate() || !Motion.isFolding(rows)) {
+                // Replay or reduced-motion mode must settle an in-flight fold immediately.
+                Motion.setFolded(rows, open);
             }
         }
     }
@@ -6636,8 +7423,9 @@ public class MainActivity extends Activity {
         boolean foldWasOpen; // the body's last applied visibility, for fold-transition detection
         final CardState st; // everything shown is decided here, host-tested in CardStateTest
         final ImageView arrow; // a tinted vector: chevron right/down, or the spinner while running
-        final ImageView cmdCopy, outCopy; // compact icon buttons in the header row, open cards only
+        final ImageView copy; // one copy menu: command and output are not two identical icons
         final TextView title, outcome, outputView, moreView, exitView;
+        final HorizontalScrollView outputScroll;
         final LinearLayout body;
         String[] segment; // the segment this card paints, so its end state is replayed
         ActivityGroup group; // the response-activity group this card lives in, if any
@@ -6647,6 +7435,7 @@ public class MainActivity extends Activity {
             st = new CardState(id, tool, command, output, state);
             setOrientation(LinearLayout.VERTICAL);
             setBackground(cardBackdrop());
+            setElevation(dip(2));
             setPadding(dip(6), dip(2), dip(6), dip(3)); // the tight card: 6dp in, 2-3dp up and down
 
             LinearLayout head = new LinearLayout(MainActivity.this);
@@ -6665,14 +7454,10 @@ public class MainActivity extends Activity {
             head.addView(arrow);
             head.addView(title, titleParams);
             head.addView(outcome);
-            // Copy as two small icon buttons in the header row, there only while the card is open.
-            cmdCopy = cardHeaderIcon(R.drawable.ic_copy, "Copy command");
-            cmdCopy.setOnClickListener(v ->
-                    copyText("Command", (st.terminal() ? "$ " : "") + nullSafe(st.command)));
-            outCopy = cardHeaderIcon(R.drawable.ic_copy, "Copy output");
-            outCopy.setOnClickListener(v -> copyText("Output", nullSafe(st.output)));
-            head.addView(cmdCopy);
-            head.addView(outCopy);
+            // One small copy icon opens a labelled menu; empty output is not offered.
+            copy = cardHeaderIcon(R.drawable.ic_copy, "Copy command or output");
+            copy.setOnClickListener(v -> showCopyMenu(v));
+            head.addView(copy);
             head.setOnClickListener(v -> {
                 st.toggle();
                 applyAll();
@@ -6690,10 +7475,20 @@ public class MainActivity extends Activity {
             divider.setBackgroundColor(STROKE());
             body.addView(divider, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dip(1)));
             outputView = monoText(11, TEXT_COLOR());
-            outputView.setBackground(wellBackdrop());
-            outputView.setPadding(dip(6), dip(4), dip(6), dip(4));
+            outputView.setSingleLine(false);
+            outputView.setHorizontallyScrolling(true);
+            outputView.setMaxLines(Integer.MAX_VALUE);
+            outputView.setLineSpacing(0f, 1.2f);
             outputView.setTextIsSelectable(true);
-            body.addView(outputView, new LinearLayout.LayoutParams(
+            outputScroll = new HorizontalScrollView(MainActivity.this);
+            outputScroll.setHorizontalScrollBarEnabled(false);
+            outputScroll.setVerticalScrollBarEnabled(false);
+            outputScroll.setFillViewport(false);
+            outputScroll.setBackground(wellBackdrop());
+            outputScroll.setPadding(dip(6), dip(4), dip(6), dip(4));
+            outputScroll.addView(outputView, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            body.addView(outputScroll, new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
             moreView = monoText(11, TAB_COLOR());
             moreView.setPadding(0, dip(4), 0, 0);
@@ -6708,7 +7503,34 @@ public class MainActivity extends Activity {
             body.addView(exitView, new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
             addView(body);
+            foldWasOpen = st.bodyVisible();
+            body.setVisibility(foldWasOpen ? View.VISIBLE : View.GONE);
             applyAll();
+        }
+
+        private void showCopyMenu(View anchor) {
+            PopupMenu menu = new PopupMenu(MainActivity.this, anchor);
+            boolean hasCommand = st.hasCommand();
+            boolean hasOutput = st.hasOutput();
+            if (hasCommand) {
+                menu.getMenu().add("Copy command");
+            }
+            if (hasOutput) {
+                menu.getMenu().add("Copy output");
+            }
+            if (menu.getMenu().size() == 0) {
+                return;
+            }
+            menu.setOnMenuItemClickListener(item -> {
+                String what = item.getTitle().toString();
+                if ("Copy command".equals(what)) {
+                    copyText("Command", (st.terminal() ? "$ " : "") + nullSafe(st.command));
+                } else if ("Copy output".equals(what)) {
+                    copyText("Output", nullSafe(st.output));
+                }
+                return true;
+            });
+            menu.show();
         }
 
         /** The one place views change from state: fold by visibility, text by setText. */
@@ -6729,17 +7551,17 @@ public class MainActivity extends Activity {
             outcome.setTextColor(bad ? ERROR_COLOR() : wait ? WARN_COLOR() : OK_COLOR());
             title.setTextColor(st.thinking() ? THINK_COLOR() : TEXT_COLOR());
             boolean open = st.bodyVisible();
-            body.setVisibility(open ? View.VISIBLE : View.GONE);
-            boolean foldOpen = open && !foldWasOpen; // only the closed->open transition animates
+            boolean changed = open != foldWasOpen;
             foldWasOpen = open;
-            if (foldOpen && !replaying && Motion.enabled(MainActivity.this)) {
-                body.setAlpha(0f); // a brief fade in; closing and plain re-paints stay instant
-                body.animate().alpha(1f).setDuration(Motion.SMALL).start();
-            } else {
-                body.setAlpha(1f);
+            if (changed && canAnimate()) {
+                Motion.fold(body, open);
+            } else if (!canAnimate() || !Motion.isFolding(body)) {
+                // Replay or reduced-motion mode must settle an in-flight fold immediately.
+                Motion.setFolded(body, open);
             }
             outputView.setText(st.thinking() ? st.thinkingText() : st.visibleOutput());
             outputView.setTextColor(st.thinking() ? THINK_COLOR() : TEXT_COLOR());
+            outputView.setHorizontallyScrolling(!"image_generation".equals(st.tool));
             if ("image_generation".equals(st.tool)) {
                 attachGeneratedPreview(outputView, st.output);
             } else {
@@ -6754,9 +7576,8 @@ public class MainActivity extends Activity {
             exitView.setText(exit == null ? "" : exit);
             exitView.setVisibility(exit == null ? View.GONE : View.VISIBLE);
             exitView.setTextColor("ok".equals(st.state) ? MUTED_COLOR() : ERROR_COLOR());
-            boolean withButtons = !st.thinking() && open && !st.running();
-            cmdCopy.setVisibility(withButtons ? View.VISIBLE : View.GONE); // copy icons only when open
-            outCopy.setVisibility(withButtons ? View.VISIBLE : View.GONE);
+            boolean withButtons = !st.thinking() && open && !st.running() && st.canCopy();
+            copy.setVisibility(withButtons ? View.VISIBLE : View.GONE); // one copy menu, only when useful
             if (group != null) {
                 group.applyAll(); // the header counts follow the member's live state
             }
@@ -6773,10 +7594,7 @@ public class MainActivity extends Activity {
 
     /** A well inside a card: where the output or the reasoning sits. */
     private GradientDrawable wellBackdrop() {
-        GradientDrawable drawable = new GradientDrawable();
-        drawable.setColor(CARD_OUT_BG());
-        drawable.setCornerRadius(dip(6));
-        return drawable;
+        return Glass.well(this, 14);
     }
 
     private TextView monoText(int sp, int color) {
@@ -6988,10 +7806,7 @@ public class MainActivity extends Activity {
     }
 
     private GradientDrawable chipBackdrop(int color) {
-        GradientDrawable drawable = new GradientDrawable();
-        drawable.setColor(Color.argb(0x26, Color.red(color), Color.green(color), Color.blue(color)));
-        drawable.setCornerRadius(dip(8));
-        return drawable;
+        return Glass.tint(this, color, 14);
     }
 
     /** A subagent event from Python: idempotent per id, so a replayed snapshot never doubles a card. */
@@ -7259,6 +8074,7 @@ public class MainActivity extends Activity {
             st = new SubagentState(id);
             setOrientation(LinearLayout.VERTICAL);
             setBackground(cardBackdrop());
+            setElevation(dip(2));
             setPadding(dip(6), dip(2), dip(6), dip(3)); // the tight card: same metrics as a ToolCard
 
             head = new LinearLayout(MainActivity.this);
@@ -7324,6 +8140,8 @@ public class MainActivity extends Activity {
             transcriptParams.setMargins(0, dip(4), 0, 0);
             body.addView(transcriptView, transcriptParams);
             addView(body);
+            foldWasOpen = st.expanded;
+            body.setVisibility(foldWasOpen ? View.VISIBLE : View.GONE);
             applyAll();
         }
 
@@ -7352,14 +8170,13 @@ public class MainActivity extends Activity {
                     + "; tap to expand or collapse");
             applyMeta();
             boolean open = st.expanded;
-            boolean wasOpen = foldWasOpen;
+            boolean changed = open != foldWasOpen;
             foldWasOpen = open;
-            body.setVisibility(open ? View.VISIBLE : View.GONE);
-            if (open && !wasOpen && !replaying && Motion.enabled(MainActivity.this)) {
-                body.setAlpha(0f);
-                body.animate().alpha(1f).setDuration(Motion.SMALL).start();
-            } else {
-                body.setAlpha(1f);
+            if (changed && canAnimate()) {
+                Motion.fold(body, open);
+            } else if (!canAnimate() || !Motion.isFolding(body)) {
+                // Replay or reduced-motion mode must settle an in-flight fold immediately.
+                Motion.setFolded(body, open);
             }
             String summary = st.summary == null ? "" : st.summary.trim();
             summaryView.setText(summary);
@@ -7422,13 +8239,69 @@ public class MainActivity extends Activity {
         return view;
     }
 
-    private void scrollAfter() {
-        scroll.post(() -> {
-            updateBottom();
-            if (atBottom) {
+    private final Runnable bottomScroll = new Runnable() {
+        @Override
+        public void run() {
+            if (replayScrollRequested || replaying || archiveReplay) {
+                replayScrollRequested = false;
+                scrollingToBottom = false;
+                scroll.removeCallbacks(bottomScrollEnd);
+                suppressScrollMotion = true;
                 scroll.fullScroll(View.FOCUS_DOWN);
+                updateBottom(false);
+                suppressScrollMotion = false;
+            } else if (followBottom) {
+                scrollToBottomNow();
+            } else {
+                updateBottom();
             }
-        });
+        }
+    };
+    private final Runnable bottomScrollEnd = new Runnable() {
+        @Override
+        public void run() {
+            scrollingToBottom = false;
+            updateBottom(false);
+        }
+    };
+
+    private void scrollAfter() {
+        scrollAfter(atBottom);
+    }
+
+    private void scrollAfter(boolean follow) {
+        if (scroll == null) {
+            return;
+        }
+        followBottom = follow;
+        if (replaying || archiveReplay) {
+            replayScrollRequested = true;
+        }
+        scroll.removeCallbacks(bottomScroll);
+        scroll.post(bottomScroll);
+    }
+
+    private void scrollToBottomNow() {
+        if (scroll == null || chatList == null) {
+            return;
+        }
+        scroll.removeCallbacks(bottomScrollEnd);
+        int target = Math.max(0, chatList.getHeight() - scroll.getHeight() + scroll.getPaddingBottom());
+        if (target <= scroll.getScrollY() + dip(2)) {
+            scrollingToBottom = false;
+            updateBottom(false);
+            return;
+        }
+        scrollingToBottom = true;
+        setJumpVisible(false, true);
+        if (canAnimate() && !suppressScrollMotion) {
+            scroll.smoothScrollTo(0, target);
+            scroll.postDelayed(bottomScrollEnd, 320);
+        } else {
+            scroll.fullScroll(View.FOCUS_DOWN);
+            scrollingToBottom = false;
+            updateBottom(false);
+        }
     }
 
     /**
@@ -7557,6 +8430,9 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        if (githubDeviceFlow != null) {
+            githubDeviceFlow.close(false); // leave the server-side grant retryable after rotation
+        }
         stopHomeMotion();
         ticker.removeCallbacks(subagentTick);
         terminalTicker.removeCallbacks(terminalTick);
@@ -7565,6 +8441,9 @@ public class MainActivity extends Activity {
         if (pulseAnim != null) {
             pulseAnim.cancel();
             pulseAnim = null;
+        }
+        for (PermissionCard card : permissionCards.values()) {
+            card.dispose();
         }
         if (browserView != null) { // a WebView outliving its window would leak the activity
             try {
@@ -7981,10 +8860,9 @@ public class MainActivity extends Activity {
             chip.setOrientation(LinearLayout.HORIZONTAL);
             chip.setGravity(Gravity.CENTER_VERTICAL);
             chip.setPadding(dip(8), dip(4), dip(8), dip(4));
-            GradientDrawable shape = new GradientDrawable();
-            shape.setColor(Theme.SURFACE);
-            shape.setCornerRadius(dip(12));
+            GradientDrawable shape = Glass.surface(this, 16);
             chip.setBackground(shape);
+            chip.setElevation(dip(1));
             if (att.image && att.thumb != null) {
                 ImageView thumb = new ImageView(this);
                 thumb.setImageBitmap(att.thumb);
@@ -8190,6 +9068,7 @@ public class MainActivity extends Activity {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
         card.setBackground(cardBackdrop());
+        card.setElevation(dip(2));
         card.setPadding(dip(8), dip(3), dip(8), dip(4)); // compact, like the tool cards
         try {
             org.json.JSONObject json = new org.json.JSONObject(payload);
@@ -8451,10 +9330,13 @@ public class MainActivity extends Activity {
         }
         boolean hasText = terminalInput != null && !terminalInput.getText().toString().trim().isEmpty();
         boolean stop = terminalRunning && !hasText;
-        GradientDrawable circle = new GradientDrawable();
-        circle.setShape(GradientDrawable.OVAL);
-        circle.setColor(stop ? Theme.STOP_BG : Theme.SEND_BG);
+        int state = (stop ? 2 : 0) | (hasText ? 1 : 0) | (terminalRunning ? 4 : 0);
+        boolean changed = terminalSendState != state;
+        boolean hadState = terminalSendState >= 0;
+        terminalSendState = state;
+        GradientDrawable circle = Glass.button(this, stop);
         terminalSend.setBackground(circle);
+        terminalSend.setElevation(dip(3));
         terminalSend.setImageResource(stop ? R.drawable.ic_stop : R.drawable.ic_send);
         terminalSend.setColorFilter(stop ? ERROR_COLOR() : hasText ? OK_COLOR() : MUTED_COLOR());
         terminalSend.setContentDescription(stop ? "Stop the command"
@@ -8462,6 +9344,16 @@ public class MainActivity extends Activity {
         if (terminalPrompt != null) {
             terminalPrompt.setText(terminalRunning ? ">" : "$");
             terminalPrompt.setTextColor(terminalRunning ? WARN_COLOR() : OK_COLOR());
+        }
+        if (hadState && changed) {
+            if (canAnimate()) {
+                Motion.stateChange(terminalSend);
+            } else {
+                terminalSend.animate().cancel();
+                terminalSend.setAlpha(1f);
+                terminalSend.setScaleX(1f);
+                terminalSend.setScaleY(1f);
+            }
         }
     }
 
@@ -8764,6 +9656,7 @@ public class MainActivity extends Activity {
         browserEmpty = findViewById(R.id.browser_empty);
         browserProgress = findViewById(R.id.browser_progress);
         browserView = findViewById(R.id.browser_view);
+        Glass.hideScrollbars(browserView);
         if (browserUrl != null) {
             browserUrl.setOnEditorActionListener((v, actionId, event) -> {
                 if (actionId == EditorInfo.IME_ACTION_GO || actionId == EditorInfo.IME_ACTION_DONE

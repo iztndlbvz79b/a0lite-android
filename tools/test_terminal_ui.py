@@ -313,16 +313,19 @@ def part_backend():
     st = state(0)
     new = [e for e in st["entries"] if e["i"] > before]
     check("not-ready backend does not silently run the host shell",
-          out(new) == "" and st["running"] is False and kinds(new) == ["cmd"], (kinds(new), out(new), st["running"]))
+          out(new) == "" and st["running"] is False and kinds(new) == [], (kinds(new), out(new), st["running"]))
     ENGINE.ready = True
     ENGINE.reason = "ready"
     res, new = run("echo engine-recovered")
     check("the engine runs once ready again", res.get("ok") is True and out(new) == "engine-recovered\n", (res, out(new)))
 
     ENGINE.force_busy = True
+    before = state(0)["seq"]
     res = json.loads(term_ui.term_exec("echo busy-nope"))
     check("busy backend returns an explicit error",
           res.get("ok") is False and "busy" in res.get("error", ""), res)
+    new = [e for e in state(0)["entries"] if e["i"] > before]
+    check("busy refusal leaves no executed-command row", kinds(new) == [], new)
     ENGINE.force_busy = False
 
     term_ui.set_engine_for_tests(None)
@@ -332,7 +335,8 @@ def part_backend():
           res.get("ok") is False and "not available" in res.get("error", ""), res)
     st = state(0)
     new = [e for e in st["entries"] if e["i"] > before]
-    check("missing backend never falls back to a host shell", out(new) == "" and st["running"] is False, new)
+    check("missing backend never falls back to a host shell",
+          out(new) == "" and st["running"] is False and kinds(new) == [], new)
     term_ui.set_engine_for_tests(ENGINE)
 
 

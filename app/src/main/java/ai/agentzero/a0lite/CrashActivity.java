@@ -26,7 +26,10 @@ public final class CrashActivity extends Activity {
         final String report = text;
         LinearLayout root = new LinearLayout(this); root.setOrientation(LinearLayout.VERTICAL); root.setPadding(16,16,16,16);
         TextView view = new TextView(this); view.setText(report); view.setTextIsSelectable(true); view.setTypeface(Typeface.MONOSPACE); view.setTextSize(12); view.setTextColor(0xff202020);
-        ScrollView scroll = new ScrollView(this); scroll.addView(view); root.addView(scroll, new LinearLayout.LayoutParams(-1,0,1));
+        ScrollView scroll = new ScrollView(this);
+        scroll.setVerticalScrollBarEnabled(false);
+        scroll.setHorizontalScrollBarEnabled(false);
+        scroll.addView(view); root.addView(scroll, new LinearLayout.LayoutParams(-1,0,1));
         LinearLayout buttons = new LinearLayout(this);
         Button copy = new Button(this); copy.setText("Copy report"); copy.setOnClickListener(v -> { ClipboardManager cm=(ClipboardManager)getSystemService(CLIPBOARD_SERVICE); cm.setPrimaryClip(ClipData.newPlainText("Spike crash report", report)); Toast.makeText(this,"Copied",Toast.LENGTH_SHORT).show(); }); buttons.addView(copy,new LinearLayout.LayoutParams(0,-2,1));
         Button share = new Button(this); share.setText("Share"); share.setOnClickListener(v -> { Intent send=new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT,report); startActivity(Intent.createChooser(send,"Share crash report")); }); buttons.addView(share,new LinearLayout.LayoutParams(0,-2,1));

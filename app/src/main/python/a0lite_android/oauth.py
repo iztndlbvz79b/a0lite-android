@@ -32,6 +32,15 @@ EXPIRY_MARGIN = 60         # seconds dropped from expires_in so calls never race
 CLIENT_NAME = "A0 Lite"
 DISCOVERY_TIMEOUT = 10.0
 
+# GitHub's public device authorization endpoints. The client ID is public config;
+# device codes and tokens are never included in UI or model payloads.
+GITHUB_DEVICE_CODE_URL = "https://github.com/login/device/code"
+GITHUB_TOKEN_URL = "https://github.com/login/oauth/access_token"
+GITHUB_VERIFICATION_URL = "https://github.com/login/device"
+GITHUB_REVOCATION_URL = "https://github.com/login/oauth/revoke"
+GITHUB_API_URL = "https://api.github.com"
+GITHUB_DEVICE_DEFAULT_INTERVAL = 5
+
 
 class AuthExpired(mcp.McpError):
     """The stored tokens are missing or unusable: the user must reauthorize."""
@@ -571,6 +580,216 @@ def drop_pending(cid):
             _delete(key)
 
 
+# -- GitHub device authorization (RFC 8628) ---------------------------------------
+
+def _device_post(url, form):
+    """One form POST with a JSON object result; response bodies never enter errors."""
+    status, _headers, raw = _http_raw(
+        url, DISCOVERY_TIMEOUT, data=urllib.parse.urlencode(form).encode("utf-8"),
+        headers={"Content-Type": "application/x-www-form-urlencoded",
+                 "Accept": "application/json"}, method="POST")
+    try:
+        doc = json.loads(raw.decode("utf-8", "replace"))
+    except Exception:
+        doc = {}
+    return status, doc if isinstance(doc, dict) else {}
+
+
+def _device_record(state):
+    """Load one device flow, returning its storage key and non-secret metadata."""
+    key = PENDING_PREFIX + str(state or "")
+    raw = _get(key)
+    if not raw:
+        return None, None
+    try:
+        record = json.loads(raw)
+    except Exception:
+        _delete(key)
+        return None, None
+    if not isinstance(record, dict) or record.get("flow") != "device":
+        return None, None
+    return key, record
+
+
+def _device_save(key, record):
+    _put(key, json.dumps(record))
+
+
+def device_start(cid, client_id, scopes=None):
+    """Start GitHub's device grant without a client secret or redirect URI.
+
+    The returned payload deliberately excludes ``device_code``. It is kept only in
+    the encrypted pending record under a random flow handle.
+    """
+    cid = str(cid or "")
+    client_id = str(client_id or "").strip()
+    if not cid or not client_id:
+        return {"error": "GitHub device sign-in needs a client ID"}
+    scopes = [str(s).strip() for s in (scopes or []) if str(s).strip()]
+    try:
+        drop_pending(cid)
+        status, doc = _device_post(GITHUB_DEVICE_CODE_URL, {
+            "client_id": client_id,
+            "scope": " ".join(scopes),
+        })
+    except Exception as exc:
+        return {"error": _short(str(exc) or exc.__class__.__name__)}
+    if status != 200 or not doc.get("device_code") or not doc.get("user_code"):
+        return {"error": "GitHub could not start device sign-in",
+                "code": "device_start_failed"}
+    try:
+        expires_in = max(60, int(doc.get("expires_in") or 900))
+        interval = max(1, int(doc.get("interval") or GITHUB_DEVICE_DEFAULT_INTERVAL))
+    except (TypeError, ValueError):
+        expires_in, interval = 900, GITHUB_DEVICE_DEFAULT_INTERVAL
+    now = int(time.time())
+    state = os.urandom(32).hex()
+    key = PENDING_PREFIX + state
+    record = {
+        "flow": "device",
+        "connector_id": cid,
+        "state": state,
+        "device_code": str(doc["device_code"]),
+        "client_id": client_id,
+        "token_endpoint": GITHUB_TOKEN_URL,
+        "revocation_endpoint": GITHUB_REVOCATION_URL,
+        "verification_uri": GITHUB_VERIFICATION_URL,
+        "user_code": str(doc["user_code"]),
+        "scopes": scopes,
+        "created": now,
+        "expires": now + expires_in,
+        "interval": interval,
+    }
+    # These non-secret endpoint records also let the ordinary refresh path work
+    # after a process restart, without discovering the MCP server again.
+    _put(cid + "/oauth/client", client_id)
+    _put(cid + "/oauth/token_endpoint", GITHUB_TOKEN_URL)
+    _put(cid + "/oauth/revocation_endpoint", GITHUB_REVOCATION_URL)
+    _device_save(key, record)
+    if not _get(key):
+        return {"error": "could not store the device login on this device",
+                "code": "state_not_saved"}
+    return {
+        "device_flow": True,
+        "state": state,
+        "user_code": record["user_code"],
+        "verification_uri": GITHUB_VERIFICATION_URL,
+        "expires_in": expires_in,
+        "interval": interval,
+    }
+
+
+def _github_username(cid):
+    """Fetch only the account login; the bearer value is never returned or logged."""
+    access = _get(str(cid) + "/oauth/access")
+    if not access:
+        return ""
+    try:
+        status, _headers, raw = _http_raw(
+            GITHUB_API_URL + "/user", DISCOVERY_TIMEOUT,
+            headers={"Authorization": "Bearer " + access,
+                     "Accept": "application/vnd.github+json",
+                     "User-Agent": "A0-Lite-Android"})
+        if status != 200:
+            return ""
+        doc = json.loads(raw.decode("utf-8", "replace"))
+        login = str((doc if isinstance(doc, dict) else {}).get("login") or "").strip()
+        if not login or any(ord(ch) < 32 or ord(ch) == 127 for ch in login):
+            return ""
+        return login[:100]
+    except Exception:
+        return ""
+
+
+def device_poll(state):
+    """Advance one device grant and map pending, slow_down, denial and expiry.
+
+    No access token, refresh token, device code, or response description is returned
+    to the caller. A successful result contains only connector/account metadata.
+    """
+    key, record = _device_record(state)
+    if key is None or record is None:
+        return {"ok": False, "status": "error", "code": "unknown_state",
+                "error": "This GitHub sign-in is no longer active"}
+    try:
+        expired = float(record.get("expires") or 0) <= time.time()
+    except (TypeError, ValueError):
+        expired = True
+    if expired:
+        _delete(key)
+        return {"ok": False, "status": "expired", "code": "expired_token",
+                "error": "The GitHub sign-in code expired"}
+    cid = str(record.get("connector_id") or "")
+    form = {
+        "grant_type": "urn:ietf:params:oauth:grant-type:device_code",
+        "device_code": str(record.get("device_code") or ""),
+        "client_id": str(record.get("client_id") or ""),
+    }
+    try:
+        status, doc = _device_post(str(record.get("token_endpoint") or GITHUB_TOKEN_URL), form)
+    except Exception as exc:
+        # Keep the pending record: a temporary network failure can be retried.
+        return {"ok": False, "status": "error",
+                "error": _short(str(exc) or exc.__class__.__name__)}
+    error = str(doc.get("error") or "")
+    if status == 200 and doc.get("access_token"):
+        _store_tokens(cid, doc)
+        _put(cid + "/oauth/token_endpoint",
+             str(record.get("token_endpoint") or GITHUB_TOKEN_URL))
+        _put(cid + "/oauth/revocation_endpoint",
+             str(record.get("revocation_endpoint") or GITHUB_REVOCATION_URL))
+        _delete(key)
+        login = _github_username(cid)
+        if login:
+            _put(cid + "/oauth/username", login)
+        return {"ok": True, "status": "connected", "connector_id": cid,
+                "username": login}
+    if error == "authorization_pending":
+        return {"status": "pending", "interval": int(record.get("interval") or 5)}
+    if error == "slow_down":
+        interval = int(record.get("interval") or GITHUB_DEVICE_DEFAULT_INTERVAL) + 5
+        record["interval"] = interval
+        _device_save(key, record)
+        return {"status": "slow_down", "interval": interval}
+    if error in ("access_denied", "expired_token"):
+        _delete(key)
+        denied = error == "access_denied"
+        return {"ok": False, "status": "denied" if denied else "expired",
+                "code": error,
+                "error": "GitHub authorization was denied" if denied
+                else "The GitHub sign-in code expired"}
+    # Do not echo error_description or any other response field: providers can
+    # include request details there, and tokens must never reach logs or the model.
+    safe_codes = {"incorrect_client_id", "incorrect_device_code", "invalid_grant"}
+    return {"ok": False, "status": "error",
+            "code": error if error in safe_codes else "device_poll_failed",
+            "error": "GitHub authorization could not be completed"}
+
+
+def device_cancel(state):
+    """Forget a dismissed device flow; cancellation is idempotent."""
+    key, _record = _device_record(state)
+    if key is not None:
+        _delete(key)
+    return {"ok": True}
+
+
+def username(cid):
+    """The display login for a connected GitHub account, never a token."""
+    return _get(str(cid) + "/oauth/username") or ""
+
+
+def disconnect(cid):
+    """Revoke GitHub tokens when possible and remove all local authorization state."""
+    cid = str(cid)
+    try:
+        revoke(cid)
+    finally:
+        drop_pending(cid)
+        _drop_tokens(cid)
+        _delete(cid + "/oauth/username")
+
+
 # -- tokens ------------------------------------------------------------------------
 
 def _post_token(url, form, headers):
@@ -719,12 +938,12 @@ def _token_endpoint_by_discovery(cid):
 def revoke(cid):
     """Tell the server to forget the token (when it offers revocation), then drop it."""
     cid = str(cid)
-    access = _get(cid + "/oauth/access")
-    if access:
+    token = _get(cid + "/oauth/access") or _get(cid + "/oauth/refresh")
+    if token:
         endpoint = _revocation_endpoint(cid)
         if endpoint:
             try:
-                form = {"token": access}
+                form = {"token": token}
                 client_id = _get(cid + "/oauth/client")
                 if client_id:
                     form["client_id"] = client_id
@@ -738,6 +957,9 @@ def revoke(cid):
 
 def _revocation_endpoint(cid):
     cid = str(cid)
+    stored = _get(cid + "/oauth/revocation_endpoint")
+    if stored:
+        return stored
     issuer = _get(cid + "/oauth/issuer")
     with _lock:
         meta = _metadata.get(issuer) if issuer else None
@@ -796,7 +1018,12 @@ def _pending_for(cid):
             created = int(doc.get("created") or 0)
         except (TypeError, ValueError):
             created = 0
-        if created + PENDING_TTL < now:
+        try:
+            device_expires = float(doc.get("expires") or 0)
+        except (TypeError, ValueError):
+            device_expires = 0
+        if ((doc.get("flow") == "device" and device_expires and device_expires <= now)
+                or (doc.get("flow") != "device" and created + PENDING_TTL < now)):
             _delete(key)  # abandoned login: nobody will ever come back to it
             continue
         if str(doc.get("connector_id") or "") != cid:

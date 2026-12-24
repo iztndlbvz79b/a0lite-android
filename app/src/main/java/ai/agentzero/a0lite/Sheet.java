@@ -38,13 +38,12 @@ public class Sheet {
      */
     public static Dialog show(Context context, SheetModel.Model model, String currentId,
                               DialogInterface.OnClickListener picks) {
-        int radius = dp(context, 20);
         LinearLayout root = new LinearLayout(context);
         root.setOrientation(LinearLayout.VERTICAL);
-        GradientDrawable panel = new GradientDrawable();
-        panel.setColor(Theme.SURFACE);
-        panel.setCornerRadius(radius);
+        GradientDrawable panel = Glass.surface(context, 24, true);
         root.setBackground(panel);
+        root.setClipToOutline(true);
+        root.setElevation(dp(context, 4));
         int side = dp(context, 8); // the compact-card padding: 8dp horizontal, 4dp vertical
         root.setPadding(side, dp(context, 4), side, dp(context, 4));
 
@@ -79,15 +78,9 @@ public class Sheet {
             line.setGravity(Gravity.CENTER_VERTICAL);
             line.setMinimumHeight(dp(context, 48)); // the tap target
             line.setPadding(dp(context, 12), 0, dp(context, 12), 0);
-            GradientDrawable ripple = new GradientDrawable();
-            if (isCurrent) {
-                ripple.setColor(Theme.ACCENT_SOFT);  // the selected level, quietly purple
-            } else {
-                ripple.setColor(android.graphics.Color.TRANSPARENT);
-                ripple.setStroke(dp(context, 1), Theme.BORDER);
-            }
-            ripple.setCornerRadius(dp(context, 12));
+            GradientDrawable ripple = isCurrent ? Glass.accent(context, 16) : Glass.surface(context, 16);
             line.setBackground(ripple);
+            line.setElevation(dp(context, 1));
 
             LinearLayout text = new LinearLayout(context);
             text.setOrientation(LinearLayout.VERTICAL);
@@ -148,6 +141,8 @@ public class Sheet {
         cancel.setMinHeight(dp(context, 48));
         cancel.setPadding(dp(context, 12), 0, dp(context, 12), 0);
         cancel.setContentDescription("Cancel, closes without changes");
+        cancel.setBackground(Glass.surface(context, 22));
+        cancel.setElevation(dp(context, 2));
         cancel.setOnClickListener(v -> holder[0].dismiss());
         body.addView(cancel, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -160,6 +155,7 @@ public class Sheet {
             window.setBackgroundDrawable(new GradientDrawable() {{
                 setColor(Color.TRANSPARENT);
             }});
+            Glass.windowBlur(window, true);
             window.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             window.setGravity(Gravity.BOTTOM);
             window.setWindowAnimations(android.R.style.Animation_InputMethod); // subtle slide-up
@@ -177,7 +173,11 @@ public class Sheet {
         dialog.setCanceledOnTouchOutside(true); // outside closes without changes
         dialog.setOnCancelListener(d -> { /* no pick: nothing saved */ });
         holder[0] = dialog;
+        Glass.hideScrollbars(root);
         dialog.show();
+        if (dialog.getWindow() != null) {
+            Glass.hideScrollbars(dialog.getWindow().getDecorView());
+        }
         return dialog;
     }
 
@@ -189,6 +189,8 @@ public class Sheet {
         MaxScrollView(Context context, int maxHeight) {
             super(context);
             this.maxHeight = maxHeight;
+            setVerticalScrollBarEnabled(false);
+            setHorizontalScrollBarEnabled(false);
         }
 
         @Override

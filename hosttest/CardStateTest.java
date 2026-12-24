@@ -115,6 +115,20 @@ public class CardStateTest {
                 "out\n[exit code 0]\n", "stopped");
         check("stopped with a real code shows it", stoppedCode.exitLine().equals("[exit 0]"));
 
+        // Copy actions are useful only for real content: no blank output copy, and no
+        // thinking-card command/output pair.
+        CardState emptyCopy = new CardState("copy#1", "terminal", "  ", " \n", "ok");
+        check("blank command and output cannot be copied", !emptyCopy.canCopy()
+                && !emptyCopy.hasCommand() && !emptyCopy.hasOutput());
+        CardState commandCopy = new CardState("copy#2", "terminal", "ls", "", "ok");
+        check("command-only card keeps copy", commandCopy.canCopy()
+                && commandCopy.hasCommand() && !commandCopy.hasOutput());
+        CardState outputCopy = new CardState("copy#3", "terminal", null, "result", "ok");
+        check("output-only card keeps copy", outputCopy.canCopy()
+                && !outputCopy.hasCommand() && outputCopy.hasOutput());
+        CardState thinkingCopy = new CardState("copy#4", "thinking", null, "reasoning", "ok");
+        check("thinking card has no tool copy action", !thinkingCopy.canCopy());
+
         System.out.println();
         if (failures > 0) {
             System.out.println(failures + " FAILURE(S)");

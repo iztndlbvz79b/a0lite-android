@@ -236,11 +236,13 @@ def part_render_tables():
 def part_settings_visual():
     """Settings rows keep a clear, tappable card hierarchy in both themes."""
     check("settings rows have rounded surface cards and 48dp+ tap targets",
-          "panel.setCornerRadius(dip(14))" in MAIN and "row.setMinimumHeight(dip(68))" in MAIN)
+          "Glass.surface(this, 18)" in MAIN and "row.setMinimumHeight(dip(72))" in MAIN
+          and "row.setElevation(dip(2))" in MAIN)
     check("settings rows show leading icons and a trailing navigation cue",
           "settingsIcon(label)" in MAIN and "R.drawable.ic_chevron_right" in MAIN)
     check("settings row entrance still respects reduced motion",
-          "open != null && Motion.enabled(this)" in MAIN and "Motion.enter(row, 6, Motion.SMALL)" in MAIN)
+          "if (open != null)" in MAIN and "enterView(row, 6, Motion.SMALL)" in MAIN
+          and "return !replaying && !archiveReplay && Motion.enabled(this)" in MAIN)
 
 
 def part_jelly_touch_feedback():
@@ -251,13 +253,30 @@ def part_jelly_touch_feedback():
     check("entrances never scale or overshoot content",
           "setInterpolator(JELLY)" not in entrance and "setScaleX(0.97f)" not in entrance
           and "setInterpolator(EASE)" in entrance)
+    check("motion durations stay in the requested range",
+          "static final long PRESS = 120" in motion
+          and "static final long SMALL = 180" in motion
+          and "static final long ENTRANCE = 280" in motion)
+    check("system remove-animations setting disables motion",
+          "Settings.Global.ANIMATOR_DURATION_SCALE" in motion
+          and "== 0f" in motion and "PREF_MOTION" in motion)
     check("content excluded from press feedback",
           "view instanceof android.webkit.WebView" in motion
           and "text.isTextSelectable()" in motion and "text.getMovementMethod()" in motion
           and "view.getHeight() <= dp(view, 64)" in motion)
-    check("chat blocks have no entrance motion",
-          "Motion.enter(view, 8, Motion.ENTRANCE)" not in MAIN
-          and "Motion.enter(openGroup" not in MAIN)
+    check("new chat blocks enter once without replay animation",
+          "enterView(view, 6, Motion.SMALL)" in MAIN
+          and "!K_REPLY_ACTIONS.equals(segment[1])" in MAIN
+          and "!replaying && !archiveReplay && Motion.enabled(this)" in MAIN
+          and "Motion.enter(view, 8, Motion.ENTRANCE)" not in MAIN)
+    check("activity and tool folds use the short standard motion gate",
+          "Motion.fold(rows, open)" in MAIN and "Motion.fold(body, open)" in MAIN
+          and "!canAnimate() || !Motion.isFolding" in MAIN
+          and "static final long SMALL = 180" in motion
+          and "FOLD_EASE" in motion and "AccelerateDecelerateInterpolator" in motion)
+    check("archive replay restores motion only after the transcript",
+          "me.archiveReplay = true" in MAIN and "me.archiveReplay = false" in MAIN
+          and "replayScrollRequested" in MAIN and "scroll.fullScroll(View.FOCUS_DOWN)" in MAIN)
     check("scroll and multitouch cancel press without a bounce",
           "getScaledTouchSlop()" in MAIN and "ACTION_POINTER_DOWN" in MAIN
           and "Motion.cancelPress(touchTarget)" in MAIN and "touchFeedback.cancel()" in MAIN)
@@ -319,6 +338,38 @@ def part_freellmapi_provider():
           "FreeLLMAPI remote endpoints must use https://" in read("app/src/main/python/a0lite_android/boot.py"))
 
 
+def part_liquid_glass():
+    """Liquid Glass keeps readable dark surfaces and a safe pre-31 fallback."""
+    glass = read("app/src/main/java/ai/agentzero/a0lite/Glass.java")
+    theme = read("app/src/main/java/ai/agentzero/a0lite/Theme.java")
+    dialogs = read("app/src/main/java/ai/agentzero/a0lite/Dialogs.java")
+    sheet = read("app/src/main/java/ai/agentzero/a0lite/Sheet.java")
+    crash = read("app/src/main/java/ai/agentzero/a0lite/CrashActivity.java")
+    gradle = read("app/build.gradle.kts")
+    check("Liquid Glass does not raise minSdk", "minSdk = 26" in gradle)
+    check("real blur is gated to Android 12+",
+          "Build.VERSION.SDK_INT >= 31" in glass and "setBackgroundBlurRadius" in glass
+          and "!blurSupported()" in glass)
+    check("pre-31 fallback has gradients, highlight edges and shadows",
+          "GLASS_SCREEN_TOP" in theme and "GLASS_EDGE" in glass
+          and "setElevation" in glass and "Build.VERSION.SDK_INT >= 21" in glass)
+    check("glass surfaces use larger radii and retain the purple accent",
+          "Glass.surface(this, 18)" in MAIN and "Glass.surface(this, 30, true)" in MAIN
+          and "ACCENT = 0xFFB69CFF" in theme)
+    scroll_tags = re.findall(r"<(?:ScrollView|HorizontalScrollView)\b[^>]*>", LAYOUT)
+    check("every XML scroll container hides scrollbars",
+          bool(scroll_tags) and all('android:scrollbars="none"' in tag for tag in scroll_tags))
+    java = MAIN + glass + dialogs + sheet + crash
+    check("programmatic scroll containers keep scrolling but hide bars",
+          "setHorizontalScrollBarEnabled(true)" not in java
+          and "setVerticalScrollBarEnabled(true)" not in java
+          and "Glass.hideScrollbars" in dialogs and "Glass.hideScrollbars" in sheet
+          and "setVerticalScrollBarEnabled(false)" in crash)
+    lowered = java.lower()
+    check("no Apple fonts, symbols or asset names are introduced",
+          not any(token in lowered for token in ("sf pro", "sf symbols", "san francisco", ".sf2", ".sfns")))
+
+
 def part_no_emoji():
     """MainActivity holds no pictographs, outside the lint's punctuation allowlist."""
     findings = []
@@ -333,7 +384,8 @@ def main():
     for part in (part_manifest, part_callattrs, part_library_page, part_pre_registered,
                  part_resources, part_render_tables, part_settings_visual,
                  part_jelly_touch_feedback, part_image_generation_and_fonts,
-                 part_android_trust_startup, part_freellmapi_provider, part_no_emoji):
+                 part_android_trust_startup, part_freellmapi_provider, part_liquid_glass,
+                 part_no_emoji):
         part()
     print("library_ui " + ("PASS" if failures == 0 else "FAIL (%d)" % failures))
     return 0 if failures == 0 else 1

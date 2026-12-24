@@ -180,7 +180,6 @@ def _exec_now(command) -> dict:
         if _running:
             return {"ok": False, "error": "a command is still running"}
         engine = _engine()
-        _append_locked("cmd", text)
         if engine is None:
             return {"ok": False, "error": "Terminal backend is not available"}
         cwd = _cwd_now(engine)
@@ -190,6 +189,8 @@ def _exec_now(command) -> dict:
             return {"ok": False, "error": f"{type(e).__name__}: {e}"}
         if not started:
             return {"ok": False, "error": _not_running_error(engine)}
+        # A refused command was never executed; do not leave a false cmd transcript row.
+        _append_locked("cmd", text)
         _running = True
         _stop_requested = False
         _cmd_out = 0

@@ -25,6 +25,25 @@ _turn_was_interrupted = False
 _save_lock = threading.Lock()  # the app's onPause thread saves beside the loop's turn-end saves
 
 
+def _conversation_id() -> str:
+    """Return the current chat's stable id, adopting one for Android's id-less boot."""
+    from extensions import chat as chat_mod
+
+    cid = str(chat_mod.meta.get("id") or "")
+    if not cid:
+        cid = chat_mod.identifier()
+        chat_mod.meta["id"] = cid
+    chat_mod.meta.setdefault("created", time.strftime("%Y-%m-%d %H:%M:%S"))
+    chat_mod.meta.setdefault("cwd", str(Path.cwd()))
+    return cid
+
+
+@before("core.kernel.start")
+def ensure_chat_identity(call) -> None:
+    """Android has no terminal chat boot, but its first message still needs one identity."""
+    _conversation_id()
+
+
 @after("extensions.agent.turn")
 def turn_saved(call) -> None:
     """The archive is written behind every finished turn; an interrupted one stays marked."""
@@ -133,7 +152,7 @@ def history_capture() -> dict:
     except Exception:
         pass
     conv = {
-        "id": str(chat_mod.meta.get("id") or chat_mod.identifier()),
+        "id": _conversation_id(),
         "title": (title[:40] + "…") if len(title) > 40 else title,
         "created": str(chat_mod.meta.get("created") or time.strftime("%Y-%m-%d %H:%M:%S")),
         "updated": time.strftime("%Y-%m-%d %H:%M:%S"),
@@ -163,9 +182,9 @@ def history_autosave() -> str:
     try:
         from a0lite_android import history as store
 
-        conv = history_capture()
-        if conv["messages"] or conv["title"]:
-            with _save_lock:
+        with _save_lock:
+            conv = history_capture()
+            if conv["messages"] or conv["title"]:
                 store.save_conversation(history_dir(), conv, redact=bridge.redact)
         return conv["id"]
     except Exception as e:
@@ -286,14 +305,18 @@ def history_open(cid: str, summarize: bool = False) -> str:
             with suppress(Exception):
                 set_thinking(conv.get("thinking") or "default")  # no provider set yet: the level stays saved
             set_mode("plan" if conv.get("mode") == "plan" else "build")
-            bridge.clear_view()
-            _replay(conv)
-            subagent.replay(restored)  # the subagent cards of the chat, drawn again
-            if store.interrupted_note(conv):
-                bridge.note("The last turn was interrupted")
-            resend = sum(len(json.dumps(m)) for m in agent.messages) // 4
-            if resend > 20_000:
-                bridge.note(f"Resuming resends about {resend // 1000}K tokens of context")
+            try:
+                bridge.clear_view()
+                _replay(conv)
+                subagent.replay(restored)  # the subagent cards of the chat, drawn again
+                if store.interrupted_note(conv):
+                    bridge.note("The last turn was interrupted")
+                resend = sum(len(json.dumps(m)) for m in agent.messages) // 4
+                if resend > 20_000:
+                    bridge.note(f"Resuming resends about {resend // 1000}K tokens of context")
+            finally:
+                with suppress(Exception):
+                    bridge.replay_done()  # always release the replay motion gate
         asyncio.ensure_future(run())
 
     if not schedule_on_loop(job):

@@ -31,8 +31,8 @@ import java.util.List;
  * Markdown of the agent's reply as styled text, one chunk at a time.
  *
  * Chunks arrive as whole lines; a fenced block that a chunk opens is kept until a chunk
- * closes it, so a block always renders as one piece with its background and its copy
- * action, whatever arrived in how many pieces. Inline styling covers bold, italic,
+ * closes it, so a block always renders as one native code view, whatever arrived in how
+ * many pieces. Inline styling covers bold, italic,
  * bold-italic, strikethrough and inline code; whole lines cover headings, quotes,
  * bullet and numbered lists and rules.
  */
@@ -54,11 +54,64 @@ final class Md {
     // colors come from Theme at paint time: one palette for the whole app
 
     private boolean inFence;
+    private boolean afterBlock; // suppress blank lines next to a completed fence
     private final StringBuilder fence = new StringBuilder();
     private final java.util.List<String> table = new java.util.ArrayList<>(); // open | ... | block
 
-    /** One chunk of markdown, in order with the chunks before it; append the result to the chat. */
-    CharSequence render(String chunk) {
+    /** One rendered piece: prose with spans, or raw code for a native code-block view. */
+    static final class Part {
+        final CharSequence text;
+        final String code;
+        final boolean rule;
+        final String table;
+
+        private Part(CharSequence text, String code) {
+            this(text, code, false);
+        }
+
+        private Part(CharSequence text, String code, boolean rule) {
+            this(text, code, rule, null);
+        }
+
+        private Part(CharSequence text, String code, boolean rule, String table) {
+            this.text = text;
+            this.code = code;
+            this.rule = rule;
+            this.table = table;
+        }
+
+        static Part text(CharSequence text) {
+            return new Part(text, null);
+        }
+
+        static Part code(String code) {
+            return new Part(null, code);
+        }
+
+        static Part rule() {
+            return new Part(null, null, true);
+        }
+
+        static Part table(String table) {
+            return new Part(null, null, false, table);
+        }
+
+        boolean isCode() {
+            return code != null;
+        }
+
+        boolean isRule() {
+            return rule;
+        }
+
+        boolean isTable() {
+            return table != null;
+        }
+    }
+
+    /** Render one chunk into ordered prose/code parts. Empty fences are boundaries, not blocks. */
+    java.util.List<Part> renderParts(String chunk) {
+        java.util.List<Part> parts = new java.util.ArrayList<>();
         SpannableStringBuilder out = new SpannableStringBuilder();
         String body = chunk.replace("\r", "");
         if (body.endsWith("\n")) { // the newline ended the last line: not a blank line of its own
@@ -66,28 +119,75 @@ final class Md {
         }
         for (String line : body.split("\n", -1)) {
             if (inFence) {
-                if (FENCE.matcher(line).lookingAt()) { // the block is whole: out it goes
+                if (FENCE.matcher(line).lookingAt()) { // the block is whole
                     inFence = false;
-                    appendBlock(out, fence.toString());
+                    String code = fence.toString();
                     fence.setLength(0);
+                    trimTrailingBlankLines(out);
+                    flushText(out, parts);
+                    if (!code.trim().isEmpty()) {
+                        parts.add(Part.code(code));
+                    }
+                    afterBlock = true;
                 } else {
                     fence.append(line).append('\n');
                 }
             } else if (FENCE.matcher(line).lookingAt()) {
-                flushTable(out);
+                flushTablePart(out, parts);
+                trimTrailingBlankLines(out);
                 inFence = true;
                 fence.setLength(0);
             } else if (isTableRow(line)) {
                 // table rows arrive line by line: held until the block ends so the columns
                 // can be aligned (the widths need every row), like a fenced block
+                afterBlock = false;
                 table.add(line);
                 continue;
             } else {
-                flushTable(out);
+                if (afterBlock && line.strip().isEmpty()) {
+                    continue; // the native code view supplies the spacing, not blank markdown lines
+                }
+                afterBlock = false;
+                flushTablePart(out, parts);
+                if (RULE.matcher(line).matches()) {
+                    flushText(out, parts);
+                    parts.add(Part.rule());
+                    continue;
+                }
                 out.append(renderLine(line)).append('\n');
             }
         }
-        return out;
+        flushTablePart(out, parts);
+        flushText(out, parts);
+        return parts;
+    }
+
+    private static void flushText(SpannableStringBuilder out, java.util.List<Part> parts) {
+        if (out.length() == 0 || out.toString().trim().isEmpty()) {
+            out.delete(0, out.length());
+            return;
+        }
+        parts.add(Part.text(new SpannableStringBuilder(out)));
+        out.delete(0, out.length());
+    }
+
+    private void flushTablePart(SpannableStringBuilder out, java.util.List<Part> parts) {
+        if (table.isEmpty()) return;
+        flushText(out, parts);
+        parts.add(Part.table(String.join("\n", table) + "\n"));
+        table.clear();
+    }
+
+    /** Keep one line ending before a native block, but do not leave a blank markdown gap. */
+    private static void trimTrailingBlankLines(SpannableStringBuilder out) {
+        if (out.toString().trim().isEmpty()) {
+            out.delete(0, out.length());
+            return;
+        }
+        while (out.length() > 1 && out.charAt(out.length() - 1) == '\n'
+                && out.charAt(out.length() - 2) == '\n') {
+            out.delete(out.length() - 1, out.length());
+        }
     }
 
     /** A reply that ended inside a fence: the open block back as markdown, so the caller can
@@ -219,34 +319,6 @@ final class Md {
         }
     }
 
-    private static void appendBlock(SpannableStringBuilder out, String code) {
-        out.append('\n');
-        int start = out.length();
-        out.append(code.endsWith("\n") ? code : code + "\n");
-        out.setSpan(new TypefaceSpan("monospace"), start, out.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        out.setSpan(new BackgroundColorSpan(Theme.SURFACE), start, out.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        out.setSpan(new ForegroundColorSpan(Theme.TEXT), start, out.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        int copyAt = out.length();
-        out.append("⧉ copy");
-        out.setSpan(copySpan(code), copyAt, out.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        out.setSpan(new ForegroundColorSpan(Theme.ACCENT), copyAt, out.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        out.append('\n');
-    }
-
-    private static ClickableSpan copySpan(String code) {
-        return new ClickableSpan() {
-            @Override
-            public void onClick(View widget) {
-                Context context = widget.getContext();
-                ClipboardManager clipboard = (ClipboardManager) context.getSystemService(Context.CLIPBOARD_SERVICE);
-                if (clipboard != null) {
-                    clipboard.setPrimaryClip(ClipData.newPlainText("code", code));
-                }
-                Toast.makeText(context, "Code copied", Toast.LENGTH_SHORT).show();
-            }
-        };
-    }
-
     private static CharSequence renderLine(String line) {
         if (line.strip().isEmpty()) {
             return "";
@@ -262,10 +334,9 @@ final class Md {
             return out;
         }
         if (RULE.matcher(line).matches()) {
-            int start = out.length();
-            out.append("─".repeat(40));
-            out.setSpan(new ForegroundColorSpan(Theme.DIM), start, out.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-            return out;
+            // renderParts turns rules into native full-width views; never emit a
+            // fixed-width string that wraps on a narrow phone.
+            return "";
         }
         Matcher quote = QUOTE.matcher(line);
         if (quote.matches()) {
@@ -346,6 +417,34 @@ final class Md {
 
     public Md() {
     }
+    private static void appendBlock(SpannableStringBuilder out, String code) {
+        out.append('\n');
+        int start = out.length();
+        out.append(code.endsWith("\n") ? code : code + "\n");
+        out.setSpan(new TypefaceSpan("monospace"), start, out.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        out.setSpan(new BackgroundColorSpan(Theme.SURFACE), start, out.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        out.setSpan(new ForegroundColorSpan(Theme.TEXT), start, out.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        int copyAt = out.length();
+        out.append("⧉ copy");
+        out.setSpan(copySpan(code), copyAt, out.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        out.setSpan(new ForegroundColorSpan(Theme.ACCENT), copyAt, out.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        out.append('\n');
+    }
+
+    private static ClickableSpan copySpan(String code) {
+        return new ClickableSpan() {
+            @Override
+            public void onClick(View widget) {
+                Context context = widget.getContext();
+                ClipboardManager clipboard = (ClipboardManager) context.getSystemService(Context.CLIPBOARD_SERVICE);
+                if (clipboard != null) {
+                    clipboard.setPrimaryClip(ClipData.newPlainText("code", code));
+                }
+                Toast.makeText(context, "Code copied", Toast.LENGTH_SHORT).show();
+            }
+        };
+    }
+
     /** Rebuild a streamed assistant reply as ordinary markdown blocks and real table views. */
     static void renderDocument(Context context, LinearLayout container, float fontSize, String source) {
         container.removeAllViews();
@@ -376,6 +475,12 @@ final class Md {
                 code.setLength(0);
                 continue;
             }
+            if (RULE.matcher(line).matches()) {
+                appendTextBlock(context, container, fontSize, text);
+                text = new SpannableStringBuilder();
+                appendRule(context, container);
+                continue;
+            }
             TableData table = parseTable(lines, i);
             if (table != null) {
                 appendTextBlock(context, container, fontSize, text);
@@ -392,6 +497,15 @@ final class Md {
         } else {
             appendTextBlock(context, container, fontSize, text);
         }
+    }
+
+    private static void appendRule(Context context, LinearLayout container) {
+        View divider = new View(context);
+        divider.setBackgroundColor(Theme.DIM);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(context, 1));
+        params.setMargins(0, dp(context, 6), 0, dp(context, 6));
+        container.addView(divider, params);
     }
 
     private static void appendTextBlock(Context context, LinearLayout container, float fontSize,

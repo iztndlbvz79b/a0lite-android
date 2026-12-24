@@ -445,3 +445,10 @@ FIX: Assistant replies now parse GFM tables with or without outer pipes, accept 
 
 TESTS: tools/test_markdown_tables.py PASS, tools/test_android_surfaces.py PASS, tools/test_library_ui.py PASS, tools/test_android_tools.py PASS, tools/test_gateway_requests.py PASS, tools/test_freellmapi_tab.py PASS, tools/emoji_lint.py PASS, and debug Java compilation PASS.
 NOT RUN HERE (phone checklist): open a streamed table reply on a small Android device, swipe wide tables horizontally, verify large-font cells remain readable, and confirm selectable text works inside cells.
+
+## v0.20.31 (versionCode 77) - Merge spike terminal and GitHub device flow
+MERGE: Preserved the official FreeLLMAPI workspace, markdown tables, OTA signer fix, layouts and strings while adding the spike TerminalEngine, proot/rootfs assets for arm64-v8a and x86_64, TerminalService, GitHub device flow, history and replay updates. The official package remains ai.agentzero.a0lite at version 0.20.31 (77); the spike build type and spike-gated crash/debug components were removed in favor of the existing CrashReporter.
+
+TESTS: tools/emoji_lint.py PASS; 16 of 18 tools/test_*.py files PASS. The remaining test_android_tools.py Ask-mode timeout and test_plan_allowlist.py checks 33/34 were reproduced unchanged from clean v0.20.30. tools/host_tests.py PASS; :app:lint, :app:assembleDebug and :app:assembleRelease PASS.
+
+NOT RUN HERE (phone checklist): on-device terminal probe, cancel/interrupt, GitHub device-flow UI, and x86_64 terminal runtime. APK signing, signer verification, installation and release publication were intentionally not performed; this merge stopped before Step 5.

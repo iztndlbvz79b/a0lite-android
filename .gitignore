@@ -9,3 +9,7 @@ captures/
 *.apk.idsig
 __pycache__/
 crash.properties
+*.p12
+*.jks
+*.keystore
+signing.properties

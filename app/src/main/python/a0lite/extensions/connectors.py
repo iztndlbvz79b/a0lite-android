@@ -170,7 +170,7 @@ class ConnectorStore:
     # -- CRUD --------------------------------------------------------------
 
     def add(self, name, url, auth_kind="none", secret=None, header_name=None,
-            scopes=None, client_id=None):
+            scopes=None, client_id=None, device_flow=False):
         """Add a connector; the secret (if any) goes to the secrets backend only.
 
         OAuth takes no secret here: its tokens arrive through the login flow."""
@@ -199,6 +199,8 @@ class ConnectorStore:
                 entry["auth"]["scopes"] = [str(s) for s in (scopes or [])]
                 if client_id:
                     entry["auth"]["clientId"] = str(client_id)
+                if device_flow:
+                    entry["auth"]["deviceFlow"] = True
             if secret and kind != "oauth":
                 self.secrets.put(self._secret_key(cid, kind), str(secret))
             self.entries.append(entry)
@@ -214,7 +216,7 @@ class ConnectorStore:
             unknown = set(fields) - {"name", "url", "auth_kind", "header_name", "secret",
                                      "enabled", "scopes", "client_id",
                                      "client_secret", "redirect_uri",
-                                     "client_metadata_url"}
+                                     "client_metadata_url", "device_flow"}
             if unknown:
                 raise ValueError("unknown fields: %s" % ", ".join(sorted(unknown)))
             prev = entry["auth"] or {}
@@ -312,6 +314,11 @@ class ConnectorStore:
                     updated["auth"]["clientId"] = str(fields["client_id"])
                 else:
                     updated["auth"].pop("clientId", None)
+            if "device_flow" in fields and updated["auth"].get("kind") == "oauth":
+                if fields.get("device_flow"):
+                    updated["auth"]["deviceFlow"] = True
+                else:
+                    updated["auth"].pop("deviceFlow", None)
             if "client_secret" in fields:
                 value = fields.get("client_secret")
                 if value:  # a user-configured OAuth client secret, never in the config

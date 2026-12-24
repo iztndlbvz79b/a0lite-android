@@ -8,7 +8,7 @@ import android.content.res.Configuration;
 /**
  * The theme tokens (section E): every color the UI uses, defined once, no hard-coded
  * colors in views. Dark is the default; Settings offer Dark, Light and System plus a
- * "Pure black" switch for dark (#000000, OLED).
+ * Dark uses the original navy background; there is no pure-black mode.
  *
  * The constants are refreshed by refresh(Context) before any view reads them (onCreate,
  * and again when the user changes the theme, which then recreates the activity). Views
@@ -43,6 +43,18 @@ public final class Theme {
     public static int SEND_BG = 0xFF2B2350;     // the circular send button (deep purple well)
     public static int STOP_BG = 0xFF3A1515;     // the same button as STOP (dark red well)
 
+    // Liquid Glass tokens. Text and accent tokens above stay unchanged and contrast-tested;
+    // these translucent fills are only for surfaces, never for body text.
+    public static int GLASS_SURFACE = 0xD81B1B2A;
+    public static int GLASS_SURFACE_STRONG = 0xF21B1B2A;
+    public static int GLASS_WELL = 0xC0131320;
+    public static int GLASS_USER = 0xD9252538;
+    public static int GLASS_BORDER = 0x806A638A;
+    public static int GLASS_HIGHLIGHT = 0x24FFFFFF;
+    public static int GLASS_EDGE = 0x59FFFFFF;
+    public static int GLASS_SCREEN_TOP = 0xB01A1626;
+    public static int GLASS_SCREEN_BOTTOM = 0xB00D0D16;
+
     // Light.
     public static int L_BG = 0xFFFAFAF8;
     public static int L_SURFACE = 0xFFF1F0EE;
@@ -58,10 +70,18 @@ public final class Theme {
     public static int L_WARN = 0xFF8A6D1A;
     public static int L_SEND_BG = 0xFFE4DBFF;
     public static int L_STOP_BG = 0xFFF6DBD8;
+    public static int L_GLASS_SURFACE = 0xD9F1F0EE;
+    public static int L_GLASS_SURFACE_STRONG = 0xFFF1F0EE;
+    public static int L_GLASS_WELL = 0xCCE9E7E3;
+    public static int L_GLASS_USER = 0xFFE5E3DF;
+    public static int L_GLASS_BORDER = 0xFFE5E3DF;
+    public static int L_GLASS_HIGHLIGHT = 0x80FFFFFF;
+    public static int L_GLASS_EDGE = 0x99FFFFFF;
+    public static int L_GLASS_SCREEN_TOP = 0xD9FAFAF8;
+    public static int L_GLASS_SCREEN_BOTTOM = 0xD9F1F0EE;
 
     public static final String PREFS = "ui";
     public static final String PREF_THEME = "theme";        // dark | light | system
-    public static final String PREF_PURE_BLACK = "pure_black";
 
     private Theme() {
     }
@@ -83,10 +103,8 @@ public final class Theme {
 
     /** Loads the tokens for the current setting. Call before views are built or rebuilt. */
     public static void refresh(Context context) {
-        SharedPreferences prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
-        boolean pure = prefs.getBoolean(PREF_PURE_BLACK, false);
         if (isDark(context)) {
-            BG = pure ? 0xFF000000 : 0xFF11111B;
+            BG = 0xFF11111B;
             SURFACE = 0xFF1B1B2A;
             SURFACE_WELL = 0xFF131320;
             USER_BLOCK = 0xFF252538;
@@ -101,6 +119,15 @@ public final class Theme {
             WARN = 0xFFF9E2AF;
             SEND_BG = 0xFF2B2350;
             STOP_BG = 0xFF3A1515;
+            GLASS_SURFACE = 0xD81B1B2A;
+            GLASS_SURFACE_STRONG = 0xF21B1B2A;
+            GLASS_WELL = 0xC0131320;
+            GLASS_USER = 0xD9252538;
+            GLASS_BORDER = 0x806A638A;
+            GLASS_HIGHLIGHT = 0x24FFFFFF;
+            GLASS_EDGE = 0x59FFFFFF;
+            GLASS_SCREEN_TOP = 0xB01A1626;
+            GLASS_SCREEN_BOTTOM = 0xB00D0D16;
         } else {
             BG = L_BG;
             SURFACE = L_SURFACE;
@@ -117,6 +144,15 @@ public final class Theme {
             WARN = L_WARN;
             SEND_BG = L_SEND_BG;
             STOP_BG = L_STOP_BG;
+            GLASS_SURFACE = L_GLASS_SURFACE;
+            GLASS_SURFACE_STRONG = L_GLASS_SURFACE_STRONG;
+            GLASS_WELL = L_GLASS_WELL;
+            GLASS_USER = L_GLASS_USER;
+            GLASS_BORDER = L_GLASS_BORDER;
+            GLASS_HIGHLIGHT = L_GLASS_HIGHLIGHT;
+            GLASS_EDGE = L_GLASS_EDGE;
+            GLASS_SCREEN_TOP = L_GLASS_SCREEN_TOP;
+            GLASS_SCREEN_BOTTOM = L_GLASS_SCREEN_BOTTOM;
         }
     }
 

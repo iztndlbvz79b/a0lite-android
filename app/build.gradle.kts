@@ -34,8 +34,8 @@ android {
         applicationId = "ai.agentzero.a0lite"
         minSdk = 26
         targetSdk = 36
-        versionCode = 72
-        versionName = "0.20.30"
+        versionCode = 77
+        versionName = "0.20.31"
         buildConfigField("String", "CRASH_TOKEN", "\"${crashProps.getProperty("crashToken") ?: ""}\"")
         buildConfigField("String", "CRASH_REPO", "\"${crashProps.getProperty("crashRepo") ?: ""}\"")
         ndk {
@@ -69,9 +69,22 @@ android {
         buildConfig = true
     }
 
+    packaging {
+        jniLibs.useLegacyPackaging = true
+    }
+    androidResources {
+        noCompress += "gz"
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    lint {
+        error += "NewApi"
+        // Existing pre-spike Activity.onBackPressed is retained; it is unrelated to API 26 support.
+        disable += "GestureBackNavigation"
     }
 }
 

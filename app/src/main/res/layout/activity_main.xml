@@ -13,9 +13,15 @@
         <LinearLayout
             android:id="@+id/top_bar"
             android:layout_width="match_parent"
-            android:layout_height="48dp"
+            android:layout_height="56dp"
+            android:layout_marginLeft="12dp"
+            android:layout_marginTop="8dp"
+            android:layout_marginRight="12dp"
+            android:layout_marginBottom="8dp"
             android:orientation="horizontal"
-            android:gravity="center_vertical">
+            android:gravity="center_vertical"
+            android:clipToOutline="true"
+            android:elevation="4dp">
 
             <ImageView
                 android:id="@+id/menu_button"
@@ -35,7 +41,8 @@
                 android:singleLine="true"
                 android:ellipsize="end"
                 android:text="A0 Lite"
-                android:textSize="16sp" />
+                android:textSize="17sp"
+                android:textStyle="bold" />
 
             <ImageView
                 android:id="@+id/new_chat"
@@ -59,7 +66,8 @@
         <View
             android:id="@+id/divider_top"
             android:layout_width="match_parent"
-            android:layout_height="1dp" />
+            android:layout_height="1dp"
+            android:visibility="gone" />
 
         <FrameLayout
             android:layout_width="match_parent"
@@ -71,7 +79,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="match_parent"
                 android:fillViewport="true"
-                android:scrollbars="vertical">
+                android:scrollbars="none">
 
                 <!-- The chat as blocks: one view per segment, cards are real sub-views that
                      fold by visibility, so a toggle can never duplicate text. -->
@@ -83,7 +91,7 @@
                     android:paddingLeft="16dp"
                     android:paddingTop="10dp"
                     android:paddingRight="16dp"
-                    android:paddingBottom="6dp" />
+                    android:paddingBottom="24dp" />
             </ScrollView>
 
             <!-- The empty screen: centered app mark and a short welcome (item 39). -->
@@ -149,23 +157,23 @@
             <TextView
                 android:id="@+id/chip_thinking"
                 android:layout_width="wrap_content"
-                android:layout_height="32dp"
+                android:layout_height="36dp"
                 android:gravity="center_vertical"
-                android:paddingLeft="10dp"
-                android:paddingRight="10dp"
+                android:paddingLeft="14dp"
+                android:paddingRight="14dp"
                 android:text="Default"
-                android:textSize="12sp" />
+                android:textSize="13sp" />
 
             <TextView
                 android:id="@+id/chip_mode"
                 android:layout_width="wrap_content"
-                android:layout_height="32dp"
+                android:layout_height="36dp"
                 android:layout_marginLeft="8dp"
                 android:gravity="center_vertical"
-                android:paddingLeft="10dp"
-                android:paddingRight="10dp"
+                android:paddingLeft="14dp"
+                android:paddingRight="14dp"
                 android:text="Build"
-                android:textSize="12sp" />
+                android:textSize="13sp" />
 
             <TextView
                 android:id="@+id/work_indicator"
@@ -185,13 +193,15 @@
             android:layout_height="wrap_content"
             android:layout_marginLeft="12dp"
             android:layout_marginRight="12dp"
-            android:layout_marginTop="4dp"
-            android:layout_marginBottom="8dp"
+            android:layout_marginTop="6dp"
+            android:layout_marginBottom="10dp"
             android:orientation="vertical"
-            android:paddingLeft="6dp"
-            android:paddingTop="6dp"
-            android:paddingRight="6dp"
-            android:paddingBottom="6dp">
+            android:paddingLeft="8dp"
+            android:paddingTop="8dp"
+            android:paddingRight="8dp"
+            android:paddingBottom="8dp"
+            android:clipToOutline="true"
+            android:elevation="4dp">
 
             <HorizontalScrollView
                 android:id="@+id/attach_scroll"
@@ -240,7 +250,7 @@
                     android:paddingTop="10dp"
                     android:paddingBottom="10dp"
                     android:background="@null"
-                    android:textSize="16sp" />
+                    android:textSize="17sp" />
 
                 <FrameLayout
                     android:layout_width="40dp"
@@ -270,8 +280,10 @@
         android:id="@+id/drawer"
         android:layout_width="280dp"
         android:layout_height="match_parent"
+        android:layout_margin="12dp"
         android:orientation="vertical"
-        android:translationX="-280dp"
+        android:translationX="-304dp"
+        android:clipToOutline="true"
         android:elevation="8dp">
 
         <Button
@@ -302,7 +314,7 @@
             android:layout_height="0dp"
             android:layout_weight="1"
             android:fillViewport="true"
-            android:scrollbars="vertical">
+            android:scrollbars="none">
 
             <!-- Everything below the pinned header scrolls as one column: the chat list,
                  then the nav rows. On a short landscape screen the nav rows stay reachable. -->
@@ -449,7 +461,7 @@
             android:layout_height="0dp"
             android:layout_weight="1"
             android:fillViewport="true"
-            android:scrollbars="vertical">
+            android:scrollbars="none">
 
             <LinearLayout
                 android:id="@+id/skill_list"
@@ -582,7 +594,7 @@
             android:id="@+id/divider_settings"
             style="@style/PageDivider" />
 
-        <ScrollView
+        <ScrollView android:scrollbars="none"
             android:layout_width="match_parent"
             android:layout_height="0dp"
             android:layout_weight="1">
@@ -676,7 +688,7 @@
             android:id="@+id/divider_connectors"
             style="@style/PageDivider" />
 
-        <ScrollView
+        <ScrollView android:scrollbars="none"
             android:layout_width="match_parent"
             android:layout_height="0dp"
             android:layout_weight="1">
@@ -761,7 +773,7 @@
             android:layout_height="0dp"
             android:layout_weight="1"
             android:fillViewport="true"
-            android:scrollbars="vertical">
+            android:scrollbars="none">
 
             <LinearLayout
                 android:id="@+id/library_list"
@@ -802,7 +814,7 @@
             android:id="@+id/divider_tools"
             style="@style/PageDivider" />
 
-        <ScrollView
+        <ScrollView android:scrollbars="none"
             android:layout_width="match_parent"
             android:layout_height="0dp"
             android:layout_weight="1">
@@ -887,7 +899,7 @@
             android:layout_height="0dp"
             android:layout_weight="1"
             android:fillViewport="true"
-            android:scrollbars="vertical">
+            android:scrollbars="none">
 
             <TextView
                 android:id="@+id/terminal_output"
@@ -1058,7 +1070,8 @@
             android:layout_width="match_parent"
             android:layout_height="0dp"
             android:layout_weight="1"
-            android:fillViewport="true">
+            android:fillViewport="true"
+            android:scrollbars="none">
             <LinearLayout
                 android:id="@+id/freellmapi_content"
                 android:layout_width="match_parent"

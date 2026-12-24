@@ -29,7 +29,8 @@ REQUIRED_KEYS = {"id", "name", "publisher", "description", "endpoint", "auth", "
                  "categories", "featured", "popular", "added", "docs", "version"}
 # v0.18.1: pre-registered OAuth servers (GitHub) carry setup metadata; optional
 # on every entry, validated below when present, pinned on github itself.
-OPTIONAL_KEYS = {"registration", "authAlternatives", "authAlternativesNote", "docsUrl"}
+OPTIONAL_KEYS = {"registration", "deviceFlow", "clientId", "authAlternatives",
+                 "authAlternativesNote", "docsUrl"}
 
 
 def check(name, ok, detail=""):
@@ -57,7 +58,7 @@ def catalog_integrity():
               not (set(c) & OPTIONAL_KEYS) or cid == "github",
               sorted(set(c) & OPTIONAL_KEYS))
         if set(c) & OPTIONAL_KEYS:
-            check(cid + ": registration value", c["registration"] == "pre-registered",
+            check(cid + ": registration value", c["registration"] == "device-flow",
                   c.get("registration"))
             check(cid + ": alternatives list of other known kinds",
                   isinstance(c["authAlternatives"], list) and c["authAlternatives"]
@@ -165,8 +166,7 @@ def helpers():
 
 
 def github_pre_registered():
-    """v0.18.1: GitHub does not support dynamic client registration; the entry
-    must say so and offer the personal-access-token fallback."""
+    """GitHub uses its public-client device flow and keeps PAT as a fallback."""
     gh = catalog.get("github")
     check("github entry exists", gh is not None)
     if gh is None:
@@ -174,18 +174,20 @@ def github_pre_registered():
     check("github still oauth", gh["auth"] == "oauth", gh["auth"])
     check("github endpoint unchanged", gh["endpoint"] == "https://api.githubcopilot.com/mcp",
           gh["endpoint"])
-    check("github scopes kept", gh["scopes"] == ["repo", "read:org", "read:user"],
+    check("github scopes kept", gh["scopes"] == ["repo", "workflow", "read:org", "gist", "user"],
           str(gh["scopes"]))
-    check("github registration pre-registered", gh["registration"] == "pre-registered",
+    check("github registration device flow", gh["registration"] == "device-flow",
           gh.get("registration"))
+    check("github device flow and public client id", gh.get("deviceFlow") is True
+          and gh.get("clientId") == "Ov23liowfhgkfS1oNVES", str(gh))
     check("github bearer alternative", "bearer" in gh["authAlternatives"],
           str(gh["authAlternatives"]))
     check("github pat note says personal access token",
           "personal access token" in gh["authAlternativesNote"].lower(),
           gh["authAlternativesNote"])
-    check("github docs url is the oauth app guide",
+    check("github docs url is the device flow guide",
           gh["docsUrl"] == "https://docs.github.com/en/apps/oauth-apps"
-          "/building-oauth-apps/creating-an-oauth-app", gh["docsUrl"])
+          "/building-oauth-apps/authorizing-oauth-apps#device-flow", gh["docsUrl"])
 
 
 # --- The update bridge passes the new OAuth fields through ------------------------------------------

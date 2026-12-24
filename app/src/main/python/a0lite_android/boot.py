@@ -519,6 +519,36 @@ def connectors_oauth_status(cid) -> str:
         return '{"ok": false, "error": "%s"}' % str(e).replace('"', "'")
 
 
+def connectors_oauth_poll(state) -> str:
+    """Poll a GitHub device grant; only safe status and account metadata leave Python."""
+    try:
+        from extensions import android_connectors as ac
+
+        return json.dumps(ac.connectors_oauth_poll(str(state)))
+    except Exception as e:
+        return '{"ok": false, "error": "%s"}' % str(e).replace('"', "'")
+
+
+def connectors_oauth_cancel(state) -> str:
+    """Cancel a dismissed GitHub device grant."""
+    try:
+        from extensions import android_connectors as ac
+
+        return json.dumps(ac.connectors_oauth_cancel(str(state)))
+    except Exception as e:
+        return '{"ok": false, "error": "%s"}' % str(e).replace('"', "'")
+
+
+def connectors_oauth_disconnect(cid) -> str:
+    """Revoke GitHub authorization without deleting the installed connector."""
+    try:
+        from extensions import android_connectors as ac
+
+        return json.dumps(ac.connectors_oauth_disconnect(str(cid)))
+    except Exception as e:
+        return '{"ok": false, "error": "%s"}' % str(e).replace('"', "'")
+
+
 # --- Settings > Tools and the Memory screen (stage K) -------------------------------------------------
 
 
@@ -1062,6 +1092,7 @@ JAVA_SURFACE = ("submit", "start", "reattach", "chat_busy", "new_chat", "set_thi
                 "connectors_test", "connectors_test_stored", "connectors_refresh", "connectors_answer",
                 "connectors_library", "connectors_library_detail", "connectors_install",
                 "connectors_oauth_start", "connectors_oauth_callback", "connectors_oauth_status",
+                "connectors_oauth_poll", "connectors_oauth_cancel", "connectors_oauth_disconnect",
                 "connectors_oauth_credentials",
                 "tools_overview", "tools_set_enabled", "tools_set_permission", "tools_search_config",
                 "tools_search_key", "memory_files", "memory_read", "memory_write",

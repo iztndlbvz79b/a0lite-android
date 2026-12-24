@@ -23,13 +23,93 @@ import time
 from pathlib import Path
 
 from a0lite_android import bridge
-from core import paths
+from core import paths, ui
 from core.extensions import after, before, wrap
 
 _OPEN = object()  # a dialog nobody completed yet
 MENU_ROWS = 20  # rows of a choice menu shown at once, as the terminal does
 
 _loop: asyncio.AbstractEventLoop | None = None  # the session's loop, for the app's other threads
+_terminal_fallback_noted = False
+
+
+def _terminal_engine():
+    """Return the Java TerminalEngine when the Android bridge is present."""
+    try:
+        from java import jclass
+        return jclass("ai.agentzero.a0lite.TerminalEngine").active()
+    except Exception:
+        return None
+
+
+class _EngineShell:
+    """Persistent shell facade backed by TerminalEngine's proot command bridge."""
+
+    def __init__(self, engine):
+        self.engine = engine
+        self.raw = self.pending = self.text = ""
+        self.busy, self.status, self.code = False, "0", None
+        self.turn = asyncio.Lock()
+        self.started = True
+        self.background = False
+        self.command, self.since = "", 0.0
+        self.cwd = "/root/workspace"
+        self._closed = False
+
+    def process_alive(self) -> bool:
+        try:
+            return bool(self.engine.agentRunning())
+        except Exception:
+            return False
+
+    def absorb(self) -> bool:
+        try:
+            state = json.loads(str(self.engine.pollAgent()))
+        except Exception as exc:
+            self.raw += f"[Terminal bridge failed: {type(exc).__name__}: {exc}]\n"
+            state = {"running": False, "exit": 127, "cwd": self.cwd}
+        output = str(state.get("output") or "")
+        if output:
+            self.raw += output
+        self.cwd = str(state.get("cwd") or self.cwd)
+        if self.busy and not bool(state.get("running")):
+            self.code = int(state.get("exit") if state.get("exit") is not None else -1)
+            self.status = str(self.code)
+            self.busy = False
+        came, self.raw = self.raw, ""
+        *lines, self.pending = (self.pending + came).split("\n")
+        from extensions import tools, terminal
+
+        self.text = terminal.shorten(self.text + "".join(terminal.clean(line) + "\n" for line in lines))
+        if len(self.pending) > tools.LIMIT:
+            self.pending = terminal.shorten(self.pending)
+        return bool(came)
+
+    def run(self, command: str) -> None:
+        self.command = command
+        if not self.engine.beginAgent(command, self.cwd, 600_000):
+            try:
+                reason = str(self.engine.readinessReason() or "unknown")
+            except Exception as exc:
+                reason = "bridge error: " + type(exc).__name__ + ": " + str(exc)
+            self.raw += "Terminal not ready (" + reason + ")\n"
+
+    def send(self, text: str) -> None:
+        try:
+            self.engine.inputAgent(text)
+        except Exception:
+            pass
+
+    def exited(self) -> int | None:
+        self.absorb()
+        return self.code if self.code is not None and not self.busy else None
+
+    def close(self) -> None:
+        self._closed = True
+        try:
+            self.engine.closeAgent()
+        except Exception:
+            pass
 
 
 @before("core.kernel.run", order=99)  # anything that runs, runs on the loop the session lives on
@@ -391,6 +471,23 @@ def android_shell(call, proceed):
     """
     from extensions import terminal
 
+    engine = _terminal_engine()
+    if engine is not None:
+        try:
+            if bool(engine.backendSelected()):
+                engine.refreshState()
+                if bool(engine.isReady()):
+                    return _EngineShell(engine)
+                global _terminal_fallback_noted
+                if not _terminal_fallback_noted:
+                    reason = str(engine.readinessReason() or "unknown")
+                    bridge.note("Terminal not ready (" + reason + "), using the sandbox. Set up Terminal, then Retry the command.")
+                    _terminal_fallback_noted = True
+        except Exception as exc:
+            if not _terminal_fallback_noted:
+                bridge.note("Terminal not ready (bridge error: " + type(exc).__name__ + ": " + str(exc) + "), using the sandbox. Set up Terminal, then Retry the command.")
+                _terminal_fallback_noted = True
+
     for number, shell in list(terminal.shells.items()):  # a shell that is gone only holds its number
         if shell.exited() is not None:
             shell.close()
@@ -655,7 +752,8 @@ def android_env(call) -> None:
     lines.append("- Installed skills, if any, are listed in the <skills> section; read a skill's SKILL.md (path there) when it is relevant.")
     lines += [f"- Skills are installed under {home}/.agents/skills, one folder per skill with a SKILL.md (front matter: name, description); disabled skills wait in {home}/.agents/skills-off. Add or edit SKILL.md files there when the user asks, and tell them to switch tabs if they want to see the change.",
               "- $A0LITE is this installation's folder, $A0LITE_SESSION the session folder.",
-              "- Slash commands (/model, /provider, ...) are typed in the chat input by the user; they cannot be run from the terminal."]
+              "- Slash commands (/model, /provider, ...) are typed in the chat input by the user; they cannot be run from the terminal.",
+              "- Loopback HTTP servers on this device are reachable from the terminal (curl http://127.0.0.1:PORT/ works); web_fetch is HTTPS-only and refuses private/local URLs by design."]
     call.result["android"] = "\n".join(lines)
 
 
@@ -1081,8 +1179,11 @@ def new_chat() -> None:
 
 @before("core.kernel.handle")
 def keep_app_commands(call) -> None:
-    """`/clear` and `/new` replace the process upstream (os.execve), which would kill the app:
-    the + button and the app's own handling do the same job, so they are answered here instead."""
+    """Keep process-replacing commands out of Android's in-process session.
+
+    `/clear` and `/new` have app-side handling. `/resume` uses the archive instead of
+    `chat.load`/`os.execve`, which would replace the Python process and lose the app session.
+    """
     first = str(call.args[0]).strip().split(" ")[0].lower() if call.args else ""
     if first in ("/clear", "/new"):
         call.result = None
@@ -1090,6 +1191,23 @@ def keep_app_commands(call) -> None:
     elif first == "/reload":
         call.result = None
         ui.write("/reload would restart the whole process, which an app cannot do. Close and reopen the app instead.\n", True)
+    elif first == "/resume":
+        call.result = None
+        parts = str(call.args[0]).strip().split()
+        if len(parts) != 2:
+            ui.write("Use the drawer to choose a saved chat, or type /resume <id>.\n")
+            return
+        try:
+            from extensions.android_history import history_open
+
+            result = json.loads(history_open(parts[1]))
+            if result.get("ok"):
+                ui.write(f"Resuming chat {parts[1]}...\n")
+            else:
+                ui.write("Could not resume that chat: "
+                         + str(result.get("error") or "unknown error") + "\n", True)
+        except Exception as e:
+            ui.write(f"Could not resume that chat: {e}\n", True)
 
 
 # --- What a tool call is as a card: it starts, streams, and ends -----------------------------------

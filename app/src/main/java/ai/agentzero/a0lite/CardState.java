@@ -40,6 +40,19 @@ public class CardState {
         return "thinking".equals(tool);
     }
 
+    /** Whether the header's copy menu has a real command or output to copy. */
+    public boolean hasCommand() {
+        return command != null && !command.trim().isEmpty();
+    }
+
+    public boolean hasOutput() {
+        return !thinking() && output != null && !output.trim().isEmpty();
+    }
+
+    public boolean canCopy() {
+        return !thinking() && (hasCommand() || hasOutput());
+    }
+
     /** Whether the body shows: open, or still streaming. */
     public boolean bodyVisible() {
         return expanded || running();
@@ -79,6 +92,9 @@ public class CardState {
         }
         String first = command == null ? "" : command.split("\n", 2)[0].trim();
         String shown = first.length() > 60 ? first.substring(0, 60) + "…" : first;
+        if ("bash".equals(tool)) {
+            return "Runs in Terminal: " + shown;
+        }
         return (terminal() ? "$ " : "") + shown;
     }
 

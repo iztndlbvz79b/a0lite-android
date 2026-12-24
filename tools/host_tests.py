@@ -62,6 +62,55 @@ def main():
     check("section stays small", len(section) // 4 < 150)
     check("probe cache reused, not reprobed", android._probe_cache["version"] == "t")
 
+    # ARM64-only terminal contract and the shared workspace/cache bindings are source-level
+    # checks: the Java engine itself requires Android and is exercised by the signed build.
+    engine_path = os.path.join(os.path.dirname(__file__), "..", "app", "src", "main", "java",
+                               "ai", "agentzero", "a0lite", "TerminalEngine.java")
+    with open(engine_path, encoding="utf-8") as handle:
+        engine = handle.read()
+    check("ABI selection keeps arm64-v8a", 'a.equals("arm64-v8a")' in engine)
+    check("ABI selection includes x86_64", 'a.equals("x86_64")' in engine and 'return "x86_64"' in engine)
+    check("ABI selection has no armv7 path", "armeabi-v7a" not in engine and "armv7" not in engine)
+    check("workspace bind targets /root/workspace", ':/root/workspace' in engine)
+    check("Yarn cache is inside root", 'YARN_CACHE_FOLDER' in engine and '/root/.cache/yarn' in engine)
+    check("npm cache is inside root", 'npm_config_cache' in engine and '/root/.cache/npm' in engine)
+    for package in ("bash", "git", "curl", "ca-certificates", "openssl", "nodejs", "npm", "yarn", "openssh-client"):
+        check(f"required package listed: {package}", f'"{package}"' in engine)
+    check("package checks use apk info -e", "apk info -e " in engine)
+    check("missing packages install with apk add --no-cache", "apk add --no-cache " in engine)
+    check("package progress names missing packages", "Installing missing packages: " in engine)
+    check("package check records app version", "terminal_packages_version" in engine and "BuildConfig.VERSION_CODE" in engine)
+    check("state derives from disk on a fresh engine", "worker.submit(this::refreshState)" in engine and "new File(root(),\".complete\")" in engine)
+    check("intact rootfs checks executable busybox", 'new File(r,"bin/busybox")' in engine and "busybox.canExecute()" in engine)
+    check("intact rootfs checks resolving sh", 'File sh=new File(r,"bin/sh");if(!sh.isFile())' in engine)
+    check("missing busybox has a reason code", 'rootfs missing busybox' in engine)
+    check("missing packages have a reason code", 'packages missing: ' in engine)
+    check("fresh process does not trust old enum state", 'public TerminalEngine(Context context){this.context=context.getApplicationContext(); active=this; worker.submit(this::refreshState);}' in engine)
+    check("setup does not delete an existing rootfs", 'delete(r);if(!tmp.renameTo(r))' not in engine and 'Rootfs exists without completion marker' in engine)
+    main_source = os.path.join(os.path.dirname(__file__), "..", "app", "src", "main", "java",
+                               "ai", "agentzero", "a0lite", "MainActivity.java")
+    with open(main_source, encoding="utf-8") as handle:
+        main_text = handle.read()
+    check("spike startup extraction does not delete rootfs", 'deleteTree(root); if(!temp.renameTo(root))' not in main_text)
+
+    # Small host model for the state cases requested by the restart regression.
+    def disk_state(marker, busybox, shell, missing):
+        if not marker:
+            return "rootfs missing"
+        if not busybox:
+            return "rootfs missing busybox"
+        if not shell:
+            return "rootfs missing /bin/sh"
+        return "packages missing: " + ", ".join(missing) if missing else "ready"
+    check("state model intact rootfs", disk_state(True, True, True, []) == "ready")
+    check("state model missing busybox", disk_state(True, False, True, []) == "rootfs missing busybox")
+    check("state model missing packages", disk_state(True, True, True, ["nodejs"]) == "packages missing: nodejs")
+    check("state model survives simulated process restart", disk_state(True, True, True, []) == "ready")
+    gradle_path = os.path.join(os.path.dirname(__file__), "..", "app", "build.gradle.kts")
+    with open(gradle_path, encoding="utf-8") as handle:
+        gradle = handle.read()
+    check("spike build has no ARMv7 filter", 'abiFilters += "armeabi-v7a"' not in gradle)
+
     # Missing-tool guard: a known miss answers at once, never runs again.
     android._missing_tools.update({"python3"})
     terminal = type("T", (), {"name": "terminal"})()

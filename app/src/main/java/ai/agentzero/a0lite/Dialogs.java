@@ -16,7 +16,7 @@ import android.view.Window;
  * with no border, which made the picker, form and confirm dialogs read as black boxes
  * beside the app's rounded surface cards. The panel is painted from the live Theme
  * tokens (surface fill, 1dp border, 20dp radius, inset from the screen edges) so Dark,
- * Light and Pure black all match.
+ * Light and dark navy all match.
  *
  * It also carries a debug-build guard for the bug that broke the thinking sheet: an
  * AlertDialog built with both a message and a list renders only the message on many
@@ -39,14 +39,25 @@ public final class Dialogs {
             return;
         }
         Window window = dialog.getWindow();
-        float density = window.getDecorView().getResources().getDisplayMetrics().density;
-        GradientDrawable panel = new GradientDrawable();
-        panel.setColor(Theme.SURFACE);
-        panel.setCornerRadius(Math.round(20 * density));
-        panel.setStroke(Math.max(1, Math.round(density)), Theme.BORDER);
-        int side = Math.round(16 * density);
-        int edge = Math.round(24 * density);
+        Context context = dialog.getContext();
+        GradientDrawable panel = Glass.surface(context, 24, true);
+        int side = Glass.dp(context, 16);
+        int edge = Glass.dp(context, 24);
         window.setBackgroundDrawable(new InsetDrawable(panel, side, edge, side, edge));
+        Glass.windowBlur(window, true);
+        Glass.hideScrollbars(window.getDecorView());
+        for (int id : new int[]{android.R.id.button1, android.R.id.button2, android.R.id.button3}) {
+            android.view.View raw = dialog.findViewById(id);
+            if (raw instanceof android.widget.Button) {
+                android.widget.Button button = (android.widget.Button) raw;
+                button.setBackground(id == android.R.id.button1
+                        ? Glass.accent(context, 22) : Glass.surface(context, 22));
+                button.setTextColor(Theme.ACCENT);
+                button.setAllCaps(false);
+                button.setMinHeight(Glass.dp(context, 44));
+                button.setElevation(Glass.dp(context, 2));
+            }
+        }
     }
 
     /** A builder whose dialogs get the app panel, whether shown directly or built then shown. */
@@ -99,10 +110,7 @@ public final class Dialogs {
         field.setSingleLine(true);
         float density = context.getResources().getDisplayMetrics().density;
         int pad = Math.round(16 * density);
-        GradientDrawable well = new GradientDrawable();
-        well.setColor(Theme.SURFACE_WELL);
-        well.setCornerRadius(Math.round(6 * density));
-        well.setStroke(Math.max(1, Math.round(density)), Theme.BORDER);
+        GradientDrawable well = Glass.well(context, 16);
         field.setBackground(well);
         field.setPadding(pad, pad / 2, pad, pad / 2);
         field.setTextColor(Theme.TEXT);

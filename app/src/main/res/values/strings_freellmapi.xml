@@ -1,19 +1,20 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="freellmapi_guide_title">FreeLLMAPI guide</string>
-    <string name="freellmapi_guide_intro">FreeLLMAPI is one OpenAI-compatible endpoint that pools free LLM providers and fails over when a provider is unavailable.</string>
-    <string name="freellmapi_guide_diagram">This app  -&gt; your FreeLLMAPI router  -&gt; free LLM providers</string>
+    <string name="freellmapi_guide_title">FreeLLMAPI (Experimental) guide</string>
+    <string name="freellmapi_guide_intro">FreeLLMAPI (Experimental) is one OpenAI-compatible endpoint that pools free LLM providers and fails over when a provider is unavailable.</string>
+    <string name="freellmapi_experimental_note">Experimental: may be unreliable; prompts go to a third-party router/provider.</string>
+    <string name="freellmapi_guide_diagram">This app  -&gt; your FreeLLMAPI (Experimental) router  -&gt; free LLM providers</string>
     <string name="freellmapi_guide_where_title">Where to run the router</string>
-    <string name="freellmapi_guide_where_text">Run it on a PC or server with Docker using the FreeLLMAPI project, or run it on the phone with Termux. The router documentation and source are at https://github.com/tashfeenahmed/freellmapi.</string>
+    <string name="freellmapi_guide_where_text">Run it on a PC or server with Docker using the FreeLLMAPI (Experimental) project, or run it on the phone with Termux. The router documentation and source are at https://github.com/tashfeenahmed/freellmapi.</string>
     <string name="freellmapi_guide_localhost">On Android, localhost means the phone itself. A router on another computer needs that computer LAN IP address, or an HTTPS URL. Android allows the built-in HTTP default for localhost; remote HTTP endpoints are rejected so the token is not sent in clear text.</string>
     <string name="freellmapi_guide_token_title">Unified token and provider keys</string>
-    <string name="freellmapi_guide_token_text">Copy the unified token from the router dashboard into FreeLLMAPI settings. Add provider API keys in the router dashboard. A0 Lite stores the unified token privately and masks it after saving.</string>
+    <string name="freellmapi_guide_token_text">Copy the unified token from the router dashboard into FreeLLMAPI (Experimental) settings. Add provider API keys in the router dashboard. A0 Lite stores the unified token privately and masks it after saving.</string>
     <string name="freellmapi_guide_models_title">Models and automatic routing</string>
     <string name="freellmapi_guide_models_text">Choose a model returned by the router. When listed by your router, freellmapi/auto lets it choose a healthy provider and freellmapi/auto-smart gives it more room to choose for quality, so it can be slower.</string>
     <string name="freellmapi_guide_images_title">Image generation</string>
-    <string name="freellmapi_guide_images_text">Image generation follows the provider capabilities reported by the active gateway. If FreeLLMAPI does not expose a compatible image endpoint, A0 Lite explains that you must switch to an image-capable provider.</string>
+    <string name="freellmapi_guide_images_text">Image generation follows the provider capabilities reported by the active gateway. If FreeLLMAPI (Experimental) does not expose a compatible image endpoint, A0 Lite explains that you must switch to an image-capable provider.</string>
     <string name="freellmapi_guide_faq_title">Troubleshooting</string>
-    <string name="freellmapi_guide_faq">Invalid key: copy the unified token again and save it in the router dashboard and A0 Lite.  Cannot reach host: check that the router is running, the phone can reach the LAN address, and a remote URL uses HTTPS.  Empty model list: test the router dashboard, add provider keys there, then refresh models in A0 Lite.  Rate limit or 429: wait and retry; FreeLLMAPI can fail over only when another healthy route is available.  Slow replies: try a faster model or the auto profile and check the router health.</string>
+    <string name="freellmapi_guide_faq">Invalid key: copy the unified token again and save it in the router dashboard and A0 Lite.  Cannot reach host: check that the router is running, the phone can reach the LAN address, and a remote URL uses HTTPS.  Empty model list: test the router dashboard, add provider keys there, then refresh models in A0 Lite.  Rate limit or 429: wait and retry; FreeLLMAPI (Experimental) can fail over only when another healthy route is available.  Slow replies: try a faster model or the auto profile and check the router health.</string>
     <string name="freellmapi_guide_checklist_title">Setup checklist</string>
     <string name="freellmapi_guide_check_endpoint">Router endpoint configured</string>
     <string name="freellmapi_guide_check_token">Unified token saved</string>

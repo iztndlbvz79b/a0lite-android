@@ -142,8 +142,8 @@ class GatewayRequestsTest(unittest.TestCase):
     def test_freellmapi_preset_discovers_models_with_bearer_and_rejects_remote_http(self):
         config.settings = {"providers": {
             "freellmapi": {
-                "title": "FreeLLMAPI",
-                "description": "Self-hosted OpenAI-compatible router with automatic failover",
+                "title": "FreeLLMAPI (Experimental)",
+                "description": "Experimental: may be unreliable; prompts go to a third-party router/provider. Self-hosted OpenAI-compatible router with automatic failover",
                 "url": self.url,
                 "ask": ["url"],
             }

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Host checks for the dedicated FreeLLMAPI screen and its shared provider rules."""
+"""Host checks for the dedicated FreeLLMAPI (Experimental) screen and its shared provider rules."""
 
 import json
 from pathlib import Path
@@ -29,6 +29,15 @@ class FreeLLMApiTabTest(unittest.TestCase):
         self.assertEqual(provider["ask"], ["url"])
         self.assertNotIn("key", provider)
 
+    def test_experimental_label_and_warning_preserve_default(self):
+        provider = self.config["providers"]["freellmapi"]
+        self.assertEqual(provider["title"], "FreeLLMAPI (Experimental)")
+        self.assertIn("may be unreliable", provider["description"])
+        self.assertIn("third-party", provider["description"])
+        self.assertNotEqual(self.config.get("provider"), "freellmapi")
+        self.assertIn("freellmapi_experimental_note", self.layout)
+        self.assertIn("freellmapi_experimental_note", self.guide)
+
     def test_url_normalization_matches_the_shared_gateway_rules(self):
         for suffix in ("/", "/models", "/chat/completions", "/responses", "/messages"):
             self.assertEqual(llm.gateway_url("https://router.example/v1" + suffix),
@@ -48,7 +57,7 @@ class FreeLLMApiTabTest(unittest.TestCase):
         self.assertEqual(llm.clean_key("abc 123"), "abc 123")
 
     def test_auth_error_classification_is_actionable_and_secret_free(self):
-        error = llm.AuthenticationError(SimpleNamespace(name="FreeLLMAPI"), 401,
+        error = llm.AuthenticationError(SimpleNamespace(name="FreeLLMAPI (Experimental)"), 401,
                                         '{"code":"INVALID_API_KEY","message":"secret"}')
         self.assertIn("401", str(error))
         self.assertIn("INVALID_API_KEY", str(error))

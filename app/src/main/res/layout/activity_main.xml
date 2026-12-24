@@ -416,7 +416,7 @@
                     <TextView
                         android:id="@+id/nav_freellmapi"
                         style="@style/DrawerRow"
-                        android:text="FreeLLMAPI" />
+                        android:text="FreeLLMAPI (Experimental)" />
 
                     <TextView
                         android:id="@+id/nav_about"
@@ -1063,7 +1063,7 @@
                 android:contentDescription="Back to the chat" />
             <TextView
                 style="@style/PageTitle"
-                android:text="FreeLLMAPI" />
+                android:text="FreeLLMAPI (Experimental)" />
         </LinearLayout>
         <View style="@style/PageDivider" />
         <ScrollView
@@ -1078,6 +1078,14 @@
                 android:layout_height="wrap_content"
                 android:orientation="vertical"
                 android:padding="8dp">
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="@string/freellmapi_experimental_note"
+                    android:textSize="13sp"
+                    android:padding="12dp"
+                    android:layout_marginBottom="10dp"
+                    android:background="@drawable/bg_card" />
                 <LinearLayout
                     android:id="@+id/freellmapi_status_card"
                     android:layout_width="match_parent"
@@ -1092,7 +1100,7 @@
                     android:text="Not connected"
                     android:textSize="14sp"
                     android:padding="12dp"
-                    android:contentDescription="FreeLLMAPI connection status" />
+                    android:contentDescription="FreeLLMAPI (Experimental) connection status" />
                     <TextView
                     android:id="@+id/freellmapi_models_status"
                     android:layout_width="match_parent"
@@ -1124,7 +1132,7 @@
                     android:inputType="textUri"
                     android:singleLine="true"
                     android:textSize="14sp"
-                    android:contentDescription="FreeLLMAPI router endpoint" />
+                    android:contentDescription="FreeLLMAPI (Experimental) router endpoint" />
                 <EditText
                     android:id="@+id/freellmapi_token"
                     android:layout_width="match_parent"
@@ -1133,13 +1141,13 @@
                     android:inputType="textPassword"
                     android:singleLine="true"
                     android:textSize="14sp"
-                    android:contentDescription="FreeLLMAPI unified token, masked" />
+                    android:contentDescription="FreeLLMAPI (Experimental) unified token, masked" />
                 <RadioGroup
                     android:id="@+id/freellmapi_auth"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:orientation="horizontal"
-                    android:contentDescription="FreeLLMAPI authentication method">
+                    android:contentDescription="FreeLLMAPI (Experimental) authentication method">
                     <RadioButton android:id="@+id/freellmapi_auth_bearer" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Bearer" />
                     <RadioButton android:id="@+id/freellmapi_auth_xapi" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="x-api-key" />
                     <RadioButton android:id="@+id/freellmapi_auth_apikey" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="api-key" />
@@ -1152,10 +1160,10 @@
                     <Button android:id="@+id/freellmapi_mode_wifi" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Router on the same Wi-Fi" android:contentDescription="Router on the same Wi-Fi" />
                     <Button android:id="@+id/freellmapi_mode_online" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Online HTTPS router" android:contentDescription="Online HTTPS router" />
                 </LinearLayout>
-                <Button android:id="@+id/freellmapi_save" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Test and save settings" android:contentDescription="Test and save FreeLLMAPI settings" />
-                <Button android:id="@+id/freellmapi_test" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Test connection" android:contentDescription="Test FreeLLMAPI connection" />
-                <Button android:id="@+id/freellmapi_message_test" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Send test message" android:contentDescription="Send a FreeLLMAPI test message" />
-                <Button android:id="@+id/freellmapi_guide" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Open FreeLLMAPI guide" android:contentDescription="Open the FreeLLMAPI setup guide" />
+                <Button android:id="@+id/freellmapi_save" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Test and save settings" android:contentDescription="Test and save FreeLLMAPI (Experimental) settings" />
+                <Button android:id="@+id/freellmapi_test" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Test connection" android:contentDescription="Test FreeLLMAPI (Experimental) connection" />
+                <Button android:id="@+id/freellmapi_message_test" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Send test message" android:contentDescription="Send a FreeLLMAPI (Experimental) test message" />
+                <Button android:id="@+id/freellmapi_guide" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Open FreeLLMAPI (Experimental) guide" android:contentDescription="Open the FreeLLMAPI (Experimental) setup guide" />
                 </LinearLayout>
                 <LinearLayout
                     android:id="@+id/freellmapi_models_card"
@@ -1172,7 +1180,7 @@
                         android:textSize="15sp"
                         android:textStyle="bold"
                         android:paddingBottom="4dp" />
-                    <EditText android:id="@+id/freellmapi_search" android:layout_width="match_parent" android:layout_height="wrap_content" android:hint="Search models" android:singleLine="true" android:textSize="14sp" android:contentDescription="Search FreeLLMAPI models" />
+                    <EditText android:id="@+id/freellmapi_search" android:layout_width="match_parent" android:layout_height="wrap_content" android:hint="Search models" android:singleLine="true" android:textSize="14sp" android:contentDescription="Search FreeLLMAPI (Experimental) models" />
                     <LinearLayout android:id="@+id/freellmapi_models" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" />
                 </LinearLayout>
             </LinearLayout>

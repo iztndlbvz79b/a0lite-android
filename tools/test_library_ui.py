@@ -320,22 +320,22 @@ def part_android_trust_startup():
 
 
 def part_freellmapi_provider():
-    """FreeLLMAPI is a first-class preset and uses the generic provider UI path."""
+    """FreeLLMAPI (Experimental) is a first-class preset and uses the generic provider UI path."""
     provider_config = json.loads(read("app/src/main/python/a0lite/config.json"))["providers"]["freellmapi"]
-    check("FreeLLMAPI preset is declared", provider_config.get("title") == "FreeLLMAPI")
-    check("FreeLLMAPI defaults to the local router",
+    check("FreeLLMAPI (Experimental) preset is declared", provider_config.get("title") == "FreeLLMAPI (Experimental)")
+    check("FreeLLMAPI (Experimental) defaults to the local router",
           provider_config.get("url") == "http://localhost:3001/v1")
-    check("FreeLLMAPI asks for a configurable endpoint",
+    check("FreeLLMAPI (Experimental) asks for a configurable endpoint",
           provider_config.get("ask") == ["url"])
-    check("FreeLLMAPI advertises server-side routing and failover",
+    check("FreeLLMAPI (Experimental) advertises server-side routing and failover",
           "automatic failover" in provider_config.get("description", "").lower())
     check("provider settings expose dynamic model discovery",
           'boot.callAttr("models_list", name)' in MAIN
           and 'boot.callAttr("provider_apply", theName, values.toString())' in MAIN)
-    check("FreeLLMAPI save action performs an explicit connection test",
+    check("FreeLLMAPI (Experimental) save action performs an explicit connection test",
           'String saveLabel = "freellmapi".equals(name) ? "Save & test" : "Save"' in MAIN)
-    check("FreeLLMAPI remote HTTP guard is present",
-          "FreeLLMAPI remote endpoints must use https://" in read("app/src/main/python/a0lite_android/boot.py"))
+    check("FreeLLMAPI (Experimental) remote HTTP guard is present",
+          "FreeLLMAPI (Experimental) remote endpoints must use https://" in read("app/src/main/python/a0lite_android/boot.py"))
 
 
 def part_liquid_glass():

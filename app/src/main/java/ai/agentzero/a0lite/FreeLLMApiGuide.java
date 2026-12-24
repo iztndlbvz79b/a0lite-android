@@ -11,7 +11,7 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
-/** The editable, beginner-friendly FreeLLMAPI guide shown from the provider tab. */
+/** The editable, beginner-friendly FreeLLMAPI (Experimental) guide shown from the provider tab. */
 public final class FreeLLMApiGuide {
 
     private FreeLLMApiGuide() {
@@ -31,6 +31,7 @@ public final class FreeLLMApiGuide {
 
         addHeading(context, content, R.string.freellmapi_guide_title);
         addBody(context, content, R.string.freellmapi_guide_intro);
+        addBody(context, content, R.string.freellmapi_experimental_note);
         addDiagram(context, content, R.string.freellmapi_guide_diagram);
         addHeading(context, content, R.string.freellmapi_guide_where_title);
         addBody(context, content, R.string.freellmapi_guide_where_text);

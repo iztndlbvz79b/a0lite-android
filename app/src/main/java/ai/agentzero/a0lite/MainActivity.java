@@ -141,7 +141,7 @@ public class MainActivity extends Activity {
     private TextView aboutText;
     private LinearLayout connectorList;
     private LinearLayout toolsList;
-    private View[] overlayPages = new View[10]; // ... browser, FreeLLMAPI
+    private View[] overlayPages = new View[10]; // ... browser, FreeLLMAPI (Experimental)
     private LinearLayout libraryList;
     private LinearLayout libraryChips;
     private EditText librarySearch;
@@ -1996,7 +1996,7 @@ public class MainActivity extends Activity {
     }
 
     private String validateFreeEndpoint(String endpoint) {
-        if (endpoint == null || endpoint.trim().isEmpty()) return "Enter the FreeLLMAPI router URL.";
+        if (endpoint == null || endpoint.trim().isEmpty()) return "Enter the FreeLLMAPI (Experimental) router URL.";
         try {
             java.net.URI uri = new java.net.URI(endpoint.trim());
             String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(java.util.Locale.US);
@@ -2135,7 +2135,7 @@ public class MainActivity extends Activity {
                 freellmapiToken.setText("");
                 if (!freellmapiTokenLast4.isEmpty()) freellmapiToken.setHint("Saved token: ****" + freellmapiTokenLast4);
                 freellmapiTestCompleted = true;
-                input.setText("FreeLLMAPI connection test: reply with a short confirmation that the router is connected.");
+                input.setText("FreeLLMAPI (Experimental) connection test: reply with a short confirmation that the router is connected.");
                 input.setSelection(input.length());
                 submit();
                     });
@@ -2192,7 +2192,7 @@ public class MainActivity extends Activity {
                 use.setTextSize(TypedValue.COMPLEX_UNIT_SP, FONT_SIZES[fontIndex]);
                 use.setTextColor(TEXT_COLOR());
                 use.setAllCaps(false);
-                use.setContentDescription("Use FreeLLMAPI model " + id);
+                use.setContentDescription("Use FreeLLMAPI (Experimental) model " + id);
                 use.setOnClickListener(v -> selectFreeLLMApiModel(id));
                 freellmapiModels.addView(use, new LinearLayout.LayoutParams(-1, dip(48)));
             }

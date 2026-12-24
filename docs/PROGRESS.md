@@ -452,3 +452,12 @@ MERGE: Preserved the official FreeLLMAPI workspace, markdown tables, OTA signer 
 TESTS: tools/emoji_lint.py PASS; 16 of 18 tools/test_*.py files PASS. The remaining test_android_tools.py Ask-mode timeout and test_plan_allowlist.py checks 33/34 were reproduced unchanged from clean v0.20.30. tools/host_tests.py PASS; :app:lint, :app:assembleDebug and :app:assembleRelease PASS.
 
 NOT RUN HERE (phone checklist): on-device terminal probe, cancel/interrupt, GitHub device-flow UI, and x86_64 terminal runtime. APK signing, signer verification, installation and release publication were intentionally not performed; this merge stopped before Step 5.
+
+## v0.20.32 (versionCode 78) - Mark FreeLLMAPI experimental
+ADD: FreeLLMAPI is labeled Experimental throughout the current provider UI, preset, guide, and related surface tests. The warning explains that it may be unreliable and that prompts go to a third-party router/provider. It is not made the default; the provider ID, order, endpoint, and saved settings are unchanged.
+
+SECURITY: Redacted scans covered source, reachable Git history, and the unsigned and signed APKs. The APK scans reported zero credential candidates. Credential-shaped values in untracked local opencode.json were not packaged or staged; test-only OAuth client-secret literals and code identifiers were reviewed separately.
+
+TESTS: tools/emoji_lint.py and tools/host_tests.py PASS; 16 of 18 tools/test_*.py files PASS. The pre-existing test_android_tools.py Ask-mode timeout (112 passed, 1 skipped, 1 failed) and test_plan_allowlist.py checks 33/34 (2 failures) remain unchanged. :app:lint, :app:assembleDebug, and :app:assembleRelease PASS. The signed APK verifies with the same signer as official v0.20.30 and reports ai.agentzero.a0lite / 78 / 0.20.32 with arm64-v8a, x86_64, and both rootfs archives.
+
+NOT RUN HERE (phone checklist): install v0.20.32, open the FreeLLMAPI tab and guide, confirm the Experimental warning and that the existing default provider is unchanged, then test a local or remote router and a streamed reply on a phone.

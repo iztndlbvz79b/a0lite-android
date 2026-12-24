@@ -45,15 +45,20 @@ SEARCH_MAX = 8  # web_search: max_results at most
 READ_CONCURRENCY = 4  # read-only tools that may run at once
 
 _READONLY = {"file_search", "list_dir", "web_search", "web_fetch", "tool_search"}
-# tools.run classification: reads may run together, writes go one at a time
+# tools.run classification: reads may run together, writes go one at a time.
+# Browser actions share one WebView, so even reads are serialized with the other browser calls.
 _READ_TOOLS = _READONLY | {"bash"}
-_WRITE_TOOLS = {"text_editor", "apply_patch", "memory", "code_execution", "image_generation"}
+_WRITE_TOOLS = {"text_editor", "apply_patch", "memory", "code_execution", "image_generation",
+                "browser_open", "browser_snapshot", "browser_click", "browser_type",
+                "browser_screenshot", "browser_close"}
 _ASK_ONCE = {"bash", "web_fetch", "web_search", "memory"}  # policy: ask once per chat
 _SUBAGENT_ASK = {"bash": "subagent_bash", "apply_patch": "subagent_apply_patch",
                  "terminal": "subagent_terminal"}  # extra tools a subagent may be given: separate grants
 _ASK_KEYS = _ASK_ONCE | set(_SUBAGENT_ASK.values()) | {"image_generation"}
 _PERMISSIONS = ("allow", "ask", "deny")  # Settings > Tools: run freely, show the Allow card, refuse
-_OWN_ASK = {"bash", "web_fetch", "web_search", "memory", "code_execution"}  # ask inside, with their own arguments
+_OWN_ASK = {"bash", "web_fetch", "web_search", "memory", "code_execution",
+            "browser_open", "browser_snapshot", "browser_click", "browser_type",
+            "browser_screenshot", "browser_close"}  # ask inside, with their own arguments
 _CONFIG_DEFAULTS = {  # Settings > Tools: name -> (default on?, one-line description, status)
     "bash": (True, "Run commands in a persistent shell", "ready"),
     "text_editor": (True, "View, create and edit files", "ready"),
@@ -265,6 +270,38 @@ async def ask_once(name: str, arguments: dict, readonly: bool = False) -> bool:
         _pending.pop(request_id, None)
 
 
+async def ask_always(name: str, arguments: dict, readonly: bool = False,
+                     high_risk: bool = True) -> bool:
+    """Ask on every high-risk call, without a per-chat grant.
+
+    This uses the same pending request and answer_permission path as ordinary tool asks,
+    but deliberately ignores allow/ask policy and _allowed_chat. Browser passwords and
+    purchase/login/submit actions must never be silently approved by an earlier call.
+    Fail closed when no approval card can be shown: a headless host must not turn a
+    high-risk browser action into an implicit approval.
+    """
+    if bridge.sink is None:
+        return False
+    request_id = f"tperm{secrets.token_hex(6)}"
+    future: asyncio.Future = asyncio.get_running_loop().create_future()
+    _pending[request_id] = (future, name)
+    try:
+        safe_arguments = json.dumps(arguments or {})[:2000]
+        if high_risk:
+            bridge.permission_request(request_id, "Browser", name, safe_arguments,
+                                      readonly, True)
+        else:
+            bridge.permission_request(request_id, "Browser", name, safe_arguments, readonly)
+        return bool(await asyncio.wait_for(future, PERMISSION_TIMEOUT))
+    except asyncio.TimeoutError:
+        return False
+    except Exception as e:
+        _debug_log(f"browser permission ask failed: {e!r}")
+        return False
+    finally:
+        _pending.pop(request_id, None)
+
+
 def answer_permission(request_id: str, decision: str) -> str:
     """The app's answer to a tool permission card: once / chat / deny (like the connectors')."""
     entry = _pending.get(str(request_id))
@@ -272,8 +309,8 @@ def answer_permission(request_id: str, decision: str) -> str:
         return json.dumps({"ok": False})
     future, name = entry
     said = str(decision)
-    if said == "chat" and _owner(name) != "code_execution":
-        _allowed_chat.add(_grant_key(name))  # the rest of this chat (never for code_execution: it asks every run)
+    if said == "chat" and _owner(name) != "code_execution" and not str(name).startswith("browser_"):
+        _allowed_chat.add(_grant_key(name))  # ordinary tools only; browser high-risk asks every run
     allowed = said in ("once", "chat")
 
     def settle():
@@ -1263,7 +1300,9 @@ def subagent_off(call) -> None:
 
 # memory and web_search are small schemas and often needed; when enabled they stay loaded
 _CORE_TOOLS = {"bash", "text_editor", "apply_patch", "file_search", "list_dir", "web_fetch",
-               "tool_search", "terminal", "memory", "web_search", "subagent"}
+               "tool_search", "terminal", "memory", "web_search", "subagent",
+               "browser_open", "browser_snapshot", "browser_click", "browser_type",
+               "browser_screenshot", "browser_close"}
 _deferred: set[str] = set()  # tools whose schemas the model has not asked for yet
 _loaded: set[str] = set()  # tools tool_search handed over: they stay for the rest of the chat
 
@@ -1360,7 +1399,14 @@ async def concurrency(call, proceed):
 def tools_section(call) -> None:
     from extensions import tools as tools_mod
 
-    names = sorted(name for name in tools_mod.list_tools() if enabled(name) or name == "terminal")
+    try:
+        from extensions import browser as browser_mod
+        browser_on = browser_mod.enabled()
+    except Exception:
+        browser_on = False
+    names = sorted(name for name in tools_mod.list_tools()
+                   if enabled(name) or name == "terminal"
+                   or (name.startswith("browser_") and browser_on))
     if names:
         # the schemas for this request say which tools are sent and which wait behind tool_search
         sent = {(schema.get("function") or {}).get("name", "") for schema in tools_mod.schemas()}

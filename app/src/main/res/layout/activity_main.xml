@@ -1041,6 +1041,14 @@
                 android:textSize="14sp"
                 android:lineSpacingMultiplier="1.2"
                 android:padding="24dp" />
+
+            <!-- Optional service-owned browser-control view. Hidden until a controlled page
+                 is opened from the Browser page; the manual WebView remains independent. -->
+            <FrameLayout
+                android:id="@+id/browser_control_container"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:visibility="gone" />
         </FrameLayout>
     </LinearLayout>
 

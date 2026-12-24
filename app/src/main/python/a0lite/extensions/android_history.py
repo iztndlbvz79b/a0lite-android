@@ -241,6 +241,7 @@ def history_list(query: str = "") -> str:
 
 def _replay(conv: dict) -> None:
     """Paint a saved conversation back into the app's views, in order, cards closed."""
+    replay_tool_names = {}
     for index, message in enumerate(conv.get("messages", [])):
         role, content = message.get("role"), message.get("content")
         if role == "user":
@@ -254,10 +255,22 @@ def _replay(conv: dict) -> None:
             for call in calls:
                 function = call.get("function") or {}
                 key = f"h{index}"
-                bridge.tool_start(key, function.get("name") or "tool", str(function.get("arguments") or "")[:400])
+                name = function.get("name") or "tool"
+                if call.get("id") is not None:
+                    replay_tool_names[str(call.get("id"))] = name
+                if str(name).startswith("browser_"):
+                    from extensions import browser
+                    shown = browser.replay_title(name, function.get("arguments"))
+                else:
+                    shown = str(function.get("arguments") or "")[:400]
+                bridge.tool_start(key, name, shown)
                 bridge.tool_end(key, True, 0.0, "")
         elif role == "tool" and isinstance(content, str):
-            # the result settles the card of the assistant message before it
+            # The result settles the card of the assistant message before it. Never
+            # replay a typed browser value from an older archive into a visible card.
+            tool_name = replay_tool_names.get(str(message.get("tool_call_id") or ""), "")
+            if tool_name == "browser_type":
+                content = "Browser typing completed"
             bridge.tool_end(f"h{max(0, index - 1)}", True, 0.0, content[:2000])
     said_by_index = {row["index"]: row["text"] for row in conv.get("reasoning") or []}
     for index, said in said_by_index.items():
@@ -290,6 +303,14 @@ def history_open(cid: str, summarize: bool = False) -> str:
 
     def job() -> None:
         async def run():
+            from extensions import browser
+
+            # Do not block the session loop in Java, and do not resume into a page owned
+            # by the old chat if destruction failed.
+            closed = await asyncio.to_thread(browser.close)
+            if closed.startswith("Error:"):
+                bridge.note("Could not close the previous browser page: " + closed)
+                return
             agent.restart(saved_messages)  # archives the empty current chat, starts from the archive
             chat_mod.meta.update({"id": conv["id"], "created": conv.get("created", ""),
                                   "resumed": time.strftime("%Y-%m-%d %H:%M:%S")})

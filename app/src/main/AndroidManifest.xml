@@ -31,6 +31,9 @@
             </intent-filter>
         </activity>
         <service android:name=".TerminalService" android:exported="false" android:foregroundServiceType="dataSync" />
+        <!-- Browser control reuses the existing dataSync foreground-service permission.
+             No new permission is required: WebView uses INTERNET and app-private screenshots. -->
+        <service android:name=".BrowserService" android:exported="false" android:foregroundServiceType="dataSync" />
         <!-- Files the agent made and attachments are shared with other apps through this
              provider only: never file:// URIs. No CAMERA permission: the camera INTENT is
              used, which needs none, so nothing is asked of the user. -->

@@ -250,6 +250,10 @@ def tool_start(id: str, tool: str, text: str) -> None:
     """A tool call began: the app draws it as a card, collapsed to its header line."""
     if sink is None:
         return
+    # Browser arguments can contain typed passwords, URL query tokens, or other page
+    # data. Never trust a caller (including history replay) to have sanitized them.
+    if str(tool).startswith("browser_"):
+        text = "Browser action"
     try:
         sink.toolStart(str(id), str(tool), redact(_clean(text)))
     except AttributeError:

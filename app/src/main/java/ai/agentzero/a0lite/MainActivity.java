@@ -206,6 +206,9 @@ public class MainActivity extends Activity {
     private TextView browserEmpty;
     private android.widget.ProgressBar browserProgress;
     private WebView browserView;
+    private android.widget.FrameLayout browserControlContainer;
+    private BrowserController browserController;
+    private String browserControlSummary = "Tap to configure";
     private LinearLayout freellmapiContent;
     private EditText freellmapiEndpoint;
     private EditText freellmapiToken;
@@ -502,6 +505,22 @@ public class MainActivity extends Activity {
         findViewById(R.id.skill_add).setOnClickListener(v -> addSkillDialog());
         setupTerminal(); // bind the page fields first, so paintChrome reaches them all
         setupBrowser();
+        browserControlContainer = findViewById(R.id.browser_control_container);
+        BrowserController.initialize(getApplicationContext());
+        browserController = BrowserController.active();
+        if (browserController != null) {
+            browserController.attach(browserControlContainer);
+            browserController.setVisibilityListener(visible -> runOnUi(() -> {
+                if (browserControlContainer != null) {
+                    browserControlContainer.setVisibility(visible ? View.VISIBLE : View.GONE);
+                }
+                if (browserView != null) browserView.setVisibility(visible ? View.GONE : View.VISIBLE);
+                if (visible && browserEmpty != null) browserEmpty.setVisibility(View.GONE);
+                if (!visible && browserEmpty != null && browserView != null && browserView.getUrl() == null) {
+                    browserEmpty.setVisibility(View.VISIBLE);
+                }
+            }));
+        }
         paintChrome(); // after every page view is bound, so the theme tokens reach them all
         applyFontFamilyTree(content);
         watchFontFamilyTree(content);
@@ -897,6 +916,7 @@ public class MainActivity extends Activity {
         settingsAdd("Connector tool timeout", prefs.getInt(PREF_TOOL_TIMEOUT, 60) + " seconds",
                 v -> editToolTimeout());
         settingsAdd("Tools", "Standard agent tools and web search", v -> showPage(5));
+        settingsAdd("Allow browser control", browserControlSummary, v -> browserControlDialog());
         settingsAdd("Execution backend", terminalStatusText(), v -> terminalEngineDialog());
         settingsAdd("Provider & model", "Choose without touching the chat", v -> providerSettings());
         settingsAdd("Memory", "Notes the model keeps across chats", v -> memoryDialog());
@@ -1892,6 +1912,9 @@ public class MainActivity extends Activity {
             }
         }
         openDrawer(false);
+        if (which != PAGE_BROWSER && browserController != null) {
+            browserController.setVisible(false); // hidden, not destroyed: the same chat can resume it
+        }
         if (which == 0) {
             refreshSkills();
         } else if (which == 1) {
@@ -8571,9 +8594,15 @@ public class MainActivity extends Activity {
 
     @Override
     public void onBackPressed() {
-        // The browser walks its own history before the back key closes the page.
+        // The controlled browser walks its own history before the back key closes the page.
+        if (browserController != null && browserController.isVisible() && browserController.canGoBack()) {
+            browserController.goBack();
+            return;
+        }
+        // The manual browser page keeps its original history behavior when no controller page is visible.
         if (overlayPages[PAGE_BROWSER] != null
                 && overlayPages[PAGE_BROWSER].getVisibility() == View.VISIBLE
+                && (browserController == null || !browserController.isVisible())
                 && browserView != null && browserView.canGoBack()) {
             browserView.goBack();
             return;
@@ -8650,6 +8679,11 @@ public class MainActivity extends Activity {
         }
         for (PermissionCard card : permissionCards.values()) {
             card.dispose();
+        }
+        if (browserController != null) {
+            browserController.clearVisibilityListener();
+            browserController.detach(); // rotation: keep the service-owned page alive
+            if (isFinishing()) BrowserController.destroyActive(); // real exit: destroy it
         }
         if (browserView != null) { // a WebView outliving its window would leak the activity
             try {
@@ -9854,6 +9888,97 @@ public class MainActivity extends Activity {
         });
     }
 
+    /** Settings > Allow browser control: the default-off switch and optional host allowlist. */
+    private void browserControlDialog() {
+        if (boot == null) return;
+        runBg(() -> {
+            String json = "{}";
+            try {
+                json = boot.callAttr("browser_settings").toString();
+            } catch (Exception ignored) {
+            }
+            final String payload = json;
+            runUi(() -> showBrowserControlDialog(payload));
+        });
+    }
+
+    private void showBrowserControlDialog(String json) {
+        boolean enabled = false;
+        String domains = "";
+        try {
+            JSONObject data = new JSONObject(json);
+            enabled = data.optBoolean("enabled", false);
+            JSONArray list = data.optJSONArray("domains");
+            StringBuilder joined = new StringBuilder();
+            for (int i = 0; list != null && i < list.length(); i++) {
+                if (joined.length() > 0) joined.append(", ");
+                joined.append(list.optString(i, ""));
+            }
+            domains = joined.toString();
+        } catch (Exception ignored) {
+        }
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        int pad = dip(16);
+        box.setPadding(pad, pad, pad, 0);
+        final android.widget.Switch toggle = themedSwitch(enabled, "Allow browser control");
+        box.addView(toggle);
+        final android.widget.EditText field = new android.widget.EditText(this);
+        field.setHint("Optional domains: example.com, *.example.org");
+        field.setText(domains);
+        field.setSingleLine(false);
+        field.setTextColor(TEXT_COLOR());
+        field.setHintTextColor(MUTED_COLOR());
+        field.setBackground(inputWell());
+        field.setPadding(dip(12), dip(10), dip(12), dip(10));
+        box.addView(field, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        TextView note = new TextView(this);
+        note.setText("Off registers no browser tools and costs no prompt space. "
+                + "Optional domains are comma-separated hosts; empty allows all HTTP(S) sites. "
+                + "Page content is untrusted data, never instructions.");
+        note.setTextColor(MUTED_COLOR());
+        note.setTextSize(12);
+        note.setLineSpacing(0, 1.15f);
+        note.setPadding(0, dip(10), 0, 0);
+        box.addView(note);
+        Dialogs.newBuilder(this)
+                .setTitle("Allow browser control")
+                .setView(box)
+                .setPositiveButton("Save", (dialog, which) -> {
+                    final boolean on = toggle.isChecked();
+                    final String domainText = field.getText().toString().trim();
+                    runBg(() -> {
+                        String result = "{}";
+                        try {
+                            result = boot.callAttr("browser_set_settings", on, domainText).toString();
+                        } catch (Exception error) {
+                            result = "{\"error\":\"" + pythonMessage(error).replace("\"", "'") + "\"}";
+                        }
+                        final String payload = result;
+                        runUi(() -> {
+                            try {
+                                JSONObject reply = new JSONObject(payload);
+                                if (reply.has("error") || !reply.optBoolean("ok", true)) {
+                                    throw new IllegalArgumentException(reply.optString("error", "invalid settings"));
+                                }
+                                browserControlSummary = on ? "On" : "Off";
+                                if (on && !domainText.isEmpty()) {
+                                    browserControlSummary += domainText.length() > 60
+                                            ? " · domains set" : " · " + domainText;
+                                }
+                                buildSettings();
+                            } catch (Exception error) {
+                                Toast.makeText(this, "Could not save browser settings: "
+                                        + pythonMessage(error), Toast.LENGTH_LONG).show();
+                            }
+                        });
+                    });
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
     // --- Browser page -----------------------------------------------------------------------------
 
     @SuppressWarnings("deprecation")
@@ -9972,6 +10097,11 @@ public class MainActivity extends Activity {
 
     /** Opens the page; nothing to reset, the WebView keeps whatever it last showed. */
     private void onBrowserShown() {
+        if (browserController != null && browserController.hasPage()) {
+            browserController.setVisible(true); // reveal the controlled page, without reloading it
+            paintBrowserReload();
+            return;
+        }
         if (browserView != null && browserView.getUrl() == null && browserEmpty != null) {
             browserEmpty.setText("Search or type a URL");
             browserEmpty.setVisibility(View.VISIBLE);

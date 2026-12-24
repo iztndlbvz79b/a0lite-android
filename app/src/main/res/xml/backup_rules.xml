@@ -4,6 +4,7 @@
      backs up normally. -->
 <full-backup-content>
     <exclude domain="file" path="history" />
+    <exclude domain="file" path="browser-screenshots" />
     <exclude domain="file" path="shared_prefs" />
     <exclude domain="sharedpref" path="ui.xml" />
 </full-backup-content>

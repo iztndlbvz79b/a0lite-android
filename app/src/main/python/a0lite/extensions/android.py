@@ -977,7 +977,8 @@ def plan_guard(call) -> None:
         if why:
             shown = command if len(command) <= 80 else command[:80] + "…"
             call.result = Result(f"[Plan mode: blocked {shown} — {why}; switch to Build to run it.]", False)
-    elif name in ("file_search", "list_dir", "web_search", "web_fetch", "tool_search"):
+    elif name in ("file_search", "list_dir", "web_search", "web_fetch", "tool_search",
+                  "browser_snapshot"):
         pass  # read-only by construction: allowed in Plan mode
     elif name in ("text_editor", "memory"):  # only their `view` command is read-only: the tool itself blocks the rest
         pass
@@ -1152,7 +1153,9 @@ def new_chat() -> None:
             from core import kernel
             from extensions import agent, input as input_mod, subagent, terminal
             from extensions import chat as chat_mod
+            from extensions import browser
 
+            browser.close()  # one WebView belongs to the old chat only
             turn = kernel.turn
             if turn is not None and not turn.done():
                 subagent.cancel_all()
@@ -1453,6 +1456,10 @@ def stop() -> str:
     nothing runs; a dim note says what was stopped when something was."""
     from core import kernel
 
+    with suppress(Exception):  # Cancel also releases the chat's browser WebView
+        from extensions import browser
+
+        browser.close()
     with suppress(Exception):  # a running subagent ends with the answer it belongs to
         from extensions import subagent
 

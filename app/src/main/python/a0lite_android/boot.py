@@ -1079,6 +1079,28 @@ def term_poll(since=0) -> str:
         return '{"running": false, "cwd": "", "seq": 0, "entries": []}'
 
 
+# --- Browser control settings: called by the Settings dialog -------------------------------------
+
+def browser_settings() -> str:
+    """The opt-in browser switch and optional domain allowlist as JSON."""
+    try:
+        from extensions import browser
+
+        return str(browser.settings_json())
+    except Exception as e:
+        return '{"enabled": false, "domains": [], "error": "%s"}' % type(e).__name__
+
+
+def browser_set_settings(enabled=None, domains="") -> str:
+    """Save browser settings; disabled also destroys the current browser page."""
+    try:
+        from extensions import browser
+
+        return str(browser.set_settings(enabled, domains))
+    except Exception as e:
+        return '{"ok": false, "error": "%s"}' % type(e).__name__
+
+
 # --- The self-check: every function MainActivity may call on this module exists ---------------------
 
 JAVA_SURFACE = ("submit", "start", "reattach", "chat_busy", "new_chat", "set_thinking",
@@ -1100,7 +1122,8 @@ JAVA_SURFACE = ("submit", "start", "reattach", "chat_busy", "new_chat", "set_thi
                 "subagent_list", "subagent_transcript", "subagent_cancel",
                 "providers_list", "provider_fields", "provider_apply",
                 "models_list", "model_set", "gateway_add",
-                "term_exec", "term_input", "term_stop", "term_reset", "term_clear", "term_poll")
+                "term_exec", "term_input", "term_stop", "term_reset", "term_clear", "term_poll",
+                "browser_settings", "browser_set_settings")
 
 
 def _self_check() -> None:

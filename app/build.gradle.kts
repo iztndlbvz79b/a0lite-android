@@ -105,10 +105,10 @@ chaquopy {
     }
 }
 
-// FileProvider (open/share/save files the agent made) is the one library the app takes:
-// androidx.core, small and UI-free.
+// FileProvider uses androidx.core; OAuth sign-in uses Custom Tabs with an external fallback.
 dependencies {
     implementation("androidx.core:core:1.13.1")
+    implementation("androidx.browser:browser:1.8.0")
 }
 
 // The emoji lint: a pictograph in the app's own UI strings fails the build. The icons are

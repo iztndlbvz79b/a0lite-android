@@ -64,6 +64,7 @@ public final class Theme {
     public static int L_TEXT = 0xFF1A1A1A;
     public static int L_DIM = 0xFF5F6672;
     public static int L_ACCENT = 0xFF6D28D9;
+    public static int L_ACCENT_SOFT = 0x1F8B5CF6;
     public static int L_ERROR = 0xFFB3261E;
     public static int L_LINK = 0xFF6D28D9;
     public static int L_THINK = 0xFF6D5BB8;
@@ -82,6 +83,25 @@ public final class Theme {
 
     public static final String PREFS = "ui";
     public static final String PREF_THEME = "theme";        // dark | light | system
+
+    // Spacing and corner radii are dp, converted by each view's current display density.
+    // Like colors, views read these tokens when built or painted; no view caches them.
+    public static final int SPACE_XS = 4;
+    public static final int SPACE_S = 8;
+    public static final int SPACE_M = 12;
+    public static final int SPACE_L = 16;
+    public static final int SPACE_XL = 24;
+
+    public static final int RADIUS_CARD = 20;
+    public static final int RADIUS_WELL = 16;
+    public static final int RADIUS_PILL = 22;
+
+    // Type scale (sp): titles are 16sp bold; body copy defaults to 15sp and follows the
+    // chat's font setting where applicable (15/16sp guidance); metadata is 11-12sp.
+    public static final int TYPE_TITLE = 16;
+    public static final int TYPE_BODY = 15;
+    public static final int TYPE_META = 12;
+    public static final int TYPE_META_SMALL = 11;
 
     private Theme() {
     }
@@ -137,7 +157,7 @@ public final class Theme {
             TEXT = L_TEXT;
             DIM = L_DIM;
             ACCENT = L_ACCENT;
-            ACCENT_SOFT = 0x1F8B5CF6;
+            ACCENT_SOFT = L_ACCENT_SOFT;
             ERROR = L_ERROR;
             LINK = L_LINK;
             THINK = L_THINK;

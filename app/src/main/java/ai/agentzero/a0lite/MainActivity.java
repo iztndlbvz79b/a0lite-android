@@ -155,6 +155,7 @@ public class MainActivity extends Activity {
     private static final String OAUTH_CALLBACK = "a0lite://oauth/callback";
     private GithubDeviceFlow githubDeviceFlow; // the visible device-code dialog and its poller
     private static volatile boolean turnBusy; // static: survives rotation; Python re-asserts it anyway
+    private static volatile boolean stopPressed; // STOP was pressed, or the session ended under the turn: the busy(false) that follows is not a success
     private TouchFeedback touchFeedback;
     private View touchTarget;
     private float touchDownX, touchDownY;
@@ -316,6 +317,7 @@ public class MainActivity extends Activity {
         content.addView(touchFeedback, new ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         touchFeedback.bringToFront();
+        Sounds.init(this); // the four subtle UI sounds, preloaded: released in onDestroy
         getWindow().setStatusBarColor(Theme.BG);
         getWindow().setNavigationBarColor(Theme.BG);
         findViewById(android.R.id.content).setBackground(Glass.screen(this));
@@ -534,6 +536,9 @@ public class MainActivity extends Activity {
                     touchFeedback.cancel();
                 }
             } else if (action == android.view.MotionEvent.ACTION_UP) {
+                if (touchTarget != null) {
+                    Sounds.play(this, Sounds.TAP); // a confirmed click only: sound beside the halo
+                }
                 Motion.press(touchTarget, false);
                 touchTarget = null;
             }
@@ -548,6 +553,10 @@ public class MainActivity extends Activity {
     private void paintChrome() {
         findViewById(android.R.id.content).setBackground(Glass.screen(this));
         Glass.windowBlur(getWindow(), false);
+        screenEdgeMargins(findViewById(R.id.top_bar));
+        screenEdgeMargins(drawer);
+        chatList.setPadding(dip(Theme.SPACE_L), dip(Theme.SPACE_S),
+                dip(Theme.SPACE_L), dip(Theme.SPACE_XL));
         int[][] colored = {
                 {R.id.top_bar, Color.TRANSPARENT}, {R.id.divider_top, STROKE()},
                 {R.id.page_skills, BG0()}, {R.id.page_instructions, BG0()},
@@ -577,11 +586,13 @@ public class MainActivity extends Activity {
                 R.id.page_settings, R.id.page_about, R.id.page_tools, R.id.page_library,
                 R.id.page_terminal, R.id.page_browser}) {
             View page = findViewById(pageId);
+            page.setPadding(dip(Theme.SPACE_L), dip(Theme.SPACE_S),
+                    dip(Theme.SPACE_L), dip(Theme.SPACE_S));
             if (page instanceof android.view.ViewGroup && ((android.view.ViewGroup) page).getChildCount() > 0) {
                 View header = ((android.view.ViewGroup) page).getChildAt(0);
                 if (header instanceof android.view.ViewGroup) {
                     android.view.ViewGroup row = (android.view.ViewGroup) header;
-                    Glass.apply(row, this, 22, true);
+                    Glass.apply(row, this, Theme.RADIUS_PILL, true);
                     for (int i = 0; i < row.getChildCount(); i++) {
                         View child = row.getChildAt(i);
                         if (child instanceof TextView) {
@@ -589,6 +600,14 @@ public class MainActivity extends Activity {
                         }
                     }
                 }
+            }
+        }
+        // The page owns the 16dp screen edge; list content must not add another inset.
+        for (int id : new int[]{R.id.skill_list, R.id.settings_list, R.id.connector_list,
+                R.id.library_list, R.id.tools_list}) {
+            View list = findViewById(id);
+            if (list != null) {
+                list.setPadding(0, list.getPaddingTop(), 0, list.getPaddingBottom());
             }
         }
         View divider = findViewById(R.id.divider_top);
@@ -614,7 +633,7 @@ public class MainActivity extends Activity {
         if (titleBar != null) {
             titleBar.setTextColor(TEXT_COLOR());
         }
-        jumpLatest.setBackground(Glass.surface(this, 20, true));
+        jumpLatest.setBackground(Glass.surface(this, Theme.RADIUS_CARD, true));
         jumpLatest.setClipToOutline(true);
         jumpLatest.setElevation(dip(3));
         jumpLatest.setColorFilter(TEXT_COLOR());
@@ -628,6 +647,7 @@ public class MainActivity extends Activity {
         GradientDrawable field = Glass.surface(this, 30, true);
         LinearLayout inputPill = findViewById(R.id.input_pill);
         if (inputPill != null) {
+            screenEdgeMargins(inputPill);
             inputPill.setBackground(field);
             inputPill.setClipToOutline(true);
             inputPill.setElevation(dip(4));
@@ -643,7 +663,7 @@ public class MainActivity extends Activity {
         input.setHintTextColor(MUTED_COLOR());
         ImageView attach = findViewById(R.id.attach);
         attach.setColorFilter(TEXT_COLOR());
-        GradientDrawable attachBg = Glass.well(this, 20);
+        GradientDrawable attachBg = Glass.well(this, Theme.RADIUS_CARD);
         attachBg.setShape(GradientDrawable.OVAL);
         attach.setBackground(attachBg);
         applySendMode();
@@ -695,7 +715,7 @@ public class MainActivity extends Activity {
         }
         if (drawerSearch != null) {
             drawerSearch.setBackground(searchWell());
-            drawerSearch.setPadding(dip(12), 0, dip(12), 0);
+            drawerSearch.setPadding(dip(Theme.SPACE_M), 0, dip(Theme.SPACE_M), 0);
         }
         paintTerminalAndBrowser();
         applyFontSize(); // chat blocks repaint with the new tokens
@@ -719,7 +739,8 @@ public class MainActivity extends Activity {
         View terminalBar = findViewById(R.id.terminal_bar);
         if (terminalBar != null) {
             terminalBar.setBackground(inputWell());
-            terminalBar.setPadding(dip(10), dip(2), dip(4), dip(2));
+            terminalBar.setPadding(dip(Theme.SPACE_M), dip(Theme.SPACE_XS),
+                    dip(Theme.SPACE_XS), dip(Theme.SPACE_XS));
         }
         for (int id : new int[]{R.id.terminal_clear, R.id.terminal_reset, R.id.browser_reload}) {
             ImageView icon = findViewById(id);
@@ -730,7 +751,7 @@ public class MainActivity extends Activity {
         paintTerminalSend();
         if (browserUrl != null) {
             browserUrl.setBackground(searchWell());
-            browserUrl.setPadding(dip(12), 0, dip(12), 0);
+            browserUrl.setPadding(dip(Theme.SPACE_M), 0, dip(Theme.SPACE_M), 0);
         }
         if (browserEmpty != null) {
             browserEmpty.setTextColor(MUTED_COLOR());
@@ -758,7 +779,8 @@ public class MainActivity extends Activity {
             instructions.setTextColor(TEXT_COLOR());
             instructions.setHintTextColor(MUTED_COLOR());
             instructions.setBackground(inputWell());
-            instructions.setPadding(dip(12), dip(10), dip(12), dip(10));
+            instructions.setPadding(dip(Theme.SPACE_M), dip(Theme.SPACE_S),
+                    dip(Theme.SPACE_M), dip(Theme.SPACE_S));
         }
         TextView note = findViewById(R.id.instructions_note);
         if (note != null) {
@@ -768,7 +790,7 @@ public class MainActivity extends Activity {
             librarySearch.setTextColor(TEXT_COLOR());
             librarySearch.setHintTextColor(MUTED_COLOR());
             librarySearch.setBackground(searchWell()); // the page search matches the dialog wells
-            librarySearch.setPadding(dip(12), 0, dip(12), 0);
+            librarySearch.setPadding(dip(Theme.SPACE_M), 0, dip(Theme.SPACE_M), 0);
         }
     }
 
@@ -784,16 +806,17 @@ public class MainActivity extends Activity {
         button.setTextColor(TEXT_COLOR());
         button.setAllCaps(false);
         button.setStateListAnimator(null);
-        button.setMinimumHeight(dip(44));
+        button.setMinimumHeight(dip(48));
     }
 
     private GradientDrawable pillShape(boolean primary) {
-        return primary ? Glass.accent(this, 22) : Glass.surface(this, 22);
+        return primary ? Glass.accent(this, Theme.RADIUS_PILL)
+                : Glass.surface(this, Theme.RADIUS_PILL);
     }
 
     /** The rounded well of a page search box. */
     private android.graphics.drawable.Drawable searchWell() {
-        return Glass.well(this, 18);
+        return Glass.well(this, Theme.RADIUS_WELL);
     }
 
     /** A platform Switch tinted with the theme tokens, so dark navy and light agree. */
@@ -842,6 +865,11 @@ public class MainActivity extends Activity {
             android.widget.Toast.makeText(this, motionOn ? "Motion reduced" : "Motion full",
                     android.widget.Toast.LENGTH_SHORT).show();
             showPage(4);
+        });
+        boolean soundsOn = prefs.getBoolean(Sounds.PREF_SOUNDS, true);
+        settingsAdd("Sounds", soundsOn ? "On: subtle tap, send, success, error" : "Off", v -> {
+            prefs.edit().putBoolean(Sounds.PREF_SOUNDS, !soundsOn).apply();
+            buildSettings(); // the row re-reads the pref at once: Sounds.play reads it per sound
         });
         settingsSection("Agent");
         settingsAdd("Default thinking level", labelOf(prefs.getString(PREF_THINKING, "default")),
@@ -954,8 +982,8 @@ public class MainActivity extends Activity {
     private void downloadUpdate(UpdateManager.Release release) {
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
-        int pad = dip(20);
-        content.setPadding(pad, dip(8), pad, 0);
+        int pad = dip(Theme.SPACE_L);
+        content.setPadding(pad, dip(Theme.SPACE_S), pad, 0);
         TextView status = new TextView(this);
         status.setText("Preparing the APK download...");
         status.setTextColor(TEXT_COLOR());
@@ -965,7 +993,7 @@ public class MainActivity extends Activity {
         progress.setMax(1000);
         LinearLayout.LayoutParams progressParams = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, dip(28));
-        progressParams.topMargin = dip(12);
+        progressParams.topMargin = dip(Theme.SPACE_M);
         content.addView(progress, progressParams);
         downloadDialog = Dialogs.newBuilder(this).setTitle("Downloading A0 Lite")
                 .setView(content).setNegativeButton("Cancel", (d, w) -> updateManager.cancelDownload()).create();
@@ -1075,9 +1103,9 @@ public class MainActivity extends Activity {
         privacy.setText("Chats stay on the phone except as normal model context when a chat "
                 + "is continued. History is excluded from Android backup.");
         privacy.setTextColor(MUTED_COLOR());
-        privacy.setTextSize(12);
+        privacy.setTextSize(Theme.TYPE_META);
         privacy.setLineSpacing(0, 1.15f);
-        privacy.setPadding(0, dip(12), 0, dip(4));
+        privacy.setPadding(0, dip(Theme.SPACE_M), 0, dip(Theme.SPACE_XS));
         settingsList.addView(privacy);
     }
 
@@ -1107,7 +1135,9 @@ public class MainActivity extends Activity {
         LinearLayout head = new LinearLayout(this);
         head.setOrientation(LinearLayout.HORIZONTAL);
         head.setGravity(android.view.Gravity.CENTER_VERTICAL);
-        head.setPadding(dip(2), dip(settingsList.getChildCount() == 0 ? 4 : 12), 0, dip(8));
+        head.setPadding(dip(Theme.SPACE_XS),
+                dip(settingsList.getChildCount() == 0 ? Theme.SPACE_XS : Theme.SPACE_M),
+                0, dip(Theme.SPACE_S));
         View marker = new View(this);
         GradientDrawable markerShape = new GradientDrawable();
         markerShape.setColor(OK_COLOR());
@@ -1117,10 +1147,10 @@ public class MainActivity extends Activity {
         TextView label = new TextView(this);
         label.setText(title.toUpperCase(java.util.Locale.US));
         label.setTextColor(MUTED_COLOR());
-        label.setTextSize(11);
+        label.setTextSize(Theme.TYPE_META_SMALL);
         label.setLetterSpacing(0.1f);
         label.setTypeface(Typeface.DEFAULT_BOLD);
-        label.setPadding(dip(9), 0, 0, 0);
+        label.setPadding(dip(Theme.SPACE_S), 0, 0, 0);
         head.addView(label);
         settingsList.addView(head);
         settingsGroupStart = true;
@@ -1133,13 +1163,13 @@ public class MainActivity extends Activity {
         row.setGravity(android.view.Gravity.CENTER_VERTICAL);
         row.setMinimumHeight(dip(72));
         row.setElevation(dip(2));
-        int horizontal = dip(12);
-        row.setPadding(horizontal, dip(9), horizontal, dip(9));
-        GradientDrawable panel = Glass.surface(this, 18);
+        int horizontal = dip(Theme.SPACE_M);
+        row.setPadding(horizontal, dip(Theme.SPACE_S), horizontal, dip(Theme.SPACE_S));
+        GradientDrawable panel = Glass.surface(this, Theme.RADIUS_CARD);
         if (open != null) {
             GradientDrawable mask = new GradientDrawable();
             mask.setColor(android.graphics.Color.WHITE);
-            mask.setCornerRadius(dip(18));
+            mask.setCornerRadius(dip(Theme.RADIUS_CARD));
             row.setBackground(new android.graphics.drawable.RippleDrawable(
                     android.content.res.ColorStateList.valueOf(Theme.ACCENT_SOFT), panel, mask));
             row.setClickable(true);
@@ -1152,13 +1182,13 @@ public class MainActivity extends Activity {
         ImageView icon = new ImageView(this);
         icon.setImageResource(settingsIcon(label));
         icon.setColorFilter(Theme.ACCENT);
-        GradientDrawable iconWell = Glass.accent(this, 14);
+        GradientDrawable iconWell = Glass.accent(this, Theme.RADIUS_WELL);
         icon.setBackground(iconWell);
-        int iconPad = dip(9);
+        int iconPad = dip(Theme.SPACE_S);
         icon.setPadding(iconPad, iconPad, iconPad, iconPad);
         icon.setContentDescription(null);
         LinearLayout.LayoutParams iconSize = new LinearLayout.LayoutParams(dip(40), dip(40));
-        iconSize.rightMargin = dip(12);
+        iconSize.rightMargin = dip(Theme.SPACE_M);
         row.addView(icon, iconSize);
 
         LinearLayout copy = new LinearLayout(this);
@@ -1167,16 +1197,16 @@ public class MainActivity extends Activity {
         TextView title = new TextView(this);
         title.setText(label);
         title.setTextColor(TEXT_COLOR());
-        title.setTextSize(14);
+        title.setTextSize(Theme.TYPE_TITLE);
         title.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
         copy.addView(title);
         TextView dim = new TextView(this);
         dim.setText(value);
         dim.setTextColor(MUTED_COLOR());
-        dim.setTextSize(12);
+        dim.setTextSize(Theme.TYPE_META);
         dim.setMaxLines(2);
         dim.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        dim.setPadding(0, dip(2), 0, 0);
+        dim.setPadding(0, dip(Theme.SPACE_XS), 0, 0);
         copy.addView(dim);
         row.addView(copy, new LinearLayout.LayoutParams(0,
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
@@ -1186,12 +1216,12 @@ public class MainActivity extends Activity {
             chevron.setColorFilter(MUTED_COLOR());
             chevron.setContentDescription(null);
             LinearLayout.LayoutParams arrowSize = new LinearLayout.LayoutParams(dip(20), dip(24));
-            arrowSize.leftMargin = dip(6);
+            arrowSize.leftMargin = dip(Theme.SPACE_S);
             row.addView(chevron, arrowSize);
         }
         LinearLayout.LayoutParams rowParams = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        rowParams.bottomMargin = dip(7);
+        rowParams.bottomMargin = dip(Theme.SPACE_S);
         settingsList.addView(row, rowParams);
         if (open != null) {
             int delay = Math.min(60, settingsList.getChildCount() * 6);
@@ -1213,6 +1243,7 @@ public class MainActivity extends Activity {
             case "Theme": return R.drawable.ic_settings;
             case "Font size": return R.drawable.ic_font;
             case "Motion": return R.drawable.ic_loop;
+            case "Sounds": return R.drawable.ic_volume;
             case "Default thinking level":
             case "Save reasoning text": return R.drawable.ic_thinking_bolt;
             case "Connector tool timeout":
@@ -1231,14 +1262,15 @@ public class MainActivity extends Activity {
         int current = prefs.getInt(PREF_TOOL_TIMEOUT, 60);
         android.widget.LinearLayout box = new android.widget.LinearLayout(this);
         box.setOrientation(android.widget.LinearLayout.VERTICAL);
-        int pad = dip(16);
-        box.setPadding(pad, dip(8), pad, 0);
+        int pad = dip(Theme.SPACE_L);
+        box.setPadding(pad, dip(Theme.SPACE_S), pad, 0);
         android.widget.EditText field = new android.widget.EditText(this);
         field.setText(String.valueOf(current));
         field.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
         field.setTextColor(TEXT_COLOR());
         field.setBackground(inputWell());
-        field.setPadding(dip(12), dip(10), dip(12), dip(10));
+        field.setPadding(dip(Theme.SPACE_M), dip(Theme.SPACE_S),
+                dip(Theme.SPACE_M), dip(Theme.SPACE_S));
         box.addView(field);
         Dialogs.newBuilder(this)
                 .setTitle("Connector tool timeout (seconds)")
@@ -1828,6 +1860,20 @@ public class MainActivity extends Activity {
         return Math.round(value * getResources().getDisplayMetrics().density);
     }
 
+    /** Shared 16dp horizontal screen edge for floating chrome, resolved at paint time. */
+    private void screenEdgeMargins(View view) {
+        if (view == null) {
+            return;
+        }
+        ViewGroup.LayoutParams params = view.getLayoutParams();
+        if (params instanceof ViewGroup.MarginLayoutParams) {
+            ViewGroup.MarginLayoutParams margins = (ViewGroup.MarginLayoutParams) params;
+            margins.leftMargin = dip(Theme.SPACE_L);
+            margins.rightMargin = dip(Theme.SPACE_L);
+            view.setLayoutParams(margins);
+        }
+    }
+
 
     // --- Tabs ------------------------------------------------------------------------------------
 
@@ -1876,7 +1922,8 @@ public class MainActivity extends Activity {
             return;
         }
         float closedX = -(drawer.getWidth() > 0
-                ? drawer.getLeft() + drawer.getWidth() + dip(12) : dip(304));
+                ? drawer.getLeft() + drawer.getWidth() + dip(Theme.SPACE_L)
+                : dip(280 + 2 * Theme.SPACE_L));
         if (canAnimate()) {
             drawer.animate().translationX(open ? 0 : closedX).setDuration(Motion.SMALL)
                     .setInterpolator(new android.view.animation.DecelerateInterpolator()).start();
@@ -2002,8 +2049,9 @@ public class MainActivity extends Activity {
                 TextView head = new TextView(this);
                 head.setText(row[3]);
                 head.setTextColor(MUTED_COLOR());
-                head.setTextSize(11);
-                head.setPadding(dip(16), dip(10), dip(16), dip(2));
+                head.setTextSize(Theme.TYPE_META_SMALL);
+                head.setPadding(dip(Theme.SPACE_L), dip(Theme.SPACE_M),
+                        dip(Theme.SPACE_L), dip(Theme.SPACE_XS));
                 head.setAllCaps(true);
                 historyList.addView(head);
                 lastSection = row[3];
@@ -2012,19 +2060,20 @@ public class MainActivity extends Activity {
             line.setOrientation(LinearLayout.VERTICAL);
             line.setMinimumHeight(dip(48));
             line.setGravity(android.view.Gravity.CENTER_VERTICAL);
-            line.setPadding(dip(16), dip(4), dip(16), dip(4));
+            line.setPadding(dip(Theme.SPACE_L), dip(Theme.SPACE_XS),
+                    dip(Theme.SPACE_L), dip(Theme.SPACE_XS));
             line.setBackground(touchHighlight());
             TextView title = new TextView(this);
             title.setText(row[1]);
             title.setTextColor("true".equals(row[4]) ? OK_COLOR() : TEXT_COLOR());
-            title.setTextSize(14);
+            title.setTextSize(Theme.TYPE_BODY);
             title.setSingleLine(true);
             title.setEllipsize(android.text.TextUtils.TruncateAt.END);
             line.addView(title);
             TextView sub = new TextView(this);
             sub.setText(row[2]);
             sub.setTextColor(MUTED_COLOR());
-            sub.setTextSize(11);
+            sub.setTextSize(Theme.TYPE_META_SMALL);
             sub.setSingleLine(true);
             line.addView(sub);
             line.setOnClickListener(v -> openConversation(row[0], "true".equals(row[4])));
@@ -2237,7 +2286,7 @@ public class MainActivity extends Activity {
 
     // --- Provider & model as a Settings flow (issue: the chat picker blocked the chat) ------------
 
-    /** A picker row: title 14sp, an optional description dimmed on the second line,
+    /** A picker row: 15sp body, an optional description dimmed on the second line,
      * the current selection marked with a bullet. */
     private static CharSequence pickerLabel(String[] r, String currentTag) {
         String title = r[0] + (r[0].equals(currentTag) ? "  •" : "");
@@ -2266,18 +2315,19 @@ public class MainActivity extends Activity {
         final boolean hasFree = freeTags != null;
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dip(12), dip(4), dip(12), 0);
+        box.setPadding(dip(Theme.SPACE_M), dip(Theme.SPACE_XS), dip(Theme.SPACE_M), 0);
         android.widget.EditText search = new android.widget.EditText(this);
         search.setHint("Filter" + (onTyped != null ? " or type a value" : ""));
         search.setSingleLine(true);
         search.setTextColor(TEXT_COLOR());
         search.setHintTextColor(MUTED_COLOR());
-        search.setTextSize(14);
+        search.setTextSize(Theme.TYPE_BODY);
         search.setBackground(inputWell());
-        search.setPadding(dip(12), dip(10), dip(12), dip(10));
+        search.setPadding(dip(Theme.SPACE_M), dip(Theme.SPACE_S),
+                dip(Theme.SPACE_M), dip(Theme.SPACE_S));
         LinearLayout.LayoutParams searchSpan = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        searchSpan.bottomMargin = dip(8);
+        searchSpan.bottomMargin = dip(Theme.SPACE_S);
         box.addView(search, searchSpan);
         final android.widget.CheckBox freeOnly = new android.widget.CheckBox(this);
         final TextView emptyFree = new TextView(this);
@@ -2292,12 +2342,13 @@ public class MainActivity extends Activity {
                     .getBoolean(PREF_FREE_MODELS, false));
             LinearLayout.LayoutParams freeSpan = new LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-            freeSpan.bottomMargin = dip(4);
+            freeSpan.bottomMargin = dip(Theme.SPACE_XS);
             box.addView(freeOnly, freeSpan);
             emptyFree.setText("No free models listed by this provider. Turn Free models only off to see all models.");
             emptyFree.setTextColor(MUTED_COLOR());
-            emptyFree.setTextSize(12);
-            emptyFree.setPadding(dip(4), dip(2), dip(4), dip(6));
+            emptyFree.setTextSize(Theme.TYPE_META);
+            emptyFree.setPadding(dip(Theme.SPACE_XS), dip(Theme.SPACE_XS),
+                    dip(Theme.SPACE_XS), dip(Theme.SPACE_S));
             emptyFree.setVisibility(View.GONE);
             box.addView(emptyFree);
         }
@@ -2321,7 +2372,7 @@ public class MainActivity extends Activity {
             public android.view.View getView(int position, android.view.View convertView, android.view.ViewGroup parent) {
                 android.view.View v = super.getView(position, convertView, parent);
                 ((android.widget.TextView) v).setTextColor(TEXT_COLOR());
-                ((android.widget.TextView) v).setTextSize(14);
+                ((android.widget.TextView) v).setTextSize(Theme.TYPE_BODY);
                 v.setMinimumHeight(dip(48));
                 return v;
             }
@@ -2502,7 +2553,7 @@ public class MainActivity extends Activity {
     private void addGatewayDialog() {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
-        int pad = dip(16);
+        int pad = dip(Theme.SPACE_L);
         box.setPadding(pad, pad, pad, 0);
 
         fieldLabel(box, "Display name");
@@ -2543,8 +2594,8 @@ public class MainActivity extends Activity {
         TextView note = new TextView(this);
         note.setText("The API key is stored privately on the phone and is never shown again.");
         note.setTextColor(MUTED_COLOR());
-        note.setTextSize(12);
-        note.setPadding(0, dip(8), 0, 0);
+        note.setTextSize(Theme.TYPE_META);
+        note.setPadding(0, dip(Theme.SPACE_S), 0, 0);
         box.addView(note);
 
         android.app.AlertDialog dialog = Dialogs.newBuilder(this)
@@ -2622,7 +2673,7 @@ public class MainActivity extends Activity {
             runUi(() -> {
                 LinearLayout box = new LinearLayout(this);
                 box.setOrientation(LinearLayout.VERTICAL);
-                int pad = dip(16);
+                int pad = dip(Theme.SPACE_L);
                 box.setPadding(pad, pad, pad, 0);
                 java.util.List<android.widget.EditText> edits = new java.util.ArrayList<>();
                 java.util.List<String> names = new java.util.ArrayList<>();
@@ -2698,8 +2749,8 @@ public class MainActivity extends Activity {
                 TextView note = new TextView(this);
                 note.setText("The API key is stored privately on the phone and is never shown again.");
                 note.setTextColor(MUTED_COLOR());
-                note.setTextSize(12);
-                note.setPadding(0, dip(8), 0, 0);
+                note.setTextSize(Theme.TYPE_META);
+                note.setPadding(0, dip(Theme.SPACE_S), 0, 0);
                 box.addView(note);
                 String saveLabel = "freellmapi".equals(name) ? "Save & test" : "Save";
                 Dialogs.newBuilder(this)
@@ -2864,8 +2915,8 @@ public class MainActivity extends Activity {
                 + (deferred.isEmpty() || "[]".equals(deferred)
                         ? "" : " Some tools load on demand via tool_search to save tokens."));
         cost.setTextColor(MUTED_COLOR());
-        cost.setTextSize(12);
-        cost.setPadding(0, dip(4), 0, dip(8));
+        cost.setTextSize(Theme.TYPE_META);
+        cost.setPadding(0, dip(Theme.SPACE_XS), 0, dip(Theme.SPACE_S));
         toolsList.addView(cost);
         for (int i = 0; i < list.length(); i++) {
             if (i > 0) { // a 1dp stroke divider between the tool rows
@@ -2890,8 +2941,8 @@ public class MainActivity extends Activity {
                 + "image generation are not available on Android. Every tool passes through secret "
                 + "redaction; in Plan mode only read-only tools run.");
         note.setTextColor(MUTED_COLOR());
-        note.setTextSize(12);
-        note.setPadding(0, dip(12), 0, dip(4));
+        note.setTextSize(Theme.TYPE_META);
+        note.setPadding(0, dip(Theme.SPACE_M), 0, dip(Theme.SPACE_XS));
         toolsList.addView(note);
     }
 
@@ -2901,7 +2952,7 @@ public class MainActivity extends Activity {
         String status = t.optString("status", "ready");
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.VERTICAL);
-        row.setPadding(0, dip(6), 0, dip(6));
+        row.setPadding(0, dip(Theme.SPACE_S), 0, dip(Theme.SPACE_S));
         row.setMinimumHeight(dip(48));
         row.setBackground(touchHighlight());
         LinearLayout head = new LinearLayout(this);
@@ -2910,7 +2961,8 @@ public class MainActivity extends Activity {
         TextView title = new TextView(this);
         title.setText(name);
         title.setTextColor("not available".equals(status) ? MUTED_COLOR() : TEXT_COLOR());
-        title.setTextSize(15);
+        title.setTextSize(Theme.TYPE_TITLE);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
         title.setSingleLine(true);
         title.setEllipsize(android.text.TextUtils.TruncateAt.END);
         title.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
@@ -2935,7 +2987,7 @@ public class MainActivity extends Activity {
         TextView line = new TextView(this);
         line.setText(sub);
         line.setTextColor(MUTED_COLOR());
-        line.setTextSize(12);
+        line.setTextSize(Theme.TYPE_META);
         line.setSingleLine(false);
         row.addView(line);
         if (!"not available".equals(status)) {
@@ -2948,14 +3000,14 @@ public class MainActivity extends Activity {
             LinearLayout permRow = new LinearLayout(this);
             permRow.setOrientation(LinearLayout.HORIZONTAL);
             permRow.setGravity(android.view.Gravity.CENTER_VERTICAL);
-            permRow.setPadding(0, dip(4), 0, 0);
+            permRow.setPadding(0, dip(Theme.SPACE_XS), 0, 0);
             TextView permLabel = new TextView(this);
             permLabel.setText("Permission");
             permLabel.setTextColor(MUTED_COLOR());
-            permLabel.setTextSize(11);
+            permLabel.setTextSize(Theme.TYPE_META_SMALL);
             LinearLayout.LayoutParams labelSize = new LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-            labelSize.rightMargin = dip(8);
+            labelSize.rightMargin = dip(Theme.SPACE_S);
             permRow.addView(permLabel, labelSize);
             String[][] choices = {{"allow", "Allow"}, {"ask", "Ask"}, {"deny", "Deny"}};
             for (String[] choice : choices) {
@@ -2963,9 +3015,9 @@ public class MainActivity extends Activity {
                 boolean selected = mode.equals(current);
                 TextView chip = new TextView(this);
                 chip.setText(choice[1]);
-                chip.setTextSize(12);
+                chip.setTextSize(Theme.TYPE_META);
                 chip.setTextColor(selected ? OK_COLOR() : MUTED_COLOR());
-                chip.setPadding(dip(12), 0, dip(12), 0);
+                chip.setPadding(dip(Theme.SPACE_M), 0, dip(Theme.SPACE_M), 0);
                 chip.setGravity(android.view.Gravity.CENTER_VERTICAL);
                 GradientDrawable pill = selected ? Glass.accent(this, 18) : Glass.surface(this, 18);
                 chip.setBackground(pill);
@@ -2984,7 +3036,7 @@ public class MainActivity extends Activity {
                 });
                 LinearLayout.LayoutParams chipSize = new LinearLayout.LayoutParams(
                         LinearLayout.LayoutParams.WRAP_CONTENT, dip(30));
-                chipSize.rightMargin = dip(8);
+                chipSize.rightMargin = dip(Theme.SPACE_S);
                 permRow.addView(chip, chipSize);
             }
             row.addView(permRow);
@@ -3007,7 +3059,7 @@ public class MainActivity extends Activity {
             runUi(() -> {
                 LinearLayout box = new LinearLayout(this);
                 box.setOrientation(LinearLayout.VERTICAL);
-                int pad = dip(16);
+                int pad = dip(Theme.SPACE_L);
                 box.setPadding(pad, pad, pad, 0);
                 TextView label = new TextView(this);
                 label.setText("Backend: none, Brave Search (needs a key), or a self-hosted SearXNG URL. "
@@ -3022,11 +3074,12 @@ public class MainActivity extends Activity {
                 url.setTextColor(TEXT_COLOR());
                 url.setHintTextColor(MUTED_COLOR());
                 url.setBackground(inputWell());
-                url.setPadding(dip(12), dip(10), dip(12), dip(10));
+                url.setPadding(dip(Theme.SPACE_M), dip(Theme.SPACE_S),
+                        dip(Theme.SPACE_M), dip(Theme.SPACE_S));
                 LinearLayout.LayoutParams urlSpan = new LinearLayout.LayoutParams(
                         LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-                urlSpan.topMargin = dip(8);
-                urlSpan.bottomMargin = dip(8);
+                urlSpan.topMargin = dip(Theme.SPACE_S);
+                urlSpan.bottomMargin = dip(Theme.SPACE_S);
                 box.addView(url, urlSpan);
                 android.widget.EditText key = new android.widget.EditText(this);
                 key.setHint("Brave API key (leave empty to keep)");
@@ -3036,10 +3089,11 @@ public class MainActivity extends Activity {
                 key.setTextColor(TEXT_COLOR());
                 key.setHintTextColor(MUTED_COLOR());
                 key.setBackground(inputWell());
-                key.setPadding(dip(12), dip(10), dip(12), dip(10));
+                key.setPadding(dip(Theme.SPACE_M), dip(Theme.SPACE_S),
+                        dip(Theme.SPACE_M), dip(Theme.SPACE_S));
                 LinearLayout.LayoutParams keySpan = new LinearLayout.LayoutParams(
                         LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-                keySpan.bottomMargin = dip(8);
+                keySpan.bottomMargin = dip(Theme.SPACE_S);
                 box.addView(key, keySpan);
                 android.widget.RadioGroup backend = new android.widget.RadioGroup(this);
                 int noneId = android.view.View.generateViewId();
@@ -3166,8 +3220,8 @@ public class MainActivity extends Activity {
             runUi(() -> {
                 android.widget.LinearLayout box = new android.widget.LinearLayout(this);
                 box.setOrientation(android.widget.LinearLayout.VERTICAL);
-                int pad = dip(16);
-                box.setPadding(pad, dip(8), pad, 0);
+                int pad = dip(Theme.SPACE_L);
+                box.setPadding(pad, dip(Theme.SPACE_S), pad, 0);
                 android.widget.EditText edit = new android.widget.EditText(this);
                 edit.setText(body);
                 edit.setHint("Empty memory file");
@@ -3177,7 +3231,8 @@ public class MainActivity extends Activity {
                 edit.setTextColor(TEXT_COLOR());
                 edit.setHintTextColor(MUTED_COLOR());
                 edit.setBackground(inputWell()); // the memory editor matches the dialog wells
-                edit.setPadding(dip(12), dip(10), dip(12), dip(10));
+                edit.setPadding(dip(Theme.SPACE_M), dip(Theme.SPACE_S),
+                        dip(Theme.SPACE_M), dip(Theme.SPACE_S));
                 box.addView(edit, new LinearLayout.LayoutParams(
                         LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
                 Dialogs.newBuilder(this)
@@ -3242,9 +3297,10 @@ public class MainActivity extends Activity {
                         "Enabled tools cost about %.1fK tokens per message.", totalTokens / 1000.0)
                         + (truncated ? " Over the 64-tool limit: only the first 64 are offered." : ""));
         cost.setTextColor(MUTED_COLOR());
-        cost.setTextSize(12);
+        cost.setTextSize(Theme.TYPE_META);
         cost.setLineSpacing(0, 1.15f);
-        cost.setPadding(dip(4), dip(4), dip(4), dip(8));
+        cost.setPadding(dip(Theme.SPACE_XS), dip(Theme.SPACE_XS),
+                dip(Theme.SPACE_XS), dip(Theme.SPACE_S));
         connectorList.addView(cost);
         for (int i = 0; i < list.length(); i++) {
             try {
@@ -3257,9 +3313,10 @@ public class MainActivity extends Activity {
                 + "Resources and prompts of a server are not offered. The library below lists "
                 + "servers that can be added in a few taps.");
         stdio.setTextColor(MUTED_COLOR());
-        stdio.setTextSize(12);
+        stdio.setTextSize(Theme.TYPE_META);
         stdio.setLineSpacing(0, 1.15f);
-        stdio.setPadding(dip(4), dip(12), dip(4), dip(4));
+        stdio.setPadding(dip(Theme.SPACE_XS), dip(Theme.SPACE_M),
+                dip(Theme.SPACE_XS), dip(Theme.SPACE_XS));
         connectorList.addView(stdio);
     }
 
@@ -3271,13 +3328,13 @@ public class MainActivity extends Activity {
         String error = c.optString("error", "");
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.VERTICAL);
-        int pad = dip(12);
-        row.setPadding(pad, dip(10), pad, dip(10));
+        int pad = dip(Theme.SPACE_M);
+        row.setPadding(pad, pad, pad, pad);
         row.setMinimumHeight(dip(56));
         row.setBackground(cardClickBackdrop());
         LinearLayout.LayoutParams span = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        span.setMargins(0, 0, 0, dip(8));
+        span.setMargins(0, 0, 0, dip(Theme.SPACE_S));
         row.setLayoutParams(span);
         LinearLayout head = new LinearLayout(this);
         head.setOrientation(LinearLayout.HORIZONTAL);
@@ -3285,7 +3342,7 @@ public class MainActivity extends Activity {
         TextView title = new TextView(this);
         title.setText(name);
         title.setTextColor("error".equals(status) ? ERROR_COLOR() : enabled ? TEXT_COLOR() : MUTED_COLOR());
-        title.setTextSize(14);
+        title.setTextSize(Theme.TYPE_TITLE);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         title.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         head.addView(title);
@@ -3309,8 +3366,8 @@ public class MainActivity extends Activity {
         }
         sub.setText(line);
         sub.setTextColor("error".equals(status) ? ERROR_COLOR() : MUTED_COLOR());
-        sub.setTextSize(12);
-        sub.setPadding(0, dip(2), 0, 0);
+        sub.setTextSize(Theme.TYPE_META);
+        sub.setPadding(0, dip(Theme.SPACE_XS), 0, 0);
         row.addView(sub);
         row.setOnClickListener(v -> connectorDetail(id, name, c));
         return row;
@@ -3370,7 +3427,7 @@ public class MainActivity extends Activity {
     private void showConnectorDetail(String id, String name, JSONObject c) {
         android.widget.LinearLayout box = new android.widget.LinearLayout(this);
         box.setOrientation(android.widget.LinearLayout.VERTICAL);
-        int pad = dip(8);
+        int pad = dip(Theme.SPACE_L);
         box.setPadding(pad, 0, pad, 0);
         if ("error".equals(c.optString("status", "ok")) && !c.optString("error", "").isEmpty()) {
             TextView errorLine = new TextView(this);
@@ -3388,7 +3445,7 @@ public class MainActivity extends Activity {
             TextView authState = new TextView(this);
             authState.setText("Authorization: " + oauthStatusText(c.optString("oauth_status", "")));
             authState.setTextColor(TEXT_COLOR());
-            authState.setTextSize(14);
+            authState.setTextSize(Theme.TYPE_BODY);
             authState.setSingleLine(true);
             authState.setEllipsize(android.text.TextUtils.TruncateAt.END);
             authState.setLayoutParams(new LinearLayout.LayoutParams(0,
@@ -3427,10 +3484,10 @@ public class MainActivity extends Activity {
             TextView toolsHead = new TextView(this);
             toolsHead.setText("TOOLS");
             toolsHead.setTextColor(OK_COLOR());
-            toolsHead.setTextSize(11);
+            toolsHead.setTextSize(Theme.TYPE_META_SMALL);
             toolsHead.setLetterSpacing(0.08f);
             toolsHead.setTypeface(Typeface.DEFAULT_BOLD);
-            toolsHead.setPadding(0, dip(14), 0, dip(2));
+            toolsHead.setPadding(0, dip(Theme.SPACE_M), 0, dip(Theme.SPACE_XS));
             box.addView(toolsHead);
         }
         for (int i = 0; i < tools.length(); i++) {
@@ -3440,7 +3497,7 @@ public class MainActivity extends Activity {
                 android.widget.Switch toggle = themedSwitch(tool.optBoolean("enabled", true),
                         "Enable tool " + toolName + " of " + name);
                 toggle.setText(toolName);
-                toggle.setTextSize(14);
+                toggle.setTextSize(Theme.TYPE_BODY);
                 toggle.setTextColor(TEXT_COLOR());
                 toggle.setOnCheckedChangeListener((v, checked) -> runBg(() -> {
                     try {
@@ -3456,8 +3513,8 @@ public class MainActivity extends Activity {
             TextView none = new TextView(this);
             none.setText("No tools listed. Refresh, or check the server.");
             none.setTextColor(MUTED_COLOR());
-            none.setTextSize(12);
-            none.setPadding(0, dip(8), 0, 0);
+            none.setTextSize(Theme.TYPE_META);
+            none.setPadding(0, dip(Theme.SPACE_S), 0, 0);
             box.addView(none);
         }
         android.widget.ScrollView scroll = new android.widget.ScrollView(this); // long forms scroll
@@ -3486,7 +3543,7 @@ public class MainActivity extends Activity {
         Glass.hideScrollbars(scroll);
         android.widget.LinearLayout box = new android.widget.LinearLayout(this);
         box.setOrientation(android.widget.LinearLayout.VERTICAL);
-        int pad = dip(16); // the screen-margin rhythm the other forms use
+        int pad = dip(Theme.SPACE_L); // the screen-margin rhythm the other forms use
         box.setPadding(pad, 0, pad, 0);
         android.widget.EditText nameField = field(box, "Name", name);
         android.widget.EditText urlField = field(box, "URL (https://...)",
@@ -3584,16 +3641,16 @@ public class MainActivity extends Activity {
     /** The input well every dialog field sits in: the output-well token (docs/ui-style.md)
      * with a 1dp border, so form dialogs match the cards instead of floating bare. */
     private android.graphics.drawable.Drawable inputWell() {
-        return Glass.well(this, 16);
+        return Glass.well(this, Theme.RADIUS_WELL);
     }
 
-    /** A muted 12sp label above a dialog input, with the 10/3dp rhythm of the forms. */
+    /** A muted 12sp label above a dialog input, using the shared form rhythm. */
     private void fieldLabel(android.widget.LinearLayout box, String text) {
         TextView label = new TextView(this);
         label.setText(text);
         label.setTextColor(MUTED_COLOR());
-        label.setTextSize(12);
-        label.setPadding(0, dip(10), 0, dip(3));
+        label.setTextSize(Theme.TYPE_META);
+        label.setPadding(0, dip(Theme.SPACE_M), 0, dip(Theme.SPACE_XS));
         box.addView(label);
     }
 
@@ -3633,13 +3690,14 @@ public class MainActivity extends Activity {
         field.setText(text);
         field.setTextColor(TEXT_COLOR());
         field.setHintTextColor(MUTED_COLOR());
-        field.setTextSize(14);
+        field.setTextSize(Theme.TYPE_BODY);
         field.setBackground(inputWell());
-        field.setPadding(dip(12), dip(10), dip(12), dip(10));
+        field.setPadding(dip(Theme.SPACE_M), dip(Theme.SPACE_S),
+                dip(Theme.SPACE_M), dip(Theme.SPACE_S));
         field.setSingleLine(true);
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        params.setMargins(0, 0, 0, dip(4));
+        params.setMargins(0, 0, 0, dip(Theme.SPACE_XS));
         field.setLayoutParams(params);
         box.addView(field);
         return field;
@@ -3713,12 +3771,13 @@ public class MainActivity extends Activity {
         for (final String category : categories) {
             TextView chip = new TextView(this);
             chip.setText(category);
-            chip.setTextSize(12);
+            chip.setTextSize(Theme.TYPE_META);
             boolean selected = category.equals(libraryCategory);
             chip.setTextColor(selected ? OK_COLOR() : MUTED_COLOR());
-            chip.setPadding(dip(12), 0, dip(12), 0);
+            chip.setPadding(dip(Theme.SPACE_M), 0, dip(Theme.SPACE_M), 0);
             chip.setGravity(android.view.Gravity.CENTER_VERTICAL);
-            GradientDrawable pill = selected ? Glass.accent(this, 18) : Glass.surface(this, 18);
+            GradientDrawable pill = selected ? Glass.accent(this, Theme.RADIUS_PILL)
+                    : Glass.surface(this, Theme.RADIUS_PILL);
             chip.setBackground(pill);
             chip.setContentDescription("Show " + category + " connectors");
             chip.setOnClickListener(v -> {
@@ -3728,7 +3787,7 @@ public class MainActivity extends Activity {
             });
             LinearLayout.LayoutParams chipSize = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, dip(32));
-            chipSize.setMargins(0, 0, dip(8), 0);
+            chipSize.setMargins(0, 0, dip(Theme.SPACE_S), 0);
             libraryChips.addView(chip, chipSize);
         }
     }
@@ -3838,9 +3897,9 @@ public class MainActivity extends Activity {
                 TextView header = new TextView(this);
                 header.setText(headers.get(s));
                 header.setTextColor(MUTED_COLOR());
-                header.setTextSize(12);
+                header.setTextSize(Theme.TYPE_META);
                 header.setTypeface(Typeface.DEFAULT_BOLD);
-                header.setPadding(0, dip(10), 0, dip(4));
+                header.setPadding(0, dip(Theme.SPACE_M), 0, dip(Theme.SPACE_XS));
                 libraryList.addView(header);
                 for (View row : rows) {
                     libraryList.addView(row);
@@ -3990,8 +4049,8 @@ public class MainActivity extends Activity {
         card.setMinimumHeight(dip(56));
         card.setBackground(cardBackdrop());
         card.setElevation(dip(2));
-        int pad = dip(10);
-        card.setPadding(pad, dip(6), pad, dip(6));
+        int pad = dip(Theme.SPACE_M);
+        card.setPadding(pad, pad, pad, pad);
         card.setClickable(true);
         card.setFocusable(true);
         card.setContentDescription(name + ", " + authBadge(auth)
@@ -4005,18 +4064,18 @@ public class MainActivity extends Activity {
         avatar.setTextSize(16);
         avatar.setTypeface(Typeface.DEFAULT_BOLD);
         avatar.setGravity(android.view.Gravity.CENTER);
-        GradientDrawable circle = Glass.well(this, 20);
+        GradientDrawable circle = Glass.well(this, Theme.RADIUS_CARD);
         circle.setShape(GradientDrawable.OVAL);
         avatar.setBackground(circle);
         card.addView(avatar, new LinearLayout.LayoutParams(dip(36), dip(36)));
 
         LinearLayout text = new LinearLayout(this);
         text.setOrientation(LinearLayout.VERTICAL);
-        text.setPadding(dip(8), 0, dip(6), 0);
+        text.setPadding(dip(Theme.SPACE_S), 0, dip(Theme.SPACE_S), 0);
         TextView title = new TextView(this);
         title.setText(name);
         title.setTextColor(TEXT_COLOR());
-        title.setTextSize(14);
+        title.setTextSize(Theme.TYPE_TITLE);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         text.addView(title);
         String description = entry.optString("description");
@@ -4024,7 +4083,7 @@ public class MainActivity extends Activity {
             TextView body = new TextView(this);
             body.setText(description);
             body.setTextColor(MUTED_COLOR());
-            body.setTextSize(11);
+            body.setTextSize(Theme.TYPE_META_SMALL);
             text.addView(body);
         }
         // publisher and auth badge, with the connection state tinted when installed
@@ -4054,13 +4113,13 @@ public class MainActivity extends Activity {
         TextView metaView = new TextView(this);
         metaView.setText(metaLine);
         metaView.setTextColor(MUTED_COLOR());
-        metaView.setTextSize(11);
+        metaView.setTextSize(Theme.TYPE_META_SMALL);
         text.addView(metaView);
         card.addView(text, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         Button action = skillButton(isInstalled ? "Configure" : "Connect", v -> toggleLibraryDetail(id));
         action.setTextSize(12);
-        action.setMinHeight(dip(40));
+        action.setMinHeight(dip(48));
         if (!isInstalled) {
             paintPill(action, true); // the main action of the card leads in the accent tint
         }
@@ -4069,7 +4128,7 @@ public class MainActivity extends Activity {
         card.setOnClickListener(v -> toggleLibraryDetail(id));
         LinearLayout.LayoutParams cardSpan = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        cardSpan.setMargins(0, 0, 0, dip(8));
+        cardSpan.setMargins(0, 0, 0, dip(Theme.SPACE_S));
         card.setLayoutParams(cardSpan);
         return card;
     }
@@ -4123,20 +4182,20 @@ public class MainActivity extends Activity {
         String headerName = entry.optString("header_name", "");
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
-        GradientDrawable well = Glass.well(this, 16); // the inset well inside the card
+        GradientDrawable well = Glass.well(this, Theme.RADIUS_WELL); // the inset well inside the card
         card.setBackground(well);
         card.setElevation(dip(2));
-        int pad = dip(12);
+        int pad = dip(Theme.SPACE_M);
         card.setPadding(pad, pad, pad, pad);
         LinearLayout.LayoutParams cardSpan = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        cardSpan.setMargins(0, dip(4), 0, dip(8));
+        cardSpan.setMargins(0, dip(Theme.SPACE_XS), 0, dip(Theme.SPACE_S));
         card.setLayoutParams(cardSpan);
 
         TextView title = new TextView(this);
         title.setText(name);
         title.setTextColor(TEXT_COLOR());
-        title.setTextSize(15);
+        title.setTextSize(Theme.TYPE_TITLE);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         card.addView(title);
         card.addView(detailLine("Publisher", entry.optString("publisher")));
@@ -4145,8 +4204,8 @@ public class MainActivity extends Activity {
             TextView body = new TextView(this);
             body.setText(description);
             body.setTextColor(TEXT_COLOR());
-            body.setTextSize(12);
-            body.setPadding(0, dip(2), 0, 0);
+            body.setTextSize(Theme.TYPE_BODY);
+            body.setPadding(0, dip(Theme.SPACE_XS), 0, 0);
             card.addView(body);
         }
         String host = hostOf(url);
@@ -4191,12 +4250,12 @@ public class MainActivity extends Activity {
             TextView link = new TextView(this);
             link.setText(docs);
             link.setTextColor(ECHO_COLOR());
-            link.setTextSize(12);
-            link.setPadding(0, dip(2), 0, 0);
+            link.setTextSize(Theme.TYPE_META);
+            link.setPadding(0, dip(Theme.SPACE_XS), 0, 0);
             link.setContentDescription("Open the documentation of " + name);
             link.setOnClickListener(v -> {
                 try {
-                    startActivity(new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(docs)));
+                    openInAppBrowser(docs);
                 } catch (Exception e) {
                     chatNote("Nothing on this phone opens web links.");
                 }
@@ -4247,8 +4306,8 @@ public class MainActivity extends Activity {
         TextView line = new TextView(this);
         line.setText(label + ": " + value);
         line.setTextColor(MUTED_COLOR());
-        line.setTextSize(12);
-        line.setPadding(0, dip(2), 0, 0);
+        line.setTextSize(Theme.TYPE_META);
+        line.setPadding(0, dip(Theme.SPACE_XS), 0, 0);
         return line;
     }
 
@@ -4483,6 +4542,7 @@ public class MainActivity extends Activity {
                     if (data.optBoolean("ok", false)) {
                         int tools = data.optInt("tools", data.optInt("tool_count", -1));
                         message = "Connection OK" + (tools >= 0 ? " · " + tools + " tools" : "") + ".";
+                        Sounds.play(this, Sounds.SUCCESS);
                     } else {
                         message = "The test failed: " + data.optString("error", "unknown error");
                     }
@@ -4534,8 +4594,7 @@ public class MainActivity extends Activity {
                     } else if (!authorizationUrl.isEmpty()) {
                         pendingOauthId = cid;
                         try {
-                            startActivity(new Intent(Intent.ACTION_VIEW,
-                                    android.net.Uri.parse(authorizationUrl)));
+                            AuthTabs.open(MainActivity.this, authorizationUrl);
                             chatNote("Opening the browser to authorize " + name + ".");
                         } catch (Exception e) {
                             pendingOauthId = "";
@@ -4593,22 +4652,23 @@ public class MainActivity extends Activity {
         void show() {
             LinearLayout box = new LinearLayout(MainActivity.this);
             box.setOrientation(LinearLayout.VERTICAL);
-            int pad = dip(12);
+            int pad = dip(Theme.SPACE_L);
             box.setPadding(pad, 0, pad, 0);
             TextView intro = new TextView(MainActivity.this);
             intro.setText("Enter this code at github.com/login/device");
             intro.setTextColor(MUTED_COLOR());
-            intro.setTextSize(14);
+            intro.setTextSize(Theme.TYPE_BODY);
             box.addView(intro);
             TextView code = textView(userCode, TEXT_COLOR(), true, false);
             code.setTypeface(Typeface.MONOSPACE);
             code.setTextSize(TypedValue.COMPLEX_UNIT_SP, 28);
             code.setGravity(Gravity.CENTER);
-            code.setBackground(Glass.well(MainActivity.this, 16));
-            code.setPadding(dip(16), dip(12), dip(16), dip(12));
+            code.setBackground(Glass.well(MainActivity.this, Theme.RADIUS_WELL));
+            code.setPadding(dip(Theme.SPACE_L), dip(Theme.SPACE_M),
+                    dip(Theme.SPACE_L), dip(Theme.SPACE_M));
             LinearLayout.LayoutParams codeParams = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            codeParams.setMargins(0, dip(10), 0, dip(10));
+            codeParams.setMargins(0, dip(Theme.SPACE_M), 0, dip(Theme.SPACE_M));
             box.addView(code, codeParams);
             LinearLayout actions = new LinearLayout(MainActivity.this);
             actions.setOrientation(LinearLayout.VERTICAL);
@@ -4618,7 +4678,7 @@ public class MainActivity extends Activity {
             actions.addView(copyCode);
             Button openGithub = skillButton("Open github.com/login/device", v -> {
                 try {
-                    startActivity(new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(verificationUri)));
+                    AuthTabs.open(MainActivity.this, verificationUri);
                 } catch (Exception e) {
                     chatNote("Nothing on this phone opens web links.");
                 }
@@ -4628,7 +4688,7 @@ public class MainActivity extends Activity {
             actions.addView(openGithub);
             box.addView(actions);
             status = textView("Waiting for GitHub approval...", MUTED_COLOR(), false, false);
-            status.setPadding(0, dip(12), 0, dip(4));
+            status.setPadding(0, dip(Theme.SPACE_M), 0, dip(Theme.SPACE_XS));
             box.addView(status);
             dialog = Dialogs.newBuilder(MainActivity.this)
                     .setTitle("Sign in with GitHub - " + name)
@@ -4686,6 +4746,7 @@ public class MainActivity extends Activity {
                     close(false);
                     refreshConnectors();
                     refreshLibrary();
+                    Sounds.play(MainActivity.this, Sounds.SUCCESS);
                     Dialogs.newBuilder(MainActivity.this)
                             .setTitle("Connected")
                             .setMessage("GitHub connected" + (username.isEmpty() ? "" : " as @" + username))
@@ -4816,6 +4877,7 @@ public class MainActivity extends Activity {
     }
 
     private void oauthFailure(String name, String error) {
+        Sounds.play(this, Sounds.ERROR); // a dialog, not a chat line: the append() hook never sees it
         Dialogs.newBuilder(this)
                 .setTitle("Authorization failed")
                 .setMessage(name.isEmpty() ? error : "Could not authorize " + name + ": " + error)
@@ -4880,23 +4942,23 @@ public class MainActivity extends Activity {
         TextView header = new TextView(this);
         header.setText("GitHub account");
         header.setTextColor(TEXT_COLOR());
-        header.setTextSize(13);
+        header.setTextSize(Theme.TYPE_TITLE);
         header.setTypeface(Typeface.DEFAULT_BOLD);
-        header.setPadding(0, dip(6), 0, 0);
+        header.setPadding(0, dip(Theme.SPACE_S), 0, 0);
         card.addView(header);
         TextView body = new TextView(this);
         body.setText("Sign in with a one-time code. No client secret or redirect URI is needed.");
         body.setTextColor(MUTED_COLOR());
-        body.setTextSize(12);
-        body.setPadding(0, dip(2), 0, 0);
+        body.setTextSize(Theme.TYPE_META);
+        body.setPadding(0, dip(Theme.SPACE_XS), 0, 0);
         card.addView(body);
         String username = installed == null ? "" : installed.optString("username", "");
         if (!username.isEmpty()) {
             TextView account = new TextView(this);
             account.setText("Connected as @" + username);
             account.setTextColor(OK_COLOR());
-            account.setTextSize(14);
-            account.setPadding(0, dip(8), 0, 0);
+            account.setTextSize(Theme.TYPE_BODY);
+            account.setPadding(0, dip(Theme.SPACE_S), 0, 0);
             card.addView(account);
             Button disconnect = skillButton("Disconnect", v -> onDisconnect.run());
             disconnect.setContentDescription("Disconnect GitHub account " + username);
@@ -4958,45 +5020,45 @@ public class MainActivity extends Activity {
         TextView header = new TextView(this);
         header.setText("Authentication");
         header.setTextColor(TEXT_COLOR());
-        header.setTextSize(13);
+        header.setTextSize(Theme.TYPE_TITLE);
         header.setTypeface(Typeface.DEFAULT_BOLD);
-        header.setPadding(0, dip(6), 0, 0);
+        header.setPadding(0, dip(Theme.SPACE_S), 0, 0);
         card.addView(header);
         TextView body = new TextView(this);
         body.setText(name + " does not support automatic app registration. Create your own"
                 + " OAuth App on the provider, enter its client ID and client secret here,"
                 + " and register this callback URL: " + OAUTH_CALLBACK);
         body.setTextColor(MUTED_COLOR());
-        body.setTextSize(12);
-        body.setPadding(0, dip(2), 0, 0);
+        body.setTextSize(Theme.TYPE_META);
+        body.setPadding(0, dip(Theme.SPACE_XS), 0, 0);
         card.addView(body);
         String note = entry.optString("authAlternativesNote");
         if (!note.isEmpty()) {
             TextView noteLine = new TextView(this);
             noteLine.setText(note);
             noteLine.setTextColor(MUTED_COLOR());
-            noteLine.setTextSize(12);
-            noteLine.setPadding(0, dip(2), 0, 0);
+            noteLine.setTextSize(Theme.TYPE_META);
+            noteLine.setPadding(0, dip(Theme.SPACE_XS), 0, 0);
             card.addView(noteLine);
         }
         TextView state = new TextView(this);
         state.setText("Client ID: " + (clientId.isEmpty() ? "not set" : clientId)
                 + " · Client secret: " + (secretSet ? "configured" : "not set"));
         state.setTextColor(MUTED_COLOR());
-        state.setTextSize(12);
-        state.setPadding(0, dip(2), 0, 0);
+        state.setTextSize(Theme.TYPE_META);
+        state.setPadding(0, dip(Theme.SPACE_XS), 0, 0);
         card.addView(state);
         String docsUrl = entry.optString("docsUrl");
         if (!docsUrl.isEmpty()) {
             TextView link = new TextView(this);
             link.setText(docsUrl);
             link.setTextColor(ECHO_COLOR());
-            link.setTextSize(12);
-            link.setPadding(0, dip(2), 0, 0);
+            link.setTextSize(Theme.TYPE_META);
+            link.setPadding(0, dip(Theme.SPACE_XS), 0, 0);
             link.setContentDescription("How to create an OAuth App for " + name);
             link.setOnClickListener(v -> {
                 try {
-                    startActivity(new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(docsUrl)));
+                    openInAppBrowser(docsUrl);
                 } catch (Exception e) {
                     chatNote("Nothing on this phone opens web links.");
                 }
@@ -5020,7 +5082,7 @@ public class MainActivity extends Activity {
                                         Runnable onSaved) {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
-        int pad = dip(8);
+        int pad = dip(Theme.SPACE_L);
         box.setPadding(pad, 0, pad, 0);
         android.widget.EditText idField = field(box, "Client ID", existingClientId);
         android.widget.EditText secretField = field(box, secretSet
@@ -5125,7 +5187,7 @@ public class MainActivity extends Activity {
         String name = entry.optString("name");
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
-        int pad = dip(8);
+        int pad = dip(Theme.SPACE_L);
         box.setPadding(pad, 0, pad, 0);
         TextView note = new TextView(this);
         note.setText("Used as bearer auth and stored encrypted. The value is never shown again.");
@@ -5498,7 +5560,8 @@ public class MainActivity extends Activity {
         view.setTextColor(MUTED_COLOR());
         view.setTextSize(13);
         view.setLineSpacing(0, 1.2f);
-        view.setPadding(dip(8), dip(16), dip(8), dip(16));
+        view.setPadding(dip(Theme.SPACE_S), dip(Theme.SPACE_L),
+                dip(Theme.SPACE_S), dip(Theme.SPACE_L));
         return view;
     }
 
@@ -5507,15 +5570,15 @@ public class MainActivity extends Activity {
         boolean enabled = skill.optBoolean("enabled", true);
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.VERTICAL);
-        int pad = dip(12);
-        row.setPadding(pad, dip(10), pad, dip(4));
+        int pad = dip(Theme.SPACE_M);
+        row.setPadding(pad, pad, pad, pad);
         row.setBackground(cardBackdrop());
         row.setElevation(dip(2));
 
         TextView title = new TextView(this);
         title.setText(enabled ? name : name + " (disabled)");
         title.setTextColor(enabled ? TEXT_COLOR() : MUTED_COLOR());
-        title.setTextSize(15);
+        title.setTextSize(Theme.TYPE_TITLE);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         row.addView(title);
 
@@ -5524,9 +5587,9 @@ public class MainActivity extends Activity {
             TextView desc = new TextView(this);
             desc.setText(description);
             desc.setTextColor(MUTED_COLOR());
-            desc.setTextSize(12);
+            desc.setTextSize(Theme.TYPE_META);
             desc.setLineSpacing(0, 1.15f);
-            desc.setPadding(0, dip(2), 0, 0);
+            desc.setPadding(0, dip(Theme.SPACE_XS), 0, 0);
             desc.setMaxLines(3);
             row.addView(desc);
         }
@@ -5540,25 +5603,25 @@ public class MainActivity extends Activity {
 
         LinearLayout.LayoutParams wrap = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        wrap.setMargins(0, 0, 0, dip(8));
+        wrap.setMargins(0, 0, 0, dip(Theme.SPACE_S));
         row.setLayoutParams(wrap);
         return row;
     }
 
     /** The rounded card backdrop the design gives cards, chips and pills. */
     private GradientDrawable cardBackdrop() {
-        return Glass.surface(this, 18);
+        return Glass.surface(this, Theme.RADIUS_CARD);
     }
 
     private Button skillButton(String label, View.OnClickListener onClick) {
         Button button = new Button(this, null, 0);
         button.setText(label);
         button.setTextSize(12);
-        button.setPadding(dip(14), dip(8), dip(14), dip(8));
+        button.setPadding(dip(14), dip(Theme.SPACE_S), dip(14), dip(Theme.SPACE_S));
         paintPill(button, false);
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        params.setMargins(0, dip(8), dip(8), 0);
+        params.setMargins(0, dip(Theme.SPACE_S), dip(Theme.SPACE_S), 0);
         button.setLayoutParams(params);
         button.setOnClickListener(onClick);
         return button;
@@ -5616,7 +5679,8 @@ public class MainActivity extends Activity {
         view.setTextSize(12);
         view.setLineSpacing(0, 1.15f);
         view.setTypeface(Typeface.MONOSPACE);
-        view.setPadding(dip(16), dip(12), dip(16), dip(12));
+        view.setPadding(dip(Theme.SPACE_L), dip(Theme.SPACE_M),
+                dip(Theme.SPACE_L), dip(Theme.SPACE_M));
         wrap.addView(view);
         Dialogs.newBuilder(this)
                 .setTitle(title)
@@ -5879,7 +5943,8 @@ public class MainActivity extends Activity {
         view.setTextColor(TEXT_COLOR());
         view.setTextSize(TypedValue.COMPLEX_UNIT_SP, FONT_SIZES[fontIndex]);
         view.setTypeface(fontTypeface);
-        view.setPadding(dip(16), dip(12), dip(16), dip(12));
+        view.setPadding(dip(Theme.SPACE_L), dip(Theme.SPACE_M),
+                dip(Theme.SPACE_L), dip(Theme.SPACE_M));
         wrap.addView(view);
         Button copy = new Button(this);
         copy.setText("Copy report");
@@ -5987,7 +6052,8 @@ public class MainActivity extends Activity {
     private void addSkillDialog() {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dip(16), dip(12), dip(16), 0); // was raw pixels: invisible margins on hi-dpi
+        box.setPadding(dip(Theme.SPACE_L), dip(Theme.SPACE_M),
+                dip(Theme.SPACE_L), 0); // was raw pixels: invisible margins on hi-dpi
         TextView error = new TextView(this);
         error.setTextColor(ERROR_COLOR());
         error.setTextSize(12);
@@ -5997,7 +6063,8 @@ public class MainActivity extends Activity {
         name.setTextColor(TEXT_COLOR());
         name.setHintTextColor(MUTED_COLOR());
         name.setBackground(inputWell());
-        name.setPadding(dip(12), dip(10), dip(12), dip(10));
+        name.setPadding(dip(Theme.SPACE_M), dip(Theme.SPACE_S),
+                dip(Theme.SPACE_M), dip(Theme.SPACE_S));
         name.setSingleLine(true);
         EditText content = new EditText(this);
         content.setHint("SKILL.md: starts with '---', has 'name:' and 'description:'");
@@ -6007,7 +6074,8 @@ public class MainActivity extends Activity {
         content.setGravity(Gravity.TOP);
         content.setTypeface(Typeface.MONOSPACE);
         content.setBackground(inputWell());
-        content.setPadding(dip(12), dip(10), dip(12), dip(10));
+        content.setPadding(dip(Theme.SPACE_M), dip(Theme.SPACE_S),
+                dip(Theme.SPACE_M), dip(Theme.SPACE_S));
         Button pick = new Button(this, null, 0);
         pick.setText("Pick a SKILL.md file...");
         pick.setTextSize(12);
@@ -6216,11 +6284,16 @@ public class MainActivity extends Activity {
 
     /** Send becomes STOP while an answer or command runs: the input keeps what was typed. */
     private void setTurnBusy(boolean on) {
+        boolean was = turnBusy;
         turnBusy = on;
         applySendMode();
         if (!on) {
             stopThinking(); // whatever the turn's end, no thinking timer may tick on
+            if (was && !stopPressed) {
+                Sounds.play(this, Sounds.SUCCESS); // a turn that finished: not one the user stopped
+            }
         }
+        stopPressed = false; // consumed here and on a new turn: never dings late
     }
 
     private void applySendMode() {
@@ -6261,6 +6334,7 @@ public class MainActivity extends Activity {
         if (!ready || !turnBusy) {
             return;
         }
+        stopPressed = true; // the turn end that follows is a cancel: no success ding
         CrashReporter.log("(stop pressed)");
         cardStopRunning();
         stopThinking(); // the timer freezes now; busy(false) re-asserts the button afterwards
@@ -6355,6 +6429,7 @@ public class MainActivity extends Activity {
             renderAttachChips();
             try {
                 boot.callAttr("submit", message.toString());
+                Sounds.play(this, Sounds.SEND); // Python took the message: never on the STOP path
             } catch (Exception e) {
                 pendingEcho = null; // no echo will consume it: the next message echoes itself
                 append("Could not deliver that: " + e.getMessage(), K_ERROR, null, null, null);
@@ -6365,6 +6440,7 @@ public class MainActivity extends Activity {
         }
         try {
             lastUserText = text; boot.callAttr("submit", text);
+            Sounds.play(this, Sounds.SEND); // Python took the message: never on the STOP path
         } catch (Exception e) {
             // A Python-side refusal must never take the app down; report asynchronously:
             // the process is alive here, so a blocking send would only freeze the UI.
@@ -6647,6 +6723,7 @@ public class MainActivity extends Activity {
             runOnUi(() -> { // a reply that ended inside a code block is kept as text, shown whole
                 MainActivity me = current;
                 if (me != null) {
+                    me.stopPressed = true; // a session that ends under a running turn did not finish it: no success ding
                     me.setTurnBusy(false); // nothing runs anymore: Send comes back
                     if (me.markdown != null) {
                         String rest = me.markdown.flush(); // the open block back as markdown
@@ -6773,6 +6850,9 @@ public class MainActivity extends Activity {
                     chatList.removeView(view);
                 }
             }
+        }
+        if (K_ERROR.equals(kind) && !replaying && !archiveReplay) {
+            Sounds.play(this, Sounds.ERROR); // live error lines only: replays stay silent
         }
         paint(segment);
         updateEmptyState();
@@ -8453,6 +8533,7 @@ public class MainActivity extends Activity {
             }
             browserView = null;
         }
+        Sounds.release(); // the pool must not outlive the Activity: a recreate builds a fresh one
         super.onDestroy();
         addDialog = null;
         if (isFinishing()) { // a real exit, not a rotation: the session will not clean up after itself
@@ -9700,6 +9781,9 @@ public class MainActivity extends Activity {
         settings.setDisplayZoomControls(false);
         settings.setAllowFileAccess(false);
         settings.setAllowContentAccess(false);
+        settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+        settings.setAllowFileAccessFromFileURLs(false);
+        settings.setAllowUniversalAccessFromFileURLs(false);
         if (Build.VERSION.SDK_INT >= 33) {
             settings.setAlgorithmicDarkeningAllowed(Theme.isDark(this));
         } else if (Build.VERSION.SDK_INT >= 29) {
@@ -9805,6 +9889,17 @@ public class MainActivity extends Activity {
         reload.setContentDescription(go ? "Go to the typed address" : "Reload the page");
     }
 
+    /** General web links use the existing Browser page; other schemes keep their external handoff. */
+    private void openInAppBrowser(String url) {
+        if (browserView == null || browserUrl == null || !BrowserUrls.inApp(url)) {
+            openExternalUrl(url);
+            return;
+        }
+        browserUrl.setText(url);
+        showPage(PAGE_BROWSER);
+        browserGo();
+    }
+
     /** Loads what the address bar says: a URL when it looks like one, a search otherwise. */
     private void browserGo() {
         if (browserUrl == null || browserView == null) {
@@ -9888,7 +9983,27 @@ public class MainActivity extends Activity {
             return;
         }
         try {
-            startActivity(new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)));
+            Intent intent;
+            if ("intent".equals(scheme)) {
+                intent = Intent.parseUri(url, Intent.URI_INTENT_SCHEME);
+                intent.setSelector(null);
+                intent.setComponent(null);
+                intent.setPackage(null);
+                // A web page may not lend this app's URI permissions (its FileProvider) to
+                // whatever app answers: the launch flags of the URI are kept minus the grants.
+                intent.setFlags(intent.getFlags() & ~(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                        | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                        | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+                        | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION));
+                intent.addCategory(Intent.CATEGORY_BROWSABLE);
+                if (getPackageManager().resolveActivity(intent, 0) == null) {
+                    Toast.makeText(this, "No app can open this link", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+            } else {
+                intent = new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url));
+            }
+            startActivity(intent);
         } catch (Exception e) {
             Toast.makeText(this, "No app can open this link", Toast.LENGTH_SHORT).show();
         }

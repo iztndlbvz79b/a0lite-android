@@ -5,7 +5,10 @@ Design source: Figma file "a0lite Android — v0.13 UI"
 `Chat / v0.13`, `Skills / v0.13`, `Instructions / v0.13`, `States / v0.13`.
 This document is the flattened token list the implementation follows.
 
-## Palette
+## Palette (historical v0.13)
+
+> Historical reference only: this v0.13 palette is retained to preserve the original design
+> record. It is superseded by the v0.17.12 token list below and must not be used for new work.
 
 | Token | Hex | Used for |
 |---|---|---|
@@ -84,3 +87,56 @@ Tokens (Theme.java, single source; dark default):
 - Light: unchanged surfaces; accent/link #6D28D9 (9.0:1), send well #E4DBFF
 All markdown colors now come from Theme (Md.java's private palette removed).
 Contrast pinned by tools/host_tests.py Section E (14 pairs, dark+light).
+
+## Consistent spacing, radii and type (v0.20.x)
+
+The current implementation reads these values from `Theme.java` when views are built or
+painted. Dimensions are dp and type sizes are sp; views do not cache tokens across an Activity
+recreate or theme change. This pass is additive: every existing color and its contrast pair
+stays unchanged.
+
+### Spacing
+
+| Token | Value | Primary use |
+|---|---:|---|
+| `SPACE_XS` | 4 dp | Compact inset, metadata separation, small container padding |
+| `SPACE_S` | 8 dp | Gap between rows/cards, vertical card and form-field padding |
+| `SPACE_M` | 12 dp | Card padding, horizontal field inset, section separation |
+| `SPACE_L` | 16 dp | Shared screen edge and dialog-content edge |
+| `SPACE_XL` | 24 dp | Large dialog/window inset and spacious content padding |
+
+Overlay pages own the 16dp screen edge; their list containers do not add a second horizontal
+inset. Cards use 12dp padding and adjacent rows/cards use an 8dp gap. The shared form-field
+rhythm is 12dp horizontally and 8dp vertically.
+
+### Corner radii
+
+| Token | Value | Primary use |
+|---|---:|---|
+| `RADIUS_CARD` | 20 dp | Cards, connector details, AlertDialog and bottom-sheet panels |
+| `RADIUS_WELL` | 16 dp | Input/output wells and selected sheet rows |
+| `RADIUS_PILL` | 22 dp | Buttons, pills and overlay-page headers |
+
+Specialized floating surfaces keep their intentional shapes (for example the 24dp top bar,
+28dp drawer and 30dp composer). `Glass.java` behavior is unchanged: API 31+ window blur remains
+optional and every API level retains the translucent gradient, border and elevation fallback.
+
+### Type and targets
+
+- Titles: `TYPE_TITLE` = 16sp, bold. This covers Settings, connector/library cards, tools and
+  sheet titles; XML page titles already use the same size and weight.
+- Body: `TYPE_BODY` = 15sp by default. Chat and other font-aware body surfaces continue to
+  follow the user's font setting; 15/16sp is the normal-body guidance.
+- Metadata: `TYPE_META` = 12sp and `TYPE_META_SMALL` = 11sp for hints, status and publisher
+  lines. Monospace tool output keeps its established compact scale.
+- Preserve 48dp minimum interactive rows and buttons. The intentional compact chat-card
+  headers stay 29dp, copy icon buttons stay 30dp, and file-card buttons stay 40dp; these are
+  existing compact-chat exceptions, not a reduction made by this token pass.
+
+### Dark/light parity
+
+Every active color has an `L_*` light counterpart, including `L_ACCENT_SOFT`. Dark, Light and
+System selection still recreates the Activity; `onCreate` refreshes tokens, binds every page,
+and calls `paintChrome()`, which reaches `paintTerminalAndBrowser()` as well as chat, drawer,
+Settings, connector, library and tool chrome. `themes.xml` keeps the same dark/light hex values
+as `Theme.java` for platform windows and dialogs.

@@ -15,7 +15,7 @@ import android.view.Window;
  * own panel (v0.20.10): the platform's Material dialog background is a near-black square
  * with no border, which made the picker, form and confirm dialogs read as black boxes
  * beside the app's rounded surface cards. The panel is painted from the live Theme
- * tokens (surface fill, 1dp border, 20dp radius, inset from the screen edges) so Dark,
+ * tokens (surface fill, 1dp border, card radius, inset from the screen edges) so Dark,
  * Light and dark navy all match.
  *
  * It also carries a debug-build guard for the bug that broke the thinking sheet: an
@@ -32,7 +32,7 @@ public final class Dialogs {
         return BuildConfig.DEBUG ? new Guarded(context) : new Styled(context);
     }
 
-    /** Paints the app panel behind a dialog: surface fill, 1dp border, 20dp radius,
+    /** Paints the app panel behind a dialog: surface fill, 1dp border, card radius,
      *  inset 16dp from the sides and 24dp from the top and bottom (the platform inset). */
     static void style(AlertDialog dialog) {
         if (dialog == null || dialog.getWindow() == null) {
@@ -40,9 +40,9 @@ public final class Dialogs {
         }
         Window window = dialog.getWindow();
         Context context = dialog.getContext();
-        GradientDrawable panel = Glass.surface(context, 24, true);
-        int side = Glass.dp(context, 16);
-        int edge = Glass.dp(context, 24);
+        GradientDrawable panel = Glass.surface(context, Theme.RADIUS_CARD, true);
+        int side = Glass.dp(context, Theme.SPACE_L);
+        int edge = Glass.dp(context, Theme.SPACE_XL);
         window.setBackgroundDrawable(new InsetDrawable(panel, side, edge, side, edge));
         Glass.windowBlur(window, true);
         Glass.hideScrollbars(window.getDecorView());
@@ -51,10 +51,11 @@ public final class Dialogs {
             if (raw instanceof android.widget.Button) {
                 android.widget.Button button = (android.widget.Button) raw;
                 button.setBackground(id == android.R.id.button1
-                        ? Glass.accent(context, 22) : Glass.surface(context, 22));
+                        ? Glass.accent(context, Theme.RADIUS_PILL)
+                        : Glass.surface(context, Theme.RADIUS_PILL));
                 button.setTextColor(Theme.ACCENT);
                 button.setAllCaps(false);
-                button.setMinHeight(Glass.dp(context, 44));
+                button.setMinHeight(Glass.dp(context, 48));
                 button.setElevation(Glass.dp(context, 2));
             }
         }
@@ -108,16 +109,16 @@ public final class Dialogs {
         field.setText(initial);
         field.setSelection(field.getText().length());
         field.setSingleLine(true);
-        float density = context.getResources().getDisplayMetrics().density;
-        int pad = Math.round(16 * density);
-        GradientDrawable well = Glass.well(context, 16);
+        int pad = Glass.dp(context, Theme.SPACE_L);
+        int vertical = Glass.dp(context, Theme.SPACE_S);
+        GradientDrawable well = Glass.well(context, Theme.RADIUS_WELL);
         field.setBackground(well);
-        field.setPadding(pad, pad / 2, pad, pad / 2);
+        field.setPadding(pad, vertical, pad, vertical);
         field.setTextColor(Theme.TEXT);
         field.setHintTextColor(Theme.DIM);
-        field.setTextSize(14);
+        field.setTextSize(Theme.TYPE_BODY);
         android.widget.FrameLayout box = new android.widget.FrameLayout(context);
-        box.setPadding(pad, pad / 2, pad, 0);
+        box.setPadding(pad, vertical, pad, 0);
         box.addView(field, new android.widget.FrameLayout.LayoutParams(
                 android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
                 android.widget.FrameLayout.LayoutParams.WRAP_CONTENT));

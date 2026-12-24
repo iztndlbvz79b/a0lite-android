@@ -40,21 +40,22 @@ public class Sheet {
                               DialogInterface.OnClickListener picks) {
         LinearLayout root = new LinearLayout(context);
         root.setOrientation(LinearLayout.VERTICAL);
-        GradientDrawable panel = Glass.surface(context, 24, true);
+        GradientDrawable panel = Glass.surface(context, Theme.RADIUS_CARD, true);
         root.setBackground(panel);
         root.setClipToOutline(true);
         root.setElevation(dp(context, 4));
-        int side = dp(context, 8); // the compact-card padding: 8dp horizontal, 4dp vertical
-        root.setPadding(side, dp(context, 4), side, dp(context, 4));
+        int side = dp(context, Theme.SPACE_S);
+        root.setPadding(side, dp(context, Theme.SPACE_XS), side, dp(context, Theme.SPACE_XS));
 
         TextView title = new TextView(context);
         title.setText(model.title);
-        title.setTextSize(13);
+        title.setTextSize(Theme.TYPE_TITLE);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         title.setTextColor(Theme.DIM);
         title.setMinHeight(dp(context, 40));
         title.setGravity(Gravity.CENTER_VERTICAL);
-        title.setPadding(dp(context, 12), dp(context, 8), dp(context, 12), dp(context, 4));
+        title.setPadding(dp(context, Theme.SPACE_M), dp(context, Theme.SPACE_S),
+                dp(context, Theme.SPACE_M), dp(context, Theme.SPACE_XS));
         root.addView(title);
 
         // the rows scroll (v0.20.12): the Font and theme sheet carries 7 rows, which is
@@ -77,23 +78,24 @@ public class Sheet {
             line.setOrientation(LinearLayout.HORIZONTAL);
             line.setGravity(Gravity.CENTER_VERTICAL);
             line.setMinimumHeight(dp(context, 48)); // the tap target
-            line.setPadding(dp(context, 12), 0, dp(context, 12), 0);
-            GradientDrawable ripple = isCurrent ? Glass.accent(context, 16) : Glass.surface(context, 16);
+            line.setPadding(dp(context, Theme.SPACE_M), 0, dp(context, Theme.SPACE_M), 0);
+            GradientDrawable ripple = isCurrent ? Glass.accent(context, Theme.RADIUS_WELL)
+                    : Glass.surface(context, Theme.RADIUS_WELL);
             line.setBackground(ripple);
             line.setElevation(dp(context, 1));
 
             LinearLayout text = new LinearLayout(context);
             text.setOrientation(LinearLayout.VERTICAL);
-            text.setPadding(0, dp(context, 6), 0, dp(context, 6));
+            text.setPadding(0, dp(context, Theme.SPACE_S), 0, dp(context, Theme.SPACE_S));
             TextView label = new TextView(context);
             label.setText(row.label);
-            label.setTextSize(15);
+            label.setTextSize(Theme.TYPE_BODY);
             label.setTextColor(Theme.TEXT);
             label.setSingleLine(true);
             text.addView(label);
             TextView sub = new TextView(context);
             sub.setText(row.sublabel);
-            sub.setTextSize(11);
+            sub.setTextSize(Theme.TYPE_META_SMALL);
             sub.setTextColor(Theme.DIM);
             sub.setMaxLines(2);
             sub.setPadding(0, dp(context, 1), 0, 0);
@@ -108,7 +110,7 @@ public class Sheet {
             check.setContentDescription(row.label + " selected");
             check.setVisibility(isCurrent ? View.VISIBLE : View.GONE);
             LinearLayout.LayoutParams checkSize = new LinearLayout.LayoutParams(
-                    dp(context, 24), dp(context, 24));
+                    dp(context, Theme.SPACE_XL), dp(context, Theme.SPACE_XL));
             line.addView(check, checkSize);
 
             // TalkBack reads the state with the row: "High, selected" on the current one.
@@ -120,16 +122,17 @@ public class Sheet {
             });
             LinearLayout.LayoutParams rowSpan = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            rowSpan.topMargin = dp(context, 2);
+            rowSpan.topMargin = dp(context, Theme.SPACE_S);
             body.addView(line, rowSpan);
         }
 
         for (String note : model.notes) {
             TextView dim = new TextView(context);
             dim.setText(note);
-            dim.setTextSize(11);
+            dim.setTextSize(Theme.TYPE_META_SMALL);
             dim.setTextColor(Theme.DIM);
-            dim.setPadding(dp(context, 12), dp(context, 4), dp(context, 12), dp(context, 2));
+            dim.setPadding(dp(context, Theme.SPACE_M), dp(context, Theme.SPACE_XS),
+                    dp(context, Theme.SPACE_M), dp(context, Theme.SPACE_XS));
             body.addView(dim);
         }
 
@@ -139,9 +142,9 @@ public class Sheet {
         cancel.setTextColor(Theme.DIM);
         cancel.setGravity(Gravity.CENTER);
         cancel.setMinHeight(dp(context, 48));
-        cancel.setPadding(dp(context, 12), 0, dp(context, 12), 0);
+        cancel.setPadding(dp(context, Theme.SPACE_M), 0, dp(context, Theme.SPACE_M), 0);
         cancel.setContentDescription("Cancel, closes without changes");
-        cancel.setBackground(Glass.surface(context, 22));
+        cancel.setBackground(Glass.surface(context, Theme.RADIUS_PILL));
         cancel.setElevation(dp(context, 2));
         cancel.setOnClickListener(v -> holder[0].dismiss());
         body.addView(cancel, new LinearLayout.LayoutParams(
@@ -167,7 +170,8 @@ public class Sheet {
                     ? (ViewGroup.MarginLayoutParams) lp
                     : new android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                             ViewGroup.LayoutParams.WRAP_CONTENT);
-            pad.setMargins(dp(context, 8), 0, dp(context, 8), dp(context, 8));
+            pad.setMargins(dp(context, Theme.SPACE_S), 0,
+                    dp(context, Theme.SPACE_S), dp(context, Theme.SPACE_S));
             root.setLayoutParams(pad);
         }
         dialog.setCanceledOnTouchOutside(true); // outside closes without changes

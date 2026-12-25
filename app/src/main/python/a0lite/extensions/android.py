@@ -1453,6 +1453,12 @@ def stop() -> str:
     nothing runs; a dim note says what was stopped when something was."""
     from core import kernel
 
+    with suppress(Exception):  # browser futures settle, loading stops, and the cursor hides
+        from java import jclass
+
+        engine = jclass("ai.agentzero.a0lite.BrowserBridge").active()
+        if engine is not None:
+            engine.cancelAll()
     with suppress(Exception):  # a running subagent ends with the answer it belongs to
         from extensions import subagent
 

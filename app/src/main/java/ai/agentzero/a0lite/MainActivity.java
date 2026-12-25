@@ -206,6 +206,11 @@ public class MainActivity extends Activity {
     private TextView browserEmpty;
     private android.widget.ProgressBar browserProgress;
     private WebView browserView;
+    private BrowserBridge browserBridge;
+    private AgentCursorView agentCursor;
+    private ImageView browserStop;
+    private static volatile boolean browserAgentBusy;
+    private static volatile String pendingAgentToolPayload = "";
 
     // Session state lives with the process, not the Activity: a rotation rebuilds the
     // views, the Python session goes on, and the new views show what it says next.
@@ -499,6 +504,7 @@ public class MainActivity extends Activity {
             bootStarted = true;
             new Thread(() -> boot.callAttr("start", getFilesDir().getAbsolutePath(), bridge, BuildConfig.VERSION_NAME), "a0lite").start();
         }
+        dispatchAgentToolIntent(launch);
         new Handler(Looper.getMainLooper()).postDelayed(() -> checkForUpdates(false, false), 1800);
         if (previousSpikeUnfinished) new Handler(Looper.getMainLooper()).postDelayed(() -> { if (!new File(getFilesDir(), "spike-crash.txt").isFile()) showSpikeReport("Last run did not finish\n\n" + readSpikeFile(spikeLogFile())); }, 400);
     }
@@ -1879,6 +1885,9 @@ public class MainActivity extends Activity {
 
     /** Opens one full-screen page over the chat, or closes them all for -1 (item 32). */
     private void showPage(int which) {
+        if (which != PAGE_BROWSER && agentCursor != null) {
+            agentCursor.hide();
+        }
         for (int i = 0; i < overlayPages.length; i++) {
             View page = overlayPages[i];
             page.animate().cancel();
@@ -4790,8 +4799,84 @@ public class MainActivity extends Activity {
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        setIntent(intent);
         android.net.Uri data = intent == null ? null : intent.getData();
         dispatchOauthCallback(data);
+        dispatchAgentToolIntent(intent);
+    }
+
+    /** Model-free tool dispatch exists only in debug builds and still passes tool permissions. */
+    private void dispatchAgentToolIntent(Intent intent) {
+        if (!BuildConfig.DEBUG || intent == null) {
+            return;
+        }
+        String payload = intent.getStringExtra("a0lite_tool");
+        intent.removeExtra("a0lite_tool");
+        if (payload == null || payload.trim().isEmpty()) {
+            return;
+        }
+        pendingAgentToolPayload = payload;
+        if (boot != null && ready) {
+            String next = pendingAgentToolPayload;
+            pendingAgentToolPayload = "";
+            runAgentTool(next);
+        }
+    }
+
+    private void flushAgentToolIntent() {
+        if (!BuildConfig.DEBUG || pendingAgentToolPayload.isEmpty()) {
+            return;
+        }
+        final String payload = pendingAgentToolPayload;
+        pendingAgentToolPayload = "";
+        new Handler(Looper.getMainLooper()).postDelayed(() -> runAgentTool(payload), 500);
+    }
+
+    private void runAgentTool(String payload) {
+        if (!BuildConfig.DEBUG || boot == null || payload == null) {
+            return;
+        }
+        final String name;
+        final String arguments;
+        try {
+            JSONObject request = new JSONObject(payload);
+            name = request.optString("tool", request.optString("name", ""));
+            JSONObject args = request.optJSONObject("args");
+            if (args == null) {
+                args = request.optJSONObject("arguments");
+            }
+            arguments = args == null ? "{}" : args.toString();
+            if (name.isEmpty()) {
+                throw new IllegalArgumentException("missing tool name");
+            }
+        } catch (Exception error) {
+            Log.e("a0lite-tooltest", "invalid request: " + reasonForLog(error));
+            return;
+        }
+        Log.i("a0lite-tooltest", "dispatch " + name);
+        runBg(() -> {
+            String result;
+            try {
+                result = boot.callAttr("tool_invoke", name, arguments).toString();
+            } catch (Exception error) {
+                result = "{\"ok\":false,\"error\":\"" + reasonForLog(error) + "\"}";
+            }
+            agentToolLog("result " + result);
+        });
+    }
+
+    private static String reasonForLog(Throwable error) {
+        String message = error.getMessage() == null ? error.getClass().getSimpleName() : error.getMessage();
+        return message.replace('"', '\'').replace('\n', ' ');
+    }
+
+    private static void agentToolLog(String message) {
+        int offset = 0;
+        while (offset < message.length()) {
+            int end = Math.min(message.length(), offset + 3000);
+            Log.i("a0lite-tooltest", message.substring(offset, end));
+            offset = end;
+        }
     }
 
     /** The browser landed on the app's a0lite:// redirect: hand the full URI to Python,
@@ -6297,6 +6382,9 @@ public class MainActivity extends Activity {
     }
 
     private void applySendMode() {
+        if (browserStop != null) {
+            browserStop.setVisibility(turnBusy || browserAgentBusy ? View.VISIBLE : View.GONE);
+        }
         if (sendButton == null) {
             return;
         }
@@ -6331,7 +6419,15 @@ public class MainActivity extends Activity {
      * Running cards settle to "stopped" at once, their partial output kept; Python's
      * cancellation records cut-off tool calls as interrupted, so the next message just works. */
     private void requestStop() {
-        if (!ready || !turnBusy) {
+        if (!ready || (!turnBusy && !browserAgentBusy)) {
+            return;
+        }
+        BrowserBridge engine = BrowserBridge.active();
+        if (engine != null) {
+            engine.cancelAll();
+        }
+        if (!turnBusy) {
+            cardStopRunning();
             return;
         }
         stopPressed = true; // the turn end that follows is a cancel: no success ding
@@ -6577,6 +6673,43 @@ public class MainActivity extends Activity {
             });
         }
 
+        // Browser delegates for Java sink callers. Python normally uses BrowserBridge.active();
+        // either route blocks only its executor worker and marshals WebView work to the UI thread.
+        public String browserOpen(String url) {
+            BrowserBridge engine = BrowserBridge.active();
+            return engine == null ? BrowserBridge.unavailable() : engine.open(url);
+        }
+
+        public String browserRead(int maxChars) {
+            BrowserBridge engine = BrowserBridge.active();
+            return engine == null ? BrowserBridge.unavailable() : engine.read(maxChars);
+        }
+
+        public String browserClick(String ref) {
+            BrowserBridge engine = BrowserBridge.active();
+            return engine == null ? BrowserBridge.unavailable() : engine.click(ref);
+        }
+
+        public String browserType(String ref, String text, boolean clear, boolean submit) {
+            BrowserBridge engine = BrowserBridge.active();
+            return engine == null ? BrowserBridge.unavailable() : engine.type(ref, text, clear, submit);
+        }
+
+        public String browserScroll(String direction, int amountPx, String ref) {
+            BrowserBridge engine = BrowserBridge.active();
+            return engine == null ? BrowserBridge.unavailable() : engine.scroll(direction, amountPx, ref);
+        }
+
+        public String browserBack() {
+            BrowserBridge engine = BrowserBridge.active();
+            return engine == null ? BrowserBridge.unavailable() : engine.back();
+        }
+
+        public String browserScreenshot() {
+            BrowserBridge engine = BrowserBridge.active();
+            return engine == null ? BrowserBridge.unavailable() : engine.screenshot();
+        }
+
         // A status line, such as "Done": quieter than the reply around it. When the turn
         // made or changed files in the workspace, cards for them follow the status line.
         public void writeStatus(final String text) {
@@ -6713,6 +6846,7 @@ public class MainActivity extends Activity {
                     me.showWelcome();
                     me.syncSettingsToPython();
                     me.flushOauthCallback(); // a redirect that started this cold launch
+                    me.flushAgentToolIntent();
                 }
             });
         }
@@ -8525,6 +8659,15 @@ public class MainActivity extends Activity {
         for (PermissionCard card : permissionCards.values()) {
             card.dispose();
         }
+        if (browserBridge != null) {
+            browserBridge.close();
+            browserBridge = null;
+        }
+        if (agentCursor != null) {
+            agentCursor.dispose();
+            agentCursor = null;
+        }
+        browserAgentBusy = false;
         if (browserView != null) { // a WebView outliving its window would leak the activity
             try {
                 browserView.stopLoading();
@@ -9737,6 +9880,13 @@ public class MainActivity extends Activity {
         browserEmpty = findViewById(R.id.browser_empty);
         browserProgress = findViewById(R.id.browser_progress);
         browserView = findViewById(R.id.browser_view);
+        agentCursor = findViewById(R.id.agent_cursor);
+        browserStop = findViewById(R.id.browser_stop);
+        if (browserStop != null) {
+            browserStop.setColorFilter(ERROR_COLOR());
+            browserStop.setOnClickListener(v -> requestStop());
+            browserStop.setVisibility(turnBusy || browserAgentBusy ? View.VISIBLE : View.GONE);
+        }
         Glass.hideScrollbars(browserView);
         if (browserUrl != null) {
             browserUrl.setOnEditorActionListener((v, actionId, event) -> {
@@ -9802,6 +9952,10 @@ public class MainActivity extends Activity {
 
             @Override
             public void onPageStarted(WebView view, String url, Bitmap favicon) {
+                BrowserBridge engine = BrowserBridge.active();
+                if (engine != null) {
+                    engine.pageStarted();
+                }
                 if (browserEmpty != null) {
                     browserEmpty.setVisibility(View.GONE);
                 }
@@ -9819,12 +9973,20 @@ public class MainActivity extends Activity {
                     browserProgress.setVisibility(View.INVISIBLE); // invisible, not gone: the bar never jumps
                 }
                 showBrowserUrl(url);
+                BrowserBridge engine = BrowserBridge.active();
+                if (engine != null) {
+                    engine.pageFinished();
+                }
             }
 
             @Override
             public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
                 if (request == null || !request.isForMainFrame()) {
                     return;
+                }
+                BrowserBridge engine = BrowserBridge.active();
+                if (engine != null) {
+                    engine.pageError(String.valueOf(error.getDescription()));
                 }
                 browserFailed(request.getUrl().toString(), String.valueOf(error.getDescription()));
             }
@@ -9846,6 +10008,44 @@ public class MainActivity extends Activity {
         // A link to a file the WebView cannot render goes to another app instead of doing nothing.
         browserView.setDownloadListener((url, userAgent, contentDisposition, mimetype, contentLength) ->
                 openExternalUrl(url));
+        browserBridge = new BrowserBridge(this);
+    }
+
+    WebView agentWebView() {
+        return browserView;
+    }
+
+    AgentCursorView agentCursor() {
+        return agentCursor;
+    }
+
+    boolean agentBrowserVisible() {
+        return overlayPages[PAGE_BROWSER] != null
+                && overlayPages[PAGE_BROWSER].getVisibility() == View.VISIBLE;
+    }
+
+    void agentBrowserBusy(boolean on) {
+        browserAgentBusy = on;
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            applySendMode();
+        } else {
+            runOnUiThread(this::applySendMode);
+        }
+    }
+
+    /** BrowserBridge's open op shows the page and waits for onPageFinished. */
+    void agentOpenBrowser(String url) {
+        if (browserView == null) {
+            throw new IllegalStateException("the browser is not available");
+        }
+        browserUrl.setText(url);
+        browserUrl.clearFocus();
+        hideKeyboard(browserUrl);
+        showPage(PAGE_BROWSER);
+        if (browserEmpty != null) {
+            browserEmpty.setVisibility(View.GONE);
+        }
+        browserView.loadUrl(url);
     }
 
     /** Opens the page; nothing to reset, the WebView keeps whatever it last showed. */

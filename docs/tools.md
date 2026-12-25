@@ -54,6 +54,8 @@ allow-for-chat). Blocked in Plan mode.
 | `apply_patch` | OpenAI apply_patch | `patch` | allowed in scope | blocked | ~180 |
 | `file_search` | OpenAI file_search | `command` (`regex`/`keyword`/`list_dir`), `pattern`, `path`, `glob`, `depth`, `max_matches` | allowed | allowed | ~150 |
 | `web_fetch` | Anthropic web_fetch | `url`, `max_chars` | ask once per chat | allowed | ~110 |
+| `browser_open` / `browser_read` / `browser_click` / `browser_type` | model browser control | `url`; `max_chars`; `ref`; `ref`, `text`, `clear`, `submit` | one Browser row, ask once per chat; sensitive actions ask every time | read only | ~700 total |
+| `browser_scroll` / `browser_back` / `browser_screenshot` | model browser control | `direction`, `amount_px`, optional `ref`; none; none | same Browser row; screenshot is read-only | scroll/back blocked; screenshot allowed | ~250 total |
 | `web_search` | vendor web search | `query`, `max_results` (5, max 8) | ask once per chat (needs setup) | allowed | ~100 |
 | `memory` | Anthropic memory_20250818 | `command`, `path`, `file_text`/`old_str`/`new_str`/`insert_line`/`new_path` | ask once per chat; OFF by default | `view` only | ~200 |
 | `image_generation` | OpenAI Images API | `prompt`, `model` (`gpt-image-1`), `size` | ask before each generation; OFF by default; provider must support `/images/generations` | blocked | ~100 |
@@ -75,6 +77,22 @@ at once as the model asks for (no fixed concurrency cap); only the turns per chi
 Existing mechanisms kept: the terminal tool (unchanged), MCP connectors, Skills, attachments
 and file cards; permission prompts use the same card as connectors; all tool arguments,
 results, cards, history and crash output pass through `bridge.redact`.
+
+## Browser safety
+
+The browser tools drive the existing hardened in-app WebView through `evaluateJavascript` only;
+there is no JavascriptInterface. `browser_read` returns page text and numbered `gN:eM` element refs
+inside an explicit untrusted-data wrapper. Navigation increments the generation, so a stale ref
+fails closed and must be refreshed with `browser_read`. Password values are never extracted or
+returned; typing reports only a character count.
+
+Clicks and typing use cached element metadata before dispatch. Password fields, submit controls,
+form submission, javascript: links, and login/signup/purchase/payment/deletion/removal/transfer
+wording take the six-argument approval-required card path. That card offers Allow once and Deny
+only and is not satisfied by Allow for chat. Unknown metadata also asks. The browser Stop control
+cancels pending operations, completes their waiters, stops loading, and hides the native cursor.
+Screenshots draw only the WebView (with a PixelCopy fallback), save under app-private workspace
+`browser_screenshots/`, and never include the cursor overlay. No storage permission is added.
 
 Host tests: `tools/test_android_tools.py` (bash persistence/truncation/timeout, text_editor
 edge cases and path escapes, apply_patch rollback, memory caps/traversal/redaction, web_fetch

@@ -523,7 +523,7 @@ def part13():
         check("13 the grant is one key only, not bash or the others",
               at._allowed_chat == {"subagent_bash"}, at._allowed_chat)
         check("13 the parent's policy keys are unchanged",
-              at._ASK_ONCE == {"bash", "web_fetch", "web_search", "memory"}, at._ASK_ONCE)
+              at._ASK_ONCE == {"bash", "web_fetch", "web_search", "memory", "browser"}, at._ASK_ONCE)
         denied = run(at.ask_once("bash", {"command": "echo hi"}))
         check("13 the parent's own bash approval is asked and not pre-granted",
               denied is False and asks[-1] == "bash" and "bash" not in at._allowed_chat,

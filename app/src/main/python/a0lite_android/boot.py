@@ -185,6 +185,41 @@ def stop() -> str:
     return str(stop_now())
 
 
+def tool_invoke(name, args_json="{}") -> str:
+    """DEBUG intent bridge: invoke one registered tool without a configured provider."""
+    import concurrent.futures
+
+    from extensions.android import schedule_on_loop
+
+    future: concurrent.futures.Future = concurrent.futures.Future()
+
+    def dispatch():
+        async def job():
+            try:
+                from extensions import tools
+
+                arguments = json.loads(str(args_json or "{}"))
+                if not isinstance(arguments, dict):
+                    raise ValueError("tool arguments must be a JSON object")
+                result = await tools.run({"id": "debug-tool", "type": "function",
+                                          "function": {"name": str(name),
+                                                       "arguments": json.dumps(arguments)}})
+                future.set_result(json.dumps({"ok": not result.startswith("Error:"),
+                                              "tool": str(name), "result": result}))
+            except Exception as e:
+                future.set_result(json.dumps({"ok": False, "tool": str(name),
+                                              "error": f"{type(e).__name__}: {e}"}))
+
+        asyncio.ensure_future(job())
+
+    try:
+        if not schedule_on_loop(dispatch):
+            return '{"ok": false, "error": "the session is not running"}'
+        return future.result(180)
+    except Exception as e:
+        return json.dumps({"ok": False, "error": f"{type(e).__name__}: {e}"})
+
+
 def stage_images(urls) -> str:
     """The images of the message the app is about to send (JSON list of data URLs)."""
     from extensions.android import stage_images as stage
@@ -1074,7 +1109,7 @@ def term_poll(since=0) -> str:
 
 JAVA_SURFACE = ("submit", "start", "reattach", "chat_busy", "new_chat", "set_thinking",
                 "set_mode", "thinking", "thinking_supported", "stop", "stage_images",
-                "model_accepts_images", "workspace_files", "workspace_path", "model_line",
+                "model_accepts_images", "workspace_files", "workspace_path", "model_line", "tool_invoke",
                 "history_list", "history_size", "history_open", "history_delete",
                 "history_rename", "history_pin", "history_export", "history_storage",
                 "history_clear", "history_autosave", "history_interrupted", "history_options",

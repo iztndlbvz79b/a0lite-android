@@ -46,20 +46,22 @@ READ_CONCURRENCY = 4  # read-only tools that may run at once
 
 _READONLY = {"file_search", "list_dir", "web_search", "web_fetch", "tool_search"}
 # tools.run classification: reads may run together, writes go one at a time
-_READ_TOOLS = _READONLY | {"bash"}
-_WRITE_TOOLS = {"text_editor", "apply_patch", "memory", "code_execution", "image_generation"}
-_ASK_ONCE = {"bash", "web_fetch", "web_search", "memory"}  # policy: ask once per chat
+_READ_TOOLS = _READONLY | {"bash", "browser_read", "browser_screenshot"}
+_WRITE_TOOLS = {"text_editor", "apply_patch", "memory", "code_execution", "image_generation",
+                "browser_open", "browser_click", "browser_type", "browser_scroll", "browser_back"}
+_ASK_ONCE = {"bash", "web_fetch", "web_search", "memory", "browser"}  # policy: ask once per chat
 _SUBAGENT_ASK = {"bash": "subagent_bash", "apply_patch": "subagent_apply_patch",
                  "terminal": "subagent_terminal"}  # extra tools a subagent may be given: separate grants
 _ASK_KEYS = _ASK_ONCE | set(_SUBAGENT_ASK.values()) | {"image_generation"}
 _PERMISSIONS = ("allow", "ask", "deny")  # Settings > Tools: run freely, show the Allow card, refuse
-_OWN_ASK = {"bash", "web_fetch", "web_search", "memory", "code_execution"}  # ask inside, with their own arguments
+_OWN_ASK = {"bash", "web_fetch", "web_search", "memory", "code_execution", "browser"}
 _CONFIG_DEFAULTS = {  # Settings > Tools: name -> (default on?, one-line description, status)
     "bash": (True, "Run commands in a persistent shell", "ready"),
     "text_editor": (True, "View, create and edit files", "ready"),
     "apply_patch": (True, "Apply multi-file patches", "ready"),
     "file_search": (True, "Search and list workspace files", "ready"),
     "web_fetch": (True, "Read a web page as text", "ready"),
+    "browser": (True, "Control the in-app browser with page safety checks", "ready"),
     "web_search": (False, "Search the web (needs a key or connector)", "needs setup"),
     "memory": (False, "Persistent notes the model can keep", "off"),
     "image_generation": (False, "Generate an image with the current provider (Images API)", "off"),
@@ -85,11 +87,13 @@ def _search_cfg() -> dict:
 def enabled(name: str) -> bool:
     """Whether a tool is on: the Settings switch decides, defaults in _CONFIG_DEFAULTS."""
     mine = _tools_cfg().get(name)
+    if mine is None and _owner(name) != name:
+        mine = _tools_cfg().get(_owner(name))
     if isinstance(mine, dict):  # web_search keeps its backend and url in the same entry; no flag means on
         return bool(mine.get("enabled", True))
     if mine is not None:
         return bool(mine)
-    return _CONFIG_DEFAULTS.get(name, (False, "", ""))[0]
+    return _CONFIG_DEFAULTS.get(_owner(name), (False, "", ""))[0]
 
 
 def set_enabled(name: str, on: bool) -> None:
@@ -109,6 +113,8 @@ def _owner(name: str) -> str:
     name = str(name)
     if name.startswith("code_execution"):
         return "code_execution"
+    if name.startswith("browser_"):
+        return "browser"
     if name == "text_editor_overwrite":
         return "text_editor"
     if name in _SUBAGENT_ASK.values() or name.startswith("subagent_"):
@@ -131,7 +137,8 @@ def permission(name: str) -> str:
     said = entry.get("permission") if isinstance(entry, dict) else None
     if said in _PERMISSIONS:
         return said
-    if name in _ASK_KEYS or name == "text_editor_overwrite" or str(name).startswith("code_execution"):
+    if (name in _ASK_KEYS or _owner(name) in _ASK_ONCE
+            or name == "text_editor_overwrite" or str(name).startswith("code_execution")):
         return "ask"
     return "allow"
 
@@ -237,7 +244,8 @@ _APPROVED: ContextVar[str] = ContextVar("tools_approved", default="")  # row who
 PERMISSION_TIMEOUT = 120.0
 
 
-async def ask_once(name: str, arguments: dict, readonly: bool = False) -> bool:
+async def ask_once(name: str, arguments: dict, readonly: bool = False,
+                   approval_required: bool = False) -> bool:
     """Ask the app before a tool runs, as Settings > Tools says for it: allow runs at once,
     deny is refused, ask shows the Allow card once per chat (code_execution and big text
     overwrites ask every time). With nobody to ask (headless bench) the ask is skipped,
@@ -247,14 +255,17 @@ async def ask_once(name: str, arguments: dict, readonly: bool = False) -> bool:
         return True
     if mode == "deny":
         return False
-    if bridge.sink is None or _grant_key(name) in _allowed_chat or _APPROVED.get():
+    if bridge.sink is None:
+        return True
+    if not approval_required and (_grant_key(name) in _allowed_chat or _APPROVED.get()):
         return True
     request_id = f"tperm{int(time.time() * 1000) % 1_000_000}"
     future: asyncio.Future = asyncio.get_running_loop().create_future()
     _pending[request_id] = (future, name)
     try:
         bridge.permission_request(request_id, "Tools", name,
-                                  json.dumps(arguments or {})[:2000], readonly)
+                                  json.dumps(arguments or {})[:2000], readonly,
+                                  approval_required=approval_required)
         return bool(await asyncio.wait_for(future, PERMISSION_TIMEOUT))
     except asyncio.TimeoutError:
         return False
@@ -272,7 +283,8 @@ def answer_permission(request_id: str, decision: str) -> str:
         return json.dumps({"ok": False})
     future, name = entry
     said = str(decision)
-    if said == "chat" and _owner(name) != "code_execution":
+    if (said == "chat" and _owner(name) != "code_execution"
+            and not str(name).startswith("browser_action_")):
         _allowed_chat.add(_grant_key(name))  # the rest of this chat (never for code_execution: it asks every run)
     allowed = said in ("once", "chat")
 
@@ -1263,7 +1275,8 @@ def subagent_off(call) -> None:
 
 # memory and web_search are small schemas and often needed; when enabled they stay loaded
 _CORE_TOOLS = {"bash", "text_editor", "apply_patch", "file_search", "list_dir", "web_fetch",
-               "tool_search", "terminal", "memory", "web_search", "subagent"}
+               "tool_search", "terminal", "memory", "web_search", "subagent",
+               "browser_open", "browser_read", "browser_click", "browser_type"}
 _deferred: set[str] = set()  # tools whose schemas the model has not asked for yet
 _loaded: set[str] = set()  # tools tool_search handed over: they stay for the rest of the chat
 
@@ -1328,8 +1341,9 @@ def drop_disabled(call) -> None:
     should neither see nor try it. Tools outside the Settings list (list_dir,
     tool_search) are always on and stay."""
     call.result[:] = [schema for schema in call.result
-                      if (name := (schema.get("function") or {}).get("name", ""))
-                      not in _CONFIG_DEFAULTS or enabled(name)]
+                      if ((name := (schema.get("function") or {}).get("name", ""))
+                          not in _CONFIG_DEFAULTS and _owner(name) not in _CONFIG_DEFAULTS)
+                      or enabled(name)]
 
 
 # --- Behavior: concurrency classes, malformed arguments ------------------------------------------

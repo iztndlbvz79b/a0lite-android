@@ -995,6 +995,16 @@
                 android:paddingRight="12dp" />
 
             <ImageView
+                android:id="@+id/browser_stop"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:padding="12dp"
+                android:src="@drawable/ic_stop"
+                android:contentDescription="Stop browser automation"
+                android:importantForAccessibility="yes"
+                android:visibility="gone" />
+
+            <ImageView
                 android:id="@+id/browser_reload"
                 android:layout_width="48dp"
                 android:layout_height="48dp"
@@ -1036,6 +1046,15 @@
                 android:textSize="14sp"
                 android:lineSpacingMultiplier="1.2"
                 android:padding="24dp" />
+
+            <ai.agentzero.a0lite.AgentCursorView
+                android:id="@+id/agent_cursor"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:clickable="false"
+                android:focusable="false"
+                android:importantForAccessibility="no"
+                android:visibility="gone" />
         </FrameLayout>
     </LinearLayout>
 </FrameLayout>

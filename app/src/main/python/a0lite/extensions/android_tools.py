@@ -48,7 +48,8 @@ _READONLY = {"file_search", "list_dir", "web_search", "web_fetch", "tool_search"
 # tools.run classification: reads may run together, writes go one at a time
 _READ_TOOLS = _READONLY | {"bash", "browser_read", "browser_screenshot"}
 _WRITE_TOOLS = {"text_editor", "apply_patch", "memory", "code_execution", "image_generation",
-                "browser_open", "browser_click", "browser_type", "browser_scroll", "browser_back"}
+                "browser_open", "browser_click", "browser_type", "browser_scroll", "browser_back",
+                "browser_tap_xy", "browser_mouse_move", "browser_drag", "browser_key"}
 _ASK_ONCE = {"bash", "web_fetch", "web_search", "memory", "browser"}  # policy: ask once per chat
 _SUBAGENT_ASK = {"bash": "subagent_bash", "apply_patch": "subagent_apply_patch",
                  "terminal": "subagent_terminal"}  # extra tools a subagent may be given: separate grants
@@ -245,13 +246,13 @@ PERMISSION_TIMEOUT = 120.0
 
 
 async def ask_once(name: str, arguments: dict, readonly: bool = False,
-                   approval_required: bool = False) -> bool:
+                   approval_required: bool = False, always_ask: bool = False) -> bool:
     """Ask the app before a tool runs, as Settings > Tools says for it: allow runs at once,
     deny is refused, ask shows the Allow card once per chat (code_execution and big text
     overwrites ask every time). With nobody to ask (headless bench) the ask is skipped,
     so host tests can call the tools directly."""
     mode = permission(name)
-    if mode == "allow":
+    if mode == "allow" and not always_ask:
         return True
     if mode == "deny":
         return False

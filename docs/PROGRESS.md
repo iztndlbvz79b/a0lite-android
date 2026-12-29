@@ -425,3 +425,32 @@ FIX: Update metadata parses the Railway ISO-8601 publishedAt string, empty SHA-2
 
 TESTS: Railway update check for installed versionCode 68 returned updateAvailable false with latestVersionCode 68; debug/release Gradle builds and APK signing verification pass. A device logcat run was not available because no Android device was connected to adb.
 
+
+## v0.20.29 (versionCode 77) - Connector setup and library
+
+- Added illustrated setup, direct URL entry, server status cards and a tool usage summary.
+- Library cards show complete descriptions and clearer filters. Back returns to Connectors.
+- Setup shows only relevant authentication fields and reports save errors in the form.
+- Passed connector, library UI, GitHub UI, GitHub device, OAuth and emoji checks. Built debug.
+- Checked setup, custom header selection, library navigation and sample installed states on the dark emulator. Sample data removed.
+- Phone checks remaining include light theme, large fonts, real server sign-in and tool switches. Unpublished.
+
+## v0.20.30-codex (versionCode 78) - Landscape layouts and connector logos
+
+- Added 26 offline service logos, a short setup animation and library transitions.
+- Wide screens use a compact chat header, split drawer, two-column library, full-width
+  details and a split connector form. Rotation keeps the active page open.
+- Verified both builds, emoji lint, host checks, icon coverage and portrait/landscape emulator
+  flows. Existing failures remain in test_android_tools check 16 and test_plan_allowlist 33–34.
+- Verify keyboard, large text, live sign-in, streaming rotation and motion on a phone.
+- See docs/HANDOFF-sonnet-5.6-codex-gpt-6.md for the renamed workspace and debug APK.
+
+## v0.20.33 (versionCode 80) - Codex UI, pixel cat, browser controls, and landscape layouts
+
+- Promoted the `0.20.31-codex` working line past `v0.20.32` (versionCode 78) to `v0.20.33` (versionCode 80).
+- Includes pixel cat home logo and selectable thinking pets (Classic, grey/ginger/black/white cat, dog), interactive roaming chat cat pet, flat neutral restyle, smooth motion, Claude-style collapsible thinking display, compact reply footer, and landscape two-pane/two-column layouts (`WideLayout`).
+- Includes 26 offline connector logos (`ConnectorIcons`), connector setup animations (`ConnectorArt`), library search/categories/status cards, and authentication fields matching the selected method.
+- Includes in-app browser improvements: PixelCopy screenshots, native cursor gliding/direction turning, smooth scrolling, DuckDuckGo shortcut/start setting, repeat guard, and approval card return-to-browser flow.
+- Includes eleven + four feature pass: repeat guard, compact paired Settings rows and icons, improved auto chat titles, home suggestion chips, speech picker, share (`SEND`) text/image handling, opt-in task notifications, pinned chats & saved prompts, pet moods, Read aloud (`ReadAloud`), screen keep-awake during turns, app icon shortcuts, and time-of-day greeting.
+- Built and signed release APK (`a0lite-v0.20.33-release.apk`) with the project's existing signing key (`98:4C:86:9C:...`).
+- Phone checklist remaining: physical device verification for light theme, large text, live model/repeat guard, real speech/TTS engines, image share grants, task notifications, live connector sign-in, rotation during active runs, and reduced motion.

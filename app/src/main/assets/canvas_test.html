@@ -1,0 +1,254 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>T:0 M:0 D:0 K:0 C:0</title>
+<style>
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%;
+    overflow: hidden; background: #101418; color: #d8dee4;
+    font: 12px monospace; touch-action: none; user-select: none;
+    -webkit-user-select: none;
+  }
+  #pad {
+    position: absolute; left: 0; top: 0; width: 100vw; height: 100vh;
+    display: block; touch-action: none; z-index: 0;
+  }
+  #bar {
+    position: absolute; left: 0; top: 0; right: 0; z-index: 2;
+    display: flex; flex-wrap: wrap; gap: 6px; align-items: center;
+    padding: 6px; background: #1b2129; border-bottom: 1px solid #2a323c;
+    box-sizing: border-box;
+  }
+  #field {
+    flex: 1 1 50%; height: 30px; box-sizing: border-box;
+    background: #0c0f13; color: #e6ebf0; border: 1px solid #3a4450;
+    border-radius: 4px; padding: 0 6px; font: 12px monospace;
+  }
+  #bar button {
+    height: 30px; min-width: 52px; box-sizing: border-box;
+    background: #232c36; color: #cfd8e0; border: 1px solid #3a4450;
+    border-radius: 4px; font: 11px monospace;
+  }
+  #pw {
+    flex: 1 1 100%; height: 30px; box-sizing: border-box;
+    background: #0c0f13; color: #e6ebf0; border: 1px solid #3a4450;
+    border-radius: 4px; padding: 0 6px; font: 12px monospace;
+  }
+  #log {
+    position: absolute; left: 0; right: 0; bottom: 0; z-index: 1;
+    margin: 0; padding: 6px; max-height: 42vh; overflow: hidden;
+    background: rgba(8, 10, 12, 0.85); color: #cfd6dd;
+    font: 10px/1.4 monospace; white-space: pre-wrap; word-break: break-all;
+    pointer-events: none;
+  }
+</style>
+</head>
+<body>
+<canvas id="pad"></canvas>
+<div id="bar">
+  <input id="field" type="text" placeholder="type here" autocomplete="off"
+         autocapitalize="off" autocorrect="off" spellcheck="false">
+  <button id="pwbtn" type="button">PW+</button>
+  <button id="pwrm" type="button">PW-</button>
+</div>
+<pre id="log">canvas test page</pre>
+<script>
+(function () {
+  "use strict";
+  var pad = document.getElementById("pad");
+  var ctx = pad.getContext("2d");
+  var logEl = document.getElementById("log");
+  var bar = document.getElementById("bar");
+  var field = document.getElementById("field");
+
+  window.__log = [];
+  var counts = { ts: 0, te: 0, tm: 0, md: 0, mm: 0, mu: 0, click: 0,
+                 pd: 0, pm: 0, pu: 0, kd: 0, ku: 0 };
+  window.__counts = counts;
+  var lines = [];
+  var keyLabels = [];
+  var dragPts = [];
+  var flushPending = false;
+
+  function sizeCanvas() {
+    pad.width = window.innerWidth;
+    pad.height = window.innerHeight;
+  }
+  sizeCanvas();
+
+  function r1(v) { return Math.round(v * 10) / 10; }
+
+  function point(e) {
+    var rect = pad.getBoundingClientRect();
+    return { x: r1(e.clientX - rect.left), y: r1(e.clientY - rect.top) };
+  }
+
+  function marker(x, y, color, radius, fill) {
+    ctx.beginPath();
+    ctx.arc(x, y, radius, 0, Math.PI * 2);
+    if (fill) { ctx.fillStyle = color; ctx.fill(); }
+    else { ctx.strokeStyle = color; ctx.lineWidth = 2; ctx.stroke(); }
+  }
+
+  function push(rec, line) {
+    window.__log.push(rec);
+    lines.push(line);
+    if (lines.length > 40) { lines.shift(); }
+    scheduleFlush();
+  }
+
+  function scheduleFlush() {
+    if (flushPending) { return; }
+    flushPending = true;
+    setTimeout(flush, 25);
+  }
+
+  function flush() {
+    flushPending = false;
+    document.title = "T:" + counts.ts + " M:" + counts.mm + " D:" + counts.pd
+                   + " K:" + counts.kd + " C:" + counts.click;
+    var head = "css " + window.innerWidth + "x" + window.innerHeight
+             + " dpr " + window.devicePixelRatio + " n=" + window.__log.length;
+    logEl.textContent = head + "\n" + lines.join("\n");
+  }
+
+  function onTouch(e) {
+    var rect = pad.getBoundingClientRect();
+    for (var i = 0; i < e.changedTouches.length; i++) {
+      var t = e.changedTouches[i];
+      var x = r1(t.clientX - rect.left), y = r1(t.clientY - rect.top);
+      var rec = { type: e.type, x: x, y: y, t: r1(e.timeStamp),
+                  id: t.identifier, trusted: e.isTrusted };
+      if (e.type === "touchstart") {
+        counts.ts++; marker(x, y, "#ffc107", 9, false); dragPts = [[x, y]];
+      } else if (e.type === "touchmove") {
+        counts.tm++; marker(x, y, "#ffc107", 1.5, true);
+        dragPts.push([x, y]);
+        if (dragPts.length > 1) {
+          var a = dragPts[dragPts.length - 2];
+          ctx.beginPath(); ctx.strokeStyle = "#ffc107"; ctx.lineWidth = 2;
+          ctx.moveTo(a[0], a[1]); ctx.lineTo(x, y); ctx.stroke();
+        }
+      } else if (e.type === "touchend") {
+        counts.te++; marker(x, y, "#e0e0e0", 4, false);
+      } else {
+        marker(x, y, "#e0e0e0", 6, false);
+      }
+      push(rec, e.type + " (" + x + "," + y + ") t=" + rec.t);
+    }
+  }
+
+  function onMouse(e) {
+    var p = point(e);
+    var rec = { type: e.type, x: p.x, y: p.y, t: r1(e.timeStamp),
+                buttons: e.buttons, button: e.button, trusted: e.isTrusted };
+    if (e.type === "mousedown") { counts.md++; marker(p.x, p.y, "#4caf50", 3, false); }
+    else if (e.type === "mousemove") { counts.mm++; marker(p.x, p.y, "#2196f3", 1.5, true); }
+    else if (e.type === "mouseup") { counts.mu++; marker(p.x, p.y, "#e0e0e0", 4, false); }
+    else if (e.type === "click") { counts.click++; marker(p.x, p.y, "#e0e0e0", 12, false); }
+    push(rec, e.type + " (" + p.x + "," + p.y + ") b" + e.buttons + " t=" + rec.t);
+  }
+
+  function onPointer(e) {
+    var p = point(e);
+    var rec = { type: e.type, x: p.x, y: p.y, t: r1(e.timeStamp),
+                buttons: e.buttons, button: e.button, pt: e.pointerType,
+                primary: e.isPrimary, trusted: e.isTrusted };
+    if (e.type === "pointerdown") { counts.pd++; marker(p.x, p.y, "#ff5252", 6, false); }
+    else if (e.type === "pointermove") { counts.pm++; marker(p.x, p.y, "#00bcd4", 1.5, true); }
+    else if (e.type === "pointerup") { counts.pu++; marker(p.x, p.y, "#e0e0e0", 4, false); }
+    push(rec, e.type + "[" + e.pointerType + "] (" + p.x + "," + p.y
+              + ") b" + e.buttons + " t=" + rec.t);
+  }
+
+  function onKey(e) {
+    var rec = { type: e.type, key: e.key, code: e.code, t: r1(e.timeStamp),
+                repeat: e.repeat, shift: e.shiftKey, ctrl: e.ctrlKey,
+                alt: e.altKey, meta: e.metaKey, trusted: e.isTrusted };
+    if (e.type === "keydown") {
+      counts.kd++;
+      keyLabels.push(e.key);
+      if (keyLabels.length > 10) { keyLabels.shift(); }
+      ctx.fillStyle = "#e0e0e0"; ctx.font = "12px monospace";
+      for (var i = 0; i < keyLabels.length; i++) {
+        ctx.fillText("key " + keyLabels[i], 8, 100 + i * 14);
+      }
+    } else if (e.type === "keyup") { counts.ku++; }
+    push(rec, e.type + " " + e.key + "/" + e.code + " t=" + rec.t);
+  }
+
+  function onHover(e) {
+    var p = point(e);
+    push({ type: e.type, x: p.x, y: p.y, t: r1(e.timeStamp), trusted: e.isTrusted },
+         e.type + " (" + p.x + "," + p.y + ") t=" + r1(e.timeStamp));
+  }
+
+  function onResize() {
+    sizeCanvas();
+    push({ type: "resize", w: window.innerWidth, h: window.innerHeight,
+           t: r1(performance.now()) },
+         "resize " + window.innerWidth + "x" + window.innerHeight);
+  }
+
+  var touchTypes = ["touchstart", "touchmove", "touchend", "touchcancel"];
+  var mouseTypes = ["mousedown", "mousemove", "mouseup", "click"];
+  var pointerTypes = ["pointerdown", "pointermove", "pointerup", "pointercancel"];
+  var hoverTypes = ["mouseover", "mouseout"];
+  var i;
+  for (i = 0; i < touchTypes.length; i++) { window.addEventListener(touchTypes[i], onTouch, true); }
+  for (i = 0; i < mouseTypes.length; i++) { window.addEventListener(mouseTypes[i], onMouse, true); }
+  for (i = 0; i < pointerTypes.length; i++) { window.addEventListener(pointerTypes[i], onPointer, true); }
+  for (i = 0; i < hoverTypes.length; i++) { window.addEventListener(hoverTypes[i], onHover, true); }
+  window.addEventListener("keydown", onKey, true);
+  window.addEventListener("keyup", onKey, true);
+  window.addEventListener("resize", onResize);
+  pad.addEventListener("contextmenu", function (e) { e.preventDefault(); });
+
+  document.getElementById("pwbtn").addEventListener("click", function () {
+    if (!document.getElementById("pw")) {
+      var pw = document.createElement("input");
+      pw.id = "pw"; pw.type = "password"; pw.placeholder = "password";
+      pw.setAttribute("autocomplete", "off");
+      bar.appendChild(pw);
+      push({ type: "pw_added", t: r1(performance.now()) }, "pw_added");
+    }
+  });
+  document.getElementById("pwrm").addEventListener("click", function () {
+    var pw = document.getElementById("pw");
+    if (pw) { pw.remove(); push({ type: "pw_removed", t: r1(performance.now()) }, "pw_removed"); }
+  });
+
+  window.__reset = function () {
+    window.__log.length = 0;
+    for (var k in counts) { counts[k] = 0; }
+    lines.length = 0; keyLabels.length = 0; dragPts.length = 0;
+    ctx.clearRect(0, 0, pad.width, pad.height);
+    flush();
+    return { ok: true };
+  };
+
+  window.__meta = function () {
+    var a = document.activeElement;
+    return {
+      w: window.innerWidth, h: window.innerHeight, dpr: window.devicePixelRatio,
+      url: location.href, title: document.title, count: window.__log.length,
+      counts: counts,
+      active_tag: a && a.tagName ? a.tagName.toLowerCase() : "",
+      active_type: a && a.getAttribute ? (a.getAttribute("type") || "") : "",
+      field_len: field.value.length,
+      pw_present: !!document.getElementById("pw")
+    };
+  };
+
+  window.__dump = function () {
+    return { meta: window.__meta(), log: window.__log };
+  };
+
+  window.__ready = true;
+  flush();
+})();
+</script>
+</body>
+</html>

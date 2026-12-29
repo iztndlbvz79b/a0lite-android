@@ -8,7 +8,6 @@ import android.provider.Settings;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.animation.AccelerateDecelerateInterpolator;
-import android.view.animation.DecelerateInterpolator;
 import android.view.animation.OvershootInterpolator;
 
 import java.util.WeakHashMap;
@@ -30,8 +29,10 @@ final class Motion {
     static final long ENTRANCE = 280;
     static final long FLOAT = 3400;
 
-    private static final DecelerateInterpolator EASE = new DecelerateInterpolator(1.4f);
-    private static final OvershootInterpolator JELLY = new OvershootInterpolator(1.25f);
+    // Fast start, long soft landing: reads as weight rather than a linear slide.
+    static final android.view.animation.Interpolator EASE =
+            new android.view.animation.PathInterpolator(0.05f, 0.7f, 0.1f, 1f);
+    private static final OvershootInterpolator JELLY = new OvershootInterpolator(2.6f);
     private static final AccelerateDecelerateInterpolator FOLD_EASE = new AccelerateDecelerateInterpolator();
     private static final WeakHashMap<View, Fold> FOLDS = new WeakHashMap<>();
     private static final WeakHashMap<View, Boolean> FADE_TARGETS = new WeakHashMap<>();
@@ -63,7 +64,7 @@ final class Motion {
             return;
         }
         view.setAlpha(0f);
-        view.setTranslationY(dp(view, fromYDp));
+        view.setTranslationY(dp(view, fromYDp * 2.5f));
         view.setScaleX(1f);
         view.setScaleY(1f);
         view.animate().alpha(1f).translationY(0f).setDuration(ms)
@@ -83,9 +84,9 @@ final class Motion {
             return;
         }
         view.setAlpha(.65f);
-        view.setScaleX(.88f);
-        view.setScaleY(.88f);
-        view.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(SMALL)
+        view.setScaleX(.6f);
+        view.setScaleY(.6f);
+        view.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(ENTRANCE)
                 .setInterpolator(EASE).start();
     }
 
@@ -268,7 +269,7 @@ final class Motion {
 
     /** Press feedback: the view dips slightly. The touch listener must NOT consume the event. */
     static void press(View view, boolean down) {
-        float target = down ? 0.95f : 1f;
+        float target = down ? 0.91f : 1f;
         if (view == null) {
             return;
         }
@@ -282,7 +283,7 @@ final class Motion {
             view.animate().scaleX(target).scaleY(target).setDuration(PRESS)
                     .setInterpolator(EASE).start();
         } else {
-            view.animate().scaleX(1f).scaleY(1f).setDuration(SMALL)
+            view.animate().scaleX(1f).scaleY(1f).setDuration(ENTRANCE)
                     .setInterpolator(JELLY).start();
         }
     }

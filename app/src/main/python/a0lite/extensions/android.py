@@ -28,6 +28,52 @@ from core.extensions import after, before, wrap
 
 _OPEN = object()  # a dialog nobody completed yet
 MENU_ROWS = 20  # rows of a choice menu shown at once, as the terminal does
+# Compare completed calls, including short open/read cycles. Keep only hashes.
+_recent_actions = []
+_repeat_stop = "Repeated without progress. Stop repeating this action and try another approach."
+
+
+@after("extensions.agent.turn")
+def reset_repeats(call):
+    _recent_actions.clear()
+
+
+def _action_key(call):
+    tool, args = call.args
+    return (tool.name, hash(re.sub(r'g\d+:e', 'g:e', json.dumps(args, sort_keys=True, default=str))))
+
+
+def _blocked_action():
+    for width in range(1, len(_recent_actions) // 3 + 1):
+        if _recent_actions[-3 * width:] == _recent_actions[-width:] * 3:
+            return _recent_actions[-width][0]
+
+
+@before("extensions.tools.invoke")
+def prevent_repeat(call):
+    from .tools import Result
+    if _blocked_action() == _action_key(call):
+        call.result = Result(_repeat_stop, False)
+
+
+@after("extensions.tools.invoke")
+def detect_repeat(call):
+    from .tools import Result
+    key = _action_key(call)
+    text = getattr(call.result, 'text', call.result)
+    if text == _repeat_stop:
+        return
+    if key[0] in ('browser_scroll', 'browser_key', 'browser_drag', 'browser_screenshot'):
+        reset_repeats(call)
+        return
+    output = re.sub(r'g\d+:e|generation="\d+"', '', str(text))
+    _recent_actions.append((key, hash(output)))
+    del _recent_actions[:-12]
+    if _blocked_action():
+        bridge.note('Loop stopped. Trying another approach.')
+        call.result = Result(_repeat_stop, False)
+
+
 
 _loop: asyncio.AbstractEventLoop | None = None  # the session's loop, for the app's other threads
 _terminal_fallback_noted = False

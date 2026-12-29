@@ -58,9 +58,9 @@ class GithubUiTest(unittest.TestCase):
             self.assertIn(text, oauth)
 
     def test_navy_background_replaces_pure_black_mode(self):
-        self.assertIn("BG = 0xFF11111B", self.theme)
-        self.assertIn("GLASS_SCREEN_TOP = 0xB01A1626", self.theme)
-        self.assertIn("GLASS_SCREEN_BOTTOM = 0xB00D0D16", self.theme)
+        self.assertIn("BG = 0xFF141414", self.theme)
+        self.assertIn("GLASS_SCREEN_TOP = 0xFF141414", self.theme)
+        self.assertIn("GLASS_SCREEN_BOTTOM = 0xFF141414", self.theme)
         self.assertNotIn("0xFF000000", self.theme)
         self.assertNotIn("pure ?", self.theme)
         self.assertNotIn("Pure black:", self.main)

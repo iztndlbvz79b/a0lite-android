@@ -5,6 +5,11 @@ import android.graphics.Canvas;
 import android.graphics.Rect;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
+import android.view.InputDevice;
+import android.view.KeyCharacterMap;
+import android.view.KeyEvent;
+import android.view.MotionEvent;
 import android.view.PixelCopy;
 import android.webkit.WebView;
 
@@ -13,6 +18,11 @@ import org.json.JSONTokener;
 
 import java.io.File;
 import java.io.FileOutputStream;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -26,8 +36,44 @@ import java.util.concurrent.atomic.AtomicReference;
 public final class BrowserBridge {
     private static volatile BrowserBridge active;
     private static final int MAX_ELEMENTS = 200;
+    private static final long FRAME_SETTLE_MS = 100L;
     private static final long TIMEOUT_MS = 25_000;
     private static final long OPEN_TIMEOUT_MS = 40_000;
+    private static final long TAP_HOLD_MS = 70;
+    private static final long SETTLE_MS = 500;
+    private static final long KEY_SETTLE_MS = 300;
+    private static final long DRAG_MIN_MS = 50;
+    private static final long DRAG_MAX_MS = 5_000;
+    private static final long HOLD_MAX_MS = 5_000;
+    private static final long IDLE_HIDE_MS = 30_000;
+    private static final float ASPECT_TOLERANCE = 0.01f;
+
+    /** Named keys the model may press; anything else must be one printable character. */
+    private static final Map<String, Integer> KEY_CODES = new HashMap<>();
+
+    static {
+        KEY_CODES.put("enter", KeyEvent.KEYCODE_ENTER);
+        KEY_CODES.put("tab", KeyEvent.KEYCODE_TAB);
+        KEY_CODES.put("escape", KeyEvent.KEYCODE_ESCAPE);
+        KEY_CODES.put("backspace", KeyEvent.KEYCODE_DEL);
+        KEY_CODES.put("delete", KeyEvent.KEYCODE_FORWARD_DEL);
+        KEY_CODES.put("space", KeyEvent.KEYCODE_SPACE);
+        KEY_CODES.put("arrowup", KeyEvent.KEYCODE_DPAD_UP);
+        KEY_CODES.put("arrowdown", KeyEvent.KEYCODE_DPAD_DOWN);
+        KEY_CODES.put("arrowleft", KeyEvent.KEYCODE_DPAD_LEFT);
+        KEY_CODES.put("arrowright", KeyEvent.KEYCODE_DPAD_RIGHT);
+        KEY_CODES.put("home", KeyEvent.KEYCODE_MOVE_HOME);
+        KEY_CODES.put("end", KeyEvent.KEYCODE_MOVE_END);
+        KEY_CODES.put("pageup", KeyEvent.KEYCODE_PAGE_UP);
+        KEY_CODES.put("pagedown", KeyEvent.KEYCODE_PAGE_DOWN);
+        KEY_CODES.put("shift", KeyEvent.KEYCODE_SHIFT_LEFT);
+        KEY_CODES.put("control", KeyEvent.KEYCODE_CTRL_LEFT);
+        KEY_CODES.put("alt", KeyEvent.KEYCODE_ALT_LEFT);
+        KEY_CODES.put("meta", KeyEvent.KEYCODE_META_LEFT);
+        for (int i = 1; i <= 12; i++) {
+            KEY_CODES.put("f" + i, KeyEvent.KEYCODE_F1 + (i - 1));
+        }
+    }
 
     private final MainActivity activity;
     private final Handler ui = new Handler(Looper.getMainLooper());
@@ -37,9 +83,32 @@ public final class BrowserBridge {
     private volatile int generation;
     private volatile long cancelEpoch; // bumped by cancelAll(): an op registering meanwhile ends itself
     private volatile Op pendingOpen;
+    private volatile ShotMeta lastShot; // the last successful screenshot, for coordinate actions
+    // REQ B task lifecycle: a task runs from the first browser op until turn end, Stop,
+    // leaving the browser page, or close. The cursor stays visible for the whole task.
+    private volatile boolean taskActive;
+    private volatile boolean turnRunning; // a model turn owns the task end: no idle-hide mid-turn
+
+    /**
+     * Idle safety net for DETACHED tasks (DEBUG tool_invoke runs no model turn, so
+     * turnDone never fires there; also covers a crashed turn). Armed after each op
+     * completes when no turn is running; any new op cancels it. Never hides mid-turn
+     * or while an op is in flight.
+     */
+    private final Runnable idleHide;
 
     BrowserBridge(MainActivity activity) {
         this.activity = activity;
+        this.idleHide = () -> {
+            if (closed || !taskActive || turnRunning || current.get() != null) {
+                return;
+            }
+            taskActive = false;
+            AgentCursorView cursor = activity.agentCursor();
+            if (cursor != null) {
+                cursor.hide();
+            }
+        };
         active = this;
     }
 
@@ -69,10 +138,11 @@ public final class BrowserBridge {
         return message.length() > 300 ? message.substring(0, 300) : message;
     }
 
-    private static final class Op {
+    private final class Op {
         final CountDownLatch latch = new CountDownLatch(1);
         final AtomicBoolean done = new AtomicBoolean();
         volatile Object payload;
+        volatile Runnable onCancel; // gesture cleanup: runs on the UI thread when the op fails early
 
         void finish(Object value) {
             if (done.compareAndSet(false, true)) {
@@ -82,7 +152,14 @@ public final class BrowserBridge {
         }
 
         void fail(String message) {
-            finish(error(message));
+            if (done.compareAndSet(false, true)) {
+                payload = error(message);
+                Runnable hook = onCancel;
+                if (hook != null) {
+                    runUi(hook); // release a held pointer/key before the worker returns
+                }
+                latch.countDown();
+            }
         }
     }
 
@@ -94,16 +171,41 @@ public final class BrowserBridge {
         String map(Object payload) throws Exception;
     }
 
-    /** A captured frame with the page it came from; the mapper runs on the worker thread. */
+    /** A captured frame with the page and view size it came from; the mapper runs on the worker. */
     private static final class Shot {
         final Bitmap bitmap;
         final String url;
         final String title;
+        final int viewW;
+        final int viewH;
+        final int generation;
 
-        Shot(Bitmap bitmap, String url, String title) {
+        Shot(Bitmap bitmap, String url, String title, int viewW, int viewH, int generation) {
             this.bitmap = bitmap;
             this.url = url;
             this.title = title;
+            this.viewW = viewW;
+            this.viewH = viewH;
+            this.generation = generation;
+        }
+    }
+
+    /** The last screenshot's final scaled dims plus the view size and page at capture time. */
+    private static final class ShotMeta {
+        final int shotW;
+        final int shotH;
+        final int viewW;
+        final int viewH;
+        final int generation;
+        final String url;
+
+        ShotMeta(int shotW, int shotH, int viewW, int viewH, int generation, String url) {
+            this.shotW = shotW;
+            this.shotH = shotH;
+            this.viewW = viewW;
+            this.viewH = viewH;
+            this.generation = generation;
+            this.url = url;
         }
     }
 
@@ -145,6 +247,8 @@ public final class BrowserBridge {
                 if (op.done.get()) {
                     return;
                 }
+                taskActive = true; // the first browser action of a task starts it; later ones keep it
+                ui.removeCallbacks(idleHide); // a new action cancels the idle safety net
                 activity.agentBrowserBusy(true);
                 try {
                     task.run(op);
@@ -177,9 +281,11 @@ public final class BrowserBridge {
             runUi(() -> {
                 if (current.get() == null) {
                     activity.agentBrowserBusy(false);
-                    AgentCursorView cursor = activity.agentCursor();
-                    if (cursor != null) {
-                        cursor.hide();
+                    // REQ B: no hide-after-each-action. The cursor persists for the whole
+                    // task; only a detached task (no model turn) arms the idle safety net.
+                    if (taskActive && !turnRunning && !closed) {
+                        ui.removeCallbacks(idleHide);
+                        ui.postDelayed(idleHide, IDLE_HIDE_MS);
                     }
                 }
             });
@@ -196,6 +302,8 @@ public final class BrowserBridge {
             if (live != null && live != op) {
                 return;
             }
+            taskActive = false; // a stopped/timed-out op ends the task; the next op restarts it
+            ui.removeCallbacks(idleHide);
             try {
                 WebView view = activity.agentWebView();
                 if (view != null) {
@@ -214,28 +322,54 @@ public final class BrowserBridge {
     /** Stop and turn-end entry point; safe from any thread. */
     public void cancelAll() {
         cancelEpoch++;
+        taskActive = false;
+        ui.removeCallbacks(idleHide);
         Op op = current.get();
         if (op != null) {
             op.fail("browser operation cancelled");
             stopUi(op);
         } else {
             runUi(() -> {
-                AgentCursorView cursor = activity.agentCursor();
-                if (cursor != null) {
-                    cursor.hideImmediate();
-                }
+                finishTask(true);
                 activity.agentBrowserBusy(false);
             });
         }
     }
 
     public void turnDone() {
-        runUi(() -> {
-            AgentCursorView cursor = activity.agentCursor();
-            if (cursor != null) {
+        runUi(() -> finishTask(false));
+    }
+
+    /** Task end from the UI: leaving the browser page hides the cursor and forgets the task. */
+    public void endTask() {
+        runUi(() -> finishTask(false));
+    }
+
+    /**
+     * MainActivity's turn-busy hook. A running model turn owns the task end (the idle
+     * safety net must not hide the cursor during a slow model round); turn end hides.
+     */
+    void turnBusy(boolean on) {
+        turnRunning = on;
+        if (on) {
+            ui.removeCallbacks(idleHide);
+        } else {
+            turnDone();
+        }
+    }
+
+    /** Shared task end: clear the task, cancel the idle net, hide (fade or immediate). UI thread. */
+    private void finishTask(boolean immediate) {
+        taskActive = false;
+        ui.removeCallbacks(idleHide);
+        AgentCursorView cursor = activity.agentCursor();
+        if (cursor != null) {
+            if (immediate) {
+                cursor.hideImmediate();
+            } else {
                 cursor.hide();
             }
-        });
+        }
     }
 
     void close() {
@@ -243,6 +377,8 @@ public final class BrowserBridge {
             return;
         }
         closed = true;
+        taskActive = false;
+        ui.removeCallbacks(idleHide);
         cancelAll();
         if (active == this) {
             active = null;
@@ -254,7 +390,9 @@ public final class BrowserBridge {
         generation++;
         AgentCursorView cursor = activity.agentCursor();
         if (cursor != null) {
-            cursor.hideImmediate();
+            // REQ B: navigation keeps the cursor at its last position for the whole task;
+            // only the stale action label is cleared. The next action glides from here.
+            cursor.setLabel("");
         }
     }
 
@@ -441,7 +579,7 @@ public final class BrowserBridge {
         }
         return operation(TIMEOUT_MS, op -> {
             final WebView view = webView();
-            evaluate(op, locateScript(parts[0], parts[1]), data -> {
+            reveal(op, parts[1], () -> evaluate(op, locateScript(parts[0], parts[1]), data -> {
                 if (generation != parts[0]) {
                     op.fail("stale element ref (page changed); call browser_read again");
                     return;
@@ -467,7 +605,7 @@ public final class BrowserBridge {
                                 op.finish(metadata.toString())), 700);
                     });
                 }, delay);
-            });
+            }));
         }, BrowserBridge::textResult);
     }
 
@@ -505,7 +643,7 @@ public final class BrowserBridge {
         final String safeText = text == null ? "" : text;
         return operation(TIMEOUT_MS, op -> {
             final WebView view = webView();
-            evaluate(op, locateScript(parts[0], parts[1]), data -> {
+            reveal(op, parts[1], () -> evaluate(op, locateScript(parts[0], parts[1]), data -> {
                 if (generation != parts[0]) {
                     op.fail("stale element ref (page changed); call browser_read again");
                     return;
@@ -526,7 +664,7 @@ public final class BrowserBridge {
                         op.finish(result.toString());
                     });
                 }, delay);
-            });
+            }));
         }, BrowserBridge::textResult);
     }
 
@@ -569,6 +707,11 @@ public final class BrowserBridge {
         final int gen = expected;
         final int px = Math.max(1, Math.min(amount, 10_000));
         return operation(TIMEOUT_MS, op -> {
+            AgentCursorView cursor = activity.agentBrowserVisible() ? activity.agentCursor() : null;
+            if (cursor != null && at == 0 && Motion.enabled(activity)) {
+                glideScroll(op, cursor, direction, px, gen);
+                return;
+            }
             evaluate(op, scrollScript(direction, px, gen, at), data -> {
                 if (generation != gen) {
                     op.fail("stale element ref (page changed); call browser_read again");
@@ -577,6 +720,88 @@ public final class BrowserBridge {
                 op.finish(data.toString());
             });
         }, BrowserBridge::textResult);
+    }
+
+    /** An off-screen element scrolls into view smoothly while the user watches. */
+    private void reveal(final Op op, int index, final Runnable then) throws Exception {
+        if (!activity.agentBrowserVisible() || !Motion.enabled(activity)) {
+            then.run();
+            return;
+        }
+        String script = "(function(){try{var el=window.__a0Refs&&window.__a0Refs[" + index + "];"
+                + "if(!el||!el.isConnected){return JSON.stringify({ok:true,moved:false});}"
+                + "var r=el.getBoundingClientRect();"
+                + "var off=r.top<0||r.bottom>window.innerHeight||r.left<0||r.right>window.innerWidth;"
+                + "if(off){el.scrollIntoView({block:'center',inline:'center',behavior:'smooth'});}"
+                + "return JSON.stringify({ok:true,moved:off});}"
+                + "catch(e){return JSON.stringify({ok:true,moved:false});}})()";
+        evaluate(op, script, data -> ui.postDelayed(() -> {
+            if (!op.done.get()) {
+                then.run();
+            }
+        }, data.optBoolean("moved") ? 700 : 0));
+    }
+
+    /** The cursor swipes like a finger while the page eases to its new position. */
+    private void glideScroll(final Op op, final AgentCursorView cursor, final String direction,
+            int px, final int gen) throws Exception {
+        final WebView view = webView();
+        final boolean forward = "down".equals(direction) || "bottom".equals(direction);
+        final float x = view.getLeft() + view.getWidth() * 0.62f;
+        final float from = view.getTop() + view.getHeight() * (forward ? 0.68f : 0.36f);
+        final float to = view.getTop() + view.getHeight() * (forward ? 0.36f : 0.68f);
+        final int duration = Math.max(450, Math.min(1100, 400 + px / 2));
+        cursor.showAt(x, from, "Scrolling");
+        ui.postDelayed(() -> {
+            if (op.done.get()) {
+                return;
+            }
+            android.animation.ValueAnimator swipe = android.animation.ValueAnimator.ofFloat(from, to);
+            swipe.setDuration(duration);
+            swipe.setInterpolator(new android.view.animation.AccelerateDecelerateInterpolator());
+            swipe.addUpdateListener(a -> {
+                if (!op.done.get()) {
+                    cursor.trackTo(x, (Float) a.getAnimatedValue());
+                }
+            });
+            op.onCancel = swipe::cancel;
+            swipe.start();
+            String target = switch (direction) {
+                case "up" -> "s-" + px;
+                case "down" -> "s+" + px;
+                case "top" -> "0";
+                default -> "max";
+            };
+            String script = "(function(){try{var s=window.scrollY;"
+                    + "var max=Math.max(0,document.documentElement.scrollHeight-window.innerHeight);"
+                    + "var t=Math.max(0,Math.min(max," + target + "));var start=null;"
+                    + "function step(now){if(start===null){start=now;}"
+                    + "var p=Math.min(1,(now-start)/" + duration + ");"
+                    + "var e=p<0.5?4*p*p*p:1-Math.pow(2-2*p,3)/2;"
+                    + "window.scrollTo({top:s+(t-s)*e,behavior:'instant'});"
+                    + "if(p<1){requestAnimationFrame(step);}}"
+                    + "requestAnimationFrame(step);return JSON.stringify({ok:true});}"
+                    + "catch(err){return JSON.stringify({ok:false,error:String(err)});}})()";
+            try {
+                evaluate(op, script, started -> ui.postDelayed(() -> {
+                    if (op.done.get()) {
+                        return;
+                    }
+                    String after = "(function(){return JSON.stringify({ok:true,url:location.href,"
+                            + "title:document.title||'',generation:" + gen + ","
+                            + "scroll_x:window.scrollX,scroll_y:window.scrollY});})()";
+                    evaluate(op, after, data -> {
+                        if (generation != gen) {
+                            op.fail("stale element ref (page changed); call browser_read again");
+                            return;
+                        }
+                        op.finish(data.toString());
+                    });
+                }, duration + 200));
+            } catch (Exception error) {
+                op.fail(reason(error));
+            }
+        }, cursor.transitionDuration());
     }
 
     public String back() {
@@ -610,25 +835,51 @@ public final class BrowserBridge {
         return true;
     }
 
-    private void pixelCopy(final Op op, final Bitmap bitmap, final String url, final String title) {
+    private void pixelCopy(final Op op, final Shot shot) {
+        AgentCursorView cursor = activity.agentCursor();
         try {
             WebView view = webView();
-            AgentCursorView cursor = activity.agentCursor();
             if (cursor != null) {
-                cursor.hideImmediate();
+                cursor.hideImmediate(); // the window copy would include the overlay: hide for capture
             }
             int[] location = new int[2];
             view.getLocationInWindow(location);
             Rect rect = new Rect(location[0], location[1],
                     location[0] + view.getWidth(), location[1] + view.getHeight());
-            PixelCopy.request(activity.getWindow(), rect, bitmap, result -> {
+            // Wait for a cursor-free frame: an immediate copy still holds the previous one.
+            ui.postDelayed(() -> {
+            try {
+            if (op.done.get() || closed) {
+                if (cursor != null && taskActive && !closed) {
+                    cursor.resumeAfterShot();
+                }
+                return;
+            }
+            PixelCopy.request(activity.getWindow(), rect, shot.bitmap, result -> {
+                // REQ B: restore the cursor after capture (success OR failure) while the
+                // task is still active; the old code hid it forever and broke persistence.
+                if (cursor != null && taskActive && !closed) {
+                    cursor.resumeAfterShot();
+                }
                 if (result == PixelCopy.SUCCESS) {
-                    op.finish(new Shot(bitmap, url, title));
+                    op.finish(shot);
+                } else if (!blank(shot.bitmap)) {
+                    op.finish(shot); // keep the view.draw() frame (e.g. app in background)
                 } else {
                     op.fail("screenshot capture failed: PixelCopy " + result);
                 }
             }, ui);
+            } catch (Throwable error) {
+                if (cursor != null && taskActive && !closed) {
+                    cursor.resumeAfterShot();
+                }
+                op.fail(reason(error));
+            }
+            }, FRAME_SETTLE_MS);
         } catch (Throwable error) {
+            if (cursor != null && taskActive && !closed) {
+                cursor.resumeAfterShot(); // the request itself failed: still restore
+            }
             op.fail(reason(error));
         }
     }
@@ -677,13 +928,17 @@ public final class BrowserBridge {
             output = new FileOutputStream(file);
             output.write(bytes);
             output.getFD().sync();
+            lastShot = new ShotMeta(scaled.getWidth(), scaled.getHeight(),
+                    shot.viewW, shot.viewH, shot.generation, shot.url);
             JSONObject result = new JSONObject();
             result.put("ok", true);
             result.put("path", file.getAbsolutePath());
             result.put("bytes", bytes.length);
             result.put("width", scaled.getWidth());
             result.put("height", scaled.getHeight());
-            result.put("generation", generation);
+            result.put("view_width", shot.viewW);
+            result.put("view_height", shot.viewH);
+            result.put("generation", shot.generation);
             result.put("url", shot.url == null ? "" : shot.url);
             result.put("title", shot.title == null ? "" : shot.title);
             return result.toString();
@@ -715,11 +970,459 @@ public final class BrowserBridge {
             Bitmap bitmap = Bitmap.createBitmap(view.getWidth(), view.getHeight(),
                     Bitmap.Config.ARGB_8888);
             view.draw(new Canvas(bitmap));
-            if (blank(bitmap)) {
-                pixelCopy(op, bitmap, url, title);
+            Shot shot = new Shot(bitmap, url, title, view.getWidth(), view.getHeight(), generation);
+            // view.draw() can omit GPU-rendered canvas/WebGL while still drawing the DOM
+            // around it, so copy the real window whenever the browser is on screen.
+            if (blank(bitmap) || (activity.agentBrowserVisible() && view.isShown())) {
+                pixelCopy(op, shot);
             } else {
-                op.finish(new Shot(bitmap, url, title));
+                op.finish(shot);
             }
         }, this::saveScreenshot);
+    }
+
+    // --- Coordinate controls: native input in browser_screenshot pixel space -------------------
+
+    /**
+     * Page state for the coordinate-action approval policy. Returns types only:
+     * whether a password input exists anywhere, and the focused element's tag/type.
+     * No input value is ever read.
+     */
+    public String controlProbe() {
+        return operation(TIMEOUT_MS, op -> {
+            webView();
+            String script = "(function(){try{"
+                    + "var pw=!!document.querySelector('input[type=password]');"
+                    + "var a=document.activeElement;"
+                    + "var tag=a&&a.tagName?a.tagName.toLowerCase():'';"
+                    + "var type=a&&a.getAttribute?(a.getAttribute('type')||'').toLowerCase():'';"
+                    + "return JSON.stringify({ok:true,url:location.href,title:document.title||'',"
+                    + "generation:" + generation + ",password_present:pw,"
+                    + "focused_tag:tag,focused_type:type});}"
+                    + "catch(e){return JSON.stringify({ok:false,error:String(e)});}})()";
+            evaluate(op, script, data -> op.finish(data.toString()));
+        }, BrowserBridge::textResult);
+    }
+
+    /**
+     * Fail-closed screenshot-pixel -> view-local mapping. Rejects a missing shot, a
+     * stale generation or URL, out-of-bounds coordinates (never clamped), and a view
+     * whose aspect drifted more than 1% since capture (keyboard/rotation resize).
+     */
+    private float[] shotPoint(WebView view, double sx, double sy) {
+        ShotMeta meta = lastShot;
+        if (meta == null) {
+            throw new IllegalStateException(
+                    "take browser_screenshot first; coordinates are screenshot pixels");
+        }
+        if (generation != meta.generation) {
+            throw new IllegalStateException(
+                    "screenshot is from a previous page; take a new browser_screenshot");
+        }
+        String url = view.getUrl() == null ? "" : view.getUrl();
+        String shotUrl = meta.url == null ? "" : meta.url;
+        if (!url.equals(shotUrl)) {
+            throw new IllegalStateException(
+                    "screenshot is from a different URL; take a new browser_screenshot");
+        }
+        int viewW = view.getWidth();
+        int viewH = view.getHeight();
+        if (viewW <= 0 || viewH <= 0) {
+            throw new IllegalStateException(
+                    "browser has no drawable size; take a new browser_screenshot");
+        }
+        if (!BrowserCoords.inShotBounds((float) sx, (float) sy, meta.shotW, meta.shotH)) {
+            throw new IllegalArgumentException(
+                    "coordinates are outside the screenshot; use pixels within "
+                            + meta.shotW + " x " + meta.shotH + " from browser_screenshot");
+        }
+        if (BrowserCoords.aspectDrift(meta.shotW, meta.shotH, viewW, viewH) > ASPECT_TOLERANCE) {
+            throw new IllegalStateException(
+                    "view resized since the screenshot; take a new browser_screenshot");
+        }
+        return BrowserCoords.shotToView((float) sx, (float) sy, meta.shotW, meta.shotH, viewW, viewH);
+    }
+
+    /** One-pointer event with an explicit tool type; the caller recycles after dispatch. */
+    private static MotionEvent motion(long downTime, long eventTime, int action, float x, float y,
+                                      int toolType, int source, float pressure) {
+        MotionEvent.PointerProperties[] properties = new MotionEvent.PointerProperties[1];
+        properties[0] = new MotionEvent.PointerProperties();
+        properties[0].id = 0;
+        properties[0].toolType = toolType;
+        MotionEvent.PointerCoords[] coords = new MotionEvent.PointerCoords[1];
+        coords[0] = new MotionEvent.PointerCoords();
+        coords[0].x = x;
+        coords[0].y = y;
+        coords[0].pressure = pressure;
+        coords[0].size = 1f;
+        return MotionEvent.obtain(downTime, eventTime, action, 1, properties, coords,
+                0, 0, 1f, 1f, 0, 0, source, 0);
+    }
+
+    /**
+     * A touch gesture on one op: DOWN/UP bookkeeping plus posted steps that all check
+     * op.done first. If the op ends early (timeout, Stop, rotation) exactly ONE
+     * ACTION_CANCEL is dispatched when DOWN was sent and UP was not: no stuck pointer.
+     */
+    private final class Gesture {
+        final Op op;
+        final WebView view;
+        final Object token = new Object();
+        final long downTime = SystemClock.uptimeMillis();
+        final AtomicBoolean aborted = new AtomicBoolean();
+        boolean downSent;
+        boolean upSent;
+        float lastX;
+        float lastY;
+
+        Gesture(Op op, WebView view) {
+            this.op = op;
+            this.view = view;
+            op.onCancel = this::abort;
+        }
+
+        void post(Runnable step, long delayMs) {
+            ui.postAtTime(() -> {
+                if (op.done.get()) {
+                    abort();
+                    return;
+                }
+                try {
+                    step.run();
+                } catch (Throwable error) {
+                    abort();
+                    op.fail(reason(error));
+                }
+            }, token, SystemClock.uptimeMillis() + Math.max(0L, delayMs));
+        }
+
+        void send(int action, float x, float y) {
+            lastX = x;
+            lastY = y;
+            float pressure = action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL
+                    ? 0f : 1f;
+            MotionEvent event = motion(downTime, SystemClock.uptimeMillis(), action, x, y,
+                    MotionEvent.TOOL_TYPE_FINGER, InputDevice.SOURCE_TOUCHSCREEN, pressure);
+            try {
+                view.dispatchTouchEvent(event);
+            } finally {
+                event.recycle();
+            }
+            if (action == MotionEvent.ACTION_DOWN) {
+                downSent = true;
+            }
+            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                upSent = true;
+            }
+        }
+
+        void abort() {
+            if (!aborted.compareAndSet(false, true)) {
+                return;
+            }
+            ui.removeCallbacksAndMessages(token);
+            if (downSent && !upSent) {
+                try {
+                    if (!closed && !activity.isDestroyed()) {
+                        send(MotionEvent.ACTION_CANCEL, lastX, lastY);
+                    }
+                } catch (Throwable ignored) {
+                    // the WebView is already gone; nothing can receive the cancel
+                }
+            }
+        }
+    }
+
+    /** Tap at browser_screenshot pixels: native finger DOWN/UP ~70 ms apart, then settle. */
+    public String tapXY(double x, double y) {
+        return operation(TIMEOUT_MS, op -> {
+            final WebView view = webView();
+            float[] point = shotPoint(view, x, y);
+            AgentCursorView cursor = activity.agentBrowserVisible() ? activity.agentCursor() : null;
+            if (cursor != null) {
+                float[] overlay = BrowserCoords.overlayPoint(point[0], point[1],
+                        view.getLeft(), view.getTop());
+                cursor.showAt(overlay[0], overlay[1], "Clicking");
+            }
+            final Gesture gesture = new Gesture(op, view);
+            gesture.send(MotionEvent.ACTION_DOWN, point[0], point[1]);
+            gesture.post(() -> {
+                gesture.send(MotionEvent.ACTION_UP, point[0], point[1]);
+                if (cursor != null) {
+                    cursor.ripple();
+                }
+                gesture.post(() -> basicMetadata(op, data -> {
+                    data.put("x", x);
+                    data.put("y", y);
+                    op.finish(data.toString());
+                }), SETTLE_MS);
+            }, TAP_HOLD_MS);
+        }, BrowserBridge::textResult);
+    }
+
+    /**
+     * Hover/move at browser_screenshot pixels: ACTION_HOVER_MOVE + TOOL_TYPE_MOUSE via
+     * dispatchGenericMotionEvent (hover is a generic motion event, not a touch action).
+     * Documented fallback: if this Chromium build does not handle the hover, dispatch
+     * ACTION_MOVE + TOOL_TYPE_MOUSE via dispatchTouchEvent instead.
+     */
+    public String mouseMove(double x, double y) {
+        return operation(TIMEOUT_MS, op -> {
+            final WebView view = webView();
+            float[] point = shotPoint(view, x, y);
+            AgentCursorView cursor = activity.agentBrowserVisible() ? activity.agentCursor() : null;
+            if (cursor != null) {
+                float[] overlay = BrowserCoords.overlayPoint(point[0], point[1],
+                        view.getLeft(), view.getTop());
+                cursor.showAt(overlay[0], overlay[1], "Hover");
+            }
+            long now = SystemClock.uptimeMillis();
+            MotionEvent hover = motion(now, now, MotionEvent.ACTION_HOVER_MOVE, point[0], point[1],
+                    MotionEvent.TOOL_TYPE_MOUSE, InputDevice.SOURCE_MOUSE, 0f);
+            boolean handled;
+            try {
+                handled = view.dispatchGenericMotionEvent(hover);
+            } finally {
+                hover.recycle();
+            }
+            if (!handled) {
+                MotionEvent move = motion(now, SystemClock.uptimeMillis(), MotionEvent.ACTION_MOVE,
+                        point[0], point[1], MotionEvent.TOOL_TYPE_MOUSE,
+                        InputDevice.SOURCE_TOUCHSCREEN, 0f);
+                try {
+                    view.dispatchTouchEvent(move);
+                } finally {
+                    move.recycle();
+                }
+            }
+            ui.postDelayed(() -> {
+                if (op.done.get()) {
+                    return;
+                }
+                basicMetadata(op, data -> {
+                    data.put("x", x);
+                    data.put("y", y);
+                    data.put("hover_fallback", !handled);
+                    op.finish(data.toString());
+                });
+            }, KEY_SETTLE_MS);
+        }, BrowserBridge::textResult);
+    }
+
+    /** Drag between two screenshot-pixel points: DOWN, interpolated MOVE chain, UP. */
+    public String drag(double x1, double y1, double x2, double y2, long durationMs) {
+        final long duration = Math.max(DRAG_MIN_MS, Math.min(durationMs, DRAG_MAX_MS));
+        return operation(TIMEOUT_MS + duration, op -> {
+            final WebView view = webView();
+            float[] from = shotPoint(view, x1, y1);
+            float[] to = shotPoint(view, x2, y2);
+            AgentCursorView cursor = activity.agentBrowserVisible() ? activity.agentCursor() : null;
+            if (cursor != null) {
+                float[] overlay = BrowserCoords.overlayPoint(from[0], from[1],
+                        view.getLeft(), view.getTop());
+                cursor.showAt(overlay[0], overlay[1], "Dragging");
+            }
+            final Gesture gesture = new Gesture(op, view);
+            gesture.send(MotionEvent.ACTION_DOWN, from[0], from[1]);
+            int steps = Math.max(2, Math.min(120, Math.round(duration / 16f)));
+            long stepDelay = Math.max(1L, duration / steps);
+            for (int i = 1; i <= steps; i++) {
+                final float fraction = i / (float) steps;
+                final float mx = from[0] + (to[0] - from[0]) * fraction;
+                final float my = from[1] + (to[1] - from[1]) * fraction;
+                final boolean last = i == steps;
+                gesture.post(() -> {
+                    gesture.send(last ? MotionEvent.ACTION_UP : MotionEvent.ACTION_MOVE, mx, my);
+                    if (cursor != null) {
+                        // REQ B: follow the pointer on EVERY move with a direct position set;
+                        // re-running showAt here restarted the 300 ms glide and lagged the path.
+                        float[] overlay = BrowserCoords.overlayPoint(mx, my,
+                                view.getLeft(), view.getTop());
+                        cursor.trackTo(overlay[0], overlay[1]);
+                    }
+                    if (last) {
+                        if (cursor != null) {
+                            cursor.ripple();
+                        }
+                        gesture.post(() -> basicMetadata(op, data -> {
+                            data.put("x1", x1);
+                            data.put("y1", y1);
+                            data.put("x2", x2);
+                            data.put("y2", y2);
+                            data.put("duration_ms", duration);
+                            op.finish(data.toString());
+                        }), SETTLE_MS);
+                    }
+                }, stepDelay * i);
+            }
+        }, BrowserBridge::textResult);
+    }
+
+    private static KeyEvent physicalKey(long downTime, long now, int action, KeyEvent key) {
+        return new KeyEvent(downTime, now, action, key.getKeyCode(), 0, key.getMetaState(),
+                KeyCharacterMap.VIRTUAL_KEYBOARD, scanCode(key.getKeyCode()), 0,
+                InputDevice.SOURCE_KEYBOARD);
+    }
+
+    /** Linux evdev scan code (US layout) for an Android key code; 0 when unknown. */
+    private static int scanCode(int code) {
+        if (code >= KeyEvent.KEYCODE_A && code <= KeyEvent.KEYCODE_Z) {
+            int[] letters = {30, 48, 46, 32, 18, 33, 34, 35, 23, 36, 37, 38, 50,
+                    49, 24, 25, 16, 19, 31, 20, 22, 47, 17, 45, 21, 44};
+            return letters[code - KeyEvent.KEYCODE_A];
+        }
+        if (code >= KeyEvent.KEYCODE_1 && code <= KeyEvent.KEYCODE_9) {
+            return 2 + code - KeyEvent.KEYCODE_1;
+        }
+        if (code >= KeyEvent.KEYCODE_F1 && code <= KeyEvent.KEYCODE_F10) {
+            return 59 + code - KeyEvent.KEYCODE_F1;
+        }
+        switch (code) {
+            case KeyEvent.KEYCODE_0: return 11;
+            case KeyEvent.KEYCODE_F11: return 87;
+            case KeyEvent.KEYCODE_F12: return 88;
+            case KeyEvent.KEYCODE_ENTER: return 28;
+            case KeyEvent.KEYCODE_TAB: return 15;
+            case KeyEvent.KEYCODE_ESCAPE: return 1;
+            case KeyEvent.KEYCODE_DEL: return 14;
+            case KeyEvent.KEYCODE_FORWARD_DEL: return 111;
+            case KeyEvent.KEYCODE_SPACE: return 57;
+            case KeyEvent.KEYCODE_DPAD_UP: return 103;
+            case KeyEvent.KEYCODE_DPAD_DOWN: return 108;
+            case KeyEvent.KEYCODE_DPAD_LEFT: return 105;
+            case KeyEvent.KEYCODE_DPAD_RIGHT: return 106;
+            case KeyEvent.KEYCODE_MOVE_HOME: return 102;
+            case KeyEvent.KEYCODE_MOVE_END: return 107;
+            case KeyEvent.KEYCODE_PAGE_UP: return 104;
+            case KeyEvent.KEYCODE_PAGE_DOWN: return 109;
+            case KeyEvent.KEYCODE_SHIFT_LEFT: return 42;
+            case KeyEvent.KEYCODE_CTRL_LEFT: return 29;
+            case KeyEvent.KEYCODE_ALT_LEFT: return 56;
+            case KeyEvent.KEYCODE_META_LEFT: return 125;
+            case KeyEvent.KEYCODE_MINUS: return 12;
+            case KeyEvent.KEYCODE_EQUALS: return 13;
+            case KeyEvent.KEYCODE_LEFT_BRACKET: return 26;
+            case KeyEvent.KEYCODE_RIGHT_BRACKET: return 27;
+            case KeyEvent.KEYCODE_SEMICOLON: return 39;
+            case KeyEvent.KEYCODE_APOSTROPHE: return 40;
+            case KeyEvent.KEYCODE_GRAVE: return 41;
+            case KeyEvent.KEYCODE_BACKSLASH: return 43;
+            case KeyEvent.KEYCODE_COMMA: return 51;
+            case KeyEvent.KEYCODE_PERIOD: return 52;
+            case KeyEvent.KEYCODE_SLASH: return 53;
+            default: return 0;
+        }
+    }
+
+    /** Named key or one printable character -> DOWN/UP KeyEvents (shift meta included). */
+    private static KeyEvent[] keyEvents(String name) {
+        String raw = name == null ? "" : name;
+        Integer code = KEY_CODES.get(raw.trim().toLowerCase(Locale.ROOT));
+        if (code != null) {
+            return new KeyEvent[]{new KeyEvent(KeyEvent.ACTION_DOWN, code),
+                    new KeyEvent(KeyEvent.ACTION_UP, code)};
+        }
+        if (raw.length() == 1) {
+            char c = raw.charAt(0);
+            if (c >= 0x20 && c != 0x7f) {
+                KeyEvent[] events = KeyCharacterMap.load(KeyCharacterMap.VIRTUAL_KEYBOARD)
+                        .getEvents(new char[]{c});
+                if (events != null && events.length > 0) {
+                    return events;
+                }
+            }
+        }
+        throw new IllegalArgumentException(
+                "unknown key; use a named key (enter, tab, escape, backspace, delete, space, "
+                        + "arrowup, arrowdown, arrowleft, arrowright, home, end, pageup, pagedown, "
+                        + "shift, control, alt, meta, f1-f12) or one printable character");
+    }
+
+    /**
+     * Press a key with real hold timing: ACTION_DOWN now, ACTION_UP after hold_ms via
+     * postDelayed (no auto-repeat). The result echoes only the model-supplied key name
+     * and hold time; no field value is ever read or returned.
+     */
+    public String key(String name, long holdMs) {
+        final long hold = Math.max(0L, Math.min(holdMs, HOLD_MAX_MS));
+        final KeyEvent[] events;
+        try {
+            events = keyEvents(name);
+        } catch (Exception error) {
+            return error(reason(error));
+        }
+        final String echo = name == null ? "" : name;
+        return operation(TIMEOUT_MS + hold, op -> {
+            final WebView view = webView();
+            AgentCursorView cursor = activity.agentBrowserVisible() ? activity.agentCursor() : null;
+            if (cursor != null) {
+                // REQ B: the key action labels the cursor at its last position; with no
+                // position yet it appears at the viewport centre. No field value is read.
+                if (cursor.hasPosition()) {
+                    cursor.setLabel("Typing");
+                    cursor.resume(); // an idle hide may have left it gone: a new action re-shows
+                } else {
+                    cursor.showAt(view.getLeft() + view.getWidth() / 2f,
+                            view.getTop() + view.getHeight() / 2f, "Typing");
+                }
+            }
+            final long downTime = SystemClock.uptimeMillis();
+            final Object token = new Object();
+            final List<KeyEvent> downs = new ArrayList<>();
+            final List<KeyEvent> ups = new ArrayList<>();
+            for (KeyEvent event : events) {
+                if (event.getAction() == KeyEvent.ACTION_DOWN) {
+                    downs.add(event);
+                } else {
+                    ups.add(event);
+                }
+            }
+            final boolean[] pressed = {false};
+            final boolean[] released = {false};
+            Runnable release = () -> {
+                if (released[0]) {
+                    return;
+                }
+                released[0] = true;
+                ui.removeCallbacksAndMessages(token);
+                if (!pressed[0]) {
+                    return;
+                }
+                try {
+                    if (closed || activity.isDestroyed()) {
+                        return;
+                    }
+                    long now = SystemClock.uptimeMillis();
+                    for (int i = ups.size() - 1; i >= 0; i--) {
+                        KeyEvent up = ups.get(i);
+                        view.dispatchKeyEvent(physicalKey(downTime, now, KeyEvent.ACTION_UP, up));
+                    }
+                } catch (Throwable ignored) {
+                    // the WebView is already gone; nothing can receive the release
+                }
+            };
+            op.onCancel = release;
+            for (KeyEvent down : downs) {
+                view.dispatchKeyEvent(physicalKey(downTime, downTime, KeyEvent.ACTION_DOWN, down));
+            }
+            pressed[0] = true;
+            ui.postAtTime(() -> {
+                release.run(); // delivers the UPs; also the cleanup when the op ended early
+                if (op.done.get()) {
+                    return;
+                }
+                ui.postAtTime(() -> {
+                    if (op.done.get()) {
+                        return;
+                    }
+                    basicMetadata(op, data -> {
+                        data.put("key", echo);
+                        data.put("hold_ms", hold);
+                        op.finish(data.toString());
+                    });
+                }, token, SystemClock.uptimeMillis() + KEY_SETTLE_MS);
+            }, token, SystemClock.uptimeMillis() + hold);
+        }, BrowserBridge::textResult);
     }
 }

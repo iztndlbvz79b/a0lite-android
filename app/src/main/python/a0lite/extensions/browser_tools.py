@@ -9,12 +9,13 @@ import asyncio
 import base64
 import html
 import json
+import math
 import re
 import time
 import unicodedata
 from pathlib import Path
 
-from core.extensions import after
+from core.extensions import after, before
 from extensions import android_tools as at
 from extensions.android import get_mode
 from extensions.tools import Result, tool
@@ -49,6 +50,16 @@ _engine_for_tests = None
 _elements: dict[str, dict] = {}
 _page_url = ""
 _generation = 0
+# Coordinate-control policy: (generation, url) pairs whose FIRST-action card was already
+# answered. A password field on the page (or focused for browser_key) asks every time anyway.
+_control_first_done: set[tuple[int, str]] = set()
+_control_max_generation = 0
+_KEY_NAMES = {
+    "enter", "tab", "escape", "backspace", "delete", "space",
+    "arrowup", "arrowdown", "arrowleft", "arrowright", "home", "end",
+    "pageup", "pagedown", "shift", "control", "alt", "meta",
+    *(f"f{i}" for i in range(1, 13)),
+}
 
 
 def set_engine_for_tests(engine) -> None:
@@ -56,6 +67,7 @@ def set_engine_for_tests(engine) -> None:
     global _engine_for_tests
     _engine_for_tests = engine
     _elements.clear()
+    _control_first_done.clear()
 
 
 def _engine():
@@ -86,6 +98,14 @@ def _detach(method: str) -> None:
 @after("extensions.agent.turn")
 def turn_done(call) -> None:
     _detach("turnDone")
+
+
+@before("extensions.agent.restart")
+def control_grants_cleared(call) -> None:
+    """A new chat starts the coordinate first-action policy over, like the per-chat grants."""
+    global _control_max_generation
+    _control_first_done.clear()
+    _control_max_generation = 0
 
 
 async def _call(method: str, *args, timeout: float = TIMEOUT) -> dict:
@@ -235,8 +255,9 @@ async def _permit(name: str, arguments: dict, readonly: bool = False,
     if sensitive:
         # A unique grant key plus approval_required means no per-chat reuse. The card
         # offers Allow once and Deny only, even after ordinary browser use was allowed.
-        return await at.ask_once(f"browser_action_{time.monotonic_ns()}", arguments,
-                                 readonly=False, approval_required=True)
+        return await at.ask_once(f"browser_action_{name.removeprefix('browser_')}_{time.monotonic_ns()}", arguments,
+                                 readonly=False, approval_required=True,
+                                 always_ask=True)
     return await at.ask_once(name, arguments, readonly=readonly)
 
 
@@ -341,7 +362,7 @@ async def browser_click(ref: str = "") -> str | Result:
     except Exception as exc:
         return _error(exc)
     _elements.clear()  # a click may navigate or replace the DOM: require a fresh read next time
-    detail = f"Clicked {_label(element)}."
+    detail = f"Clicked {_label(element)}.\nClicked once. A video or page can take a few seconds to start: do not repeat the click, because a second one can pause playback. Check with browser_screenshot first."
     if data.get("url"):
         detail += f"\nURL after click: {data['url']}"
     return _action_frame(detail, data)
@@ -467,7 +488,7 @@ async def browser_screenshot() -> str | Result:
 
         accepts = await asyncio.wait_for(
             asyncio.get_running_loop().run_in_executor(None, android.model_accepts_images), 30)
-        if str(accepts) == "yes":
+        if str(accepts) != "no":  # unknown still sends, like user attachments
             def load_image():
                 return base64.b64encode(path.read_bytes()).decode("ascii")
 
@@ -486,6 +507,174 @@ async def browser_screenshot() -> str | Result:
     return _action_frame(detail, data)
 
 
+# --- Coordinate controls: screenshot-pixel input for canvas pages (REQ A) ------------------------
+# Canonical space = browser_screenshot PIXELS (its returned width x height). The Java bridge
+# maps them to view-local device px by a pure per-axis scale and fails closed on a missing,
+# stale-generation, wrong-URL, out-of-bounds or resized shot. Canvas pixels carry no DOM
+# metadata, so the FIRST coordinate action per generation+url asks with an Allow-once-only
+# card; a password input anywhere on the page makes EVERY coordinate action ask; browser_key
+# also asks every time while a password field is focused. No value is ever read back.
+
+
+def _shot_number(value, label: str) -> float:
+    """A finite screenshot-pixel number; bools and non-numbers are rejected, never coerced."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{label} must be a number of browser_screenshot pixels")
+    number = float(value)
+    if not math.isfinite(number):
+        raise ValueError(f"{label} must be a finite number of browser_screenshot pixels")
+    return number
+
+
+def _key_name(value) -> str:
+    """An allowlisted key name (case-insensitive) or exactly one printable character."""
+    raw = "" if value is None else str(value)
+    lowered = raw.strip().lower()
+    if lowered in _KEY_NAMES:
+        return lowered
+    if len(raw) == 1 and raw.isprintable():
+        return raw  # case preserved: KeyCharacterMap supplies the shift meta
+    raise ValueError("key must be a named key (enter, tab, escape, backspace, delete, space, "
+                     "arrowup, arrowdown, arrowleft, arrowright, home, end, pageup, pagedown, "
+                     "shift, control, alt, meta, f1-f12) or one printable character")
+
+
+def _bounded_ms(value, default: int, low: int, high: int, label: str) -> int:
+    if value is None:
+        value = default
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        raise ValueError(f"{label} must be an integer number of milliseconds") from None
+    return max(low, min(number, high))
+
+
+async def _coordinate_action(name: str, card: dict, method: str, args: tuple,
+                             timeout: float, detail: str, is_key: bool = False) -> str | Result:
+    """Probe -> approval policy -> native dispatch, shared by the four coordinate tools."""
+    global _control_max_generation
+    try:
+        probe = await _call("controlProbe")
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        return _error(exc)
+    generation = int(probe.get("generation") or 0)
+    url = str(probe.get("url") or "")
+    if generation < _control_max_generation:
+        _control_first_done.clear()  # the bridge restarted (rotation): its generations reset
+    _control_max_generation = max(_control_max_generation, generation)
+    password_page = bool(probe.get("password_present"))
+    focused_password = is_key and str(probe.get("focused_type") or "").strip().lower() == "password"
+    first = (generation, url) not in _control_first_done
+    shown = dict(card, url=url)
+    if focused_password:
+        shown["note"] = "a password field is focused; its value is never shown"
+    elif password_page:
+        shown["note"] = "this page has a password field; its value is never shown"
+    sensitive = first or password_page or focused_password
+    if not await _permit(name, shown, sensitive=sensitive):
+        return Result("Error: the user declined this browser action.", False)
+    if sensitive:
+        _control_first_done.add((generation, url))
+    try:
+        data = await _call(method, *args, timeout=timeout)
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        return _error(exc)
+    return _action_frame(detail + "\nCall browser_screenshot to see the result.", data)
+
+
+@tool("browser_tap_xy", "Tap a point in the in-app browser at browser_screenshot pixel coordinates "
+      "(the width x height it returned). Works on canvas pages with no DOM refs. Take a fresh "
+      "browser_screenshot first: stale, resized or out-of-bounds coordinates are rejected. "
+      "The first coordinate action on a page needs the user's approval. " + SAFETY,
+      {"type": "object", "properties": {
+          "x": {"type": "number", "description": "screenshot pixel x"},
+          "y": {"type": "number", "description": "screenshot pixel y"}},
+       "required": ["x", "y"]})
+async def browser_tap_xy(x=0, y=0) -> str | Result:
+    if (blocked := _off() or _plan_block("browser_tap_xy")) is not None:
+        return blocked
+    try:
+        fx, fy = _shot_number(x, "x"), _shot_number(y, "y")
+    except ValueError as exc:
+        return _error(exc)
+    return await _coordinate_action(
+        "browser_tap_xy", {"x": fx, "y": fy}, "tapXY", (fx, fy), TIMEOUT,
+        f"Tapped once at ({fx:g}, {fy:g}). Do not tap again until a new screenshot "
+        "shows it had no effect: a second tap on a video pauses it.")
+
+
+@tool("browser_mouse_move", "Move the mouse (hover, no button) to a point in the in-app browser at "
+      "browser_screenshot pixel coordinates. Works on canvas pages with no DOM refs. Take a fresh "
+      "browser_screenshot first: stale, resized or out-of-bounds coordinates are rejected. "
+      "The first coordinate action on a page needs the user's approval. " + SAFETY,
+      {"type": "object", "properties": {
+          "x": {"type": "number", "description": "screenshot pixel x"},
+          "y": {"type": "number", "description": "screenshot pixel y"}},
+       "required": ["x", "y"]})
+async def browser_mouse_move(x=0, y=0) -> str | Result:
+    if (blocked := _off() or _plan_block("browser_mouse_move")) is not None:
+        return blocked
+    try:
+        fx, fy = _shot_number(x, "x"), _shot_number(y, "y")
+    except ValueError as exc:
+        return _error(exc)
+    return await _coordinate_action(
+        "browser_mouse_move", {"x": fx, "y": fy}, "mouseMove", (fx, fy), TIMEOUT,
+        f"Moved the mouse to ({fx:g}, {fy:g}).")
+
+
+@tool("browser_drag", "Drag from one point to another in the in-app browser at browser_screenshot "
+      "pixel coordinates, over duration_ms milliseconds. Works on canvas pages with no DOM refs. "
+      "Take a fresh browser_screenshot first: stale, resized or out-of-bounds coordinates are "
+      "rejected. The first coordinate action on a page needs the user's approval. " + SAFETY,
+      {"type": "object", "properties": {
+          "x1": {"type": "number", "description": "start screenshot pixel x"},
+          "y1": {"type": "number", "description": "start screenshot pixel y"},
+          "x2": {"type": "number", "description": "end screenshot pixel x"},
+          "y2": {"type": "number", "description": "end screenshot pixel y"},
+          "duration_ms": {"type": "integer", "default": 300, "minimum": 50, "maximum": 5000}},
+       "required": ["x1", "y1", "x2", "y2"]})
+async def browser_drag(x1=0, y1=0, x2=0, y2=0, duration_ms=300) -> str | Result:
+    if (blocked := _off() or _plan_block("browser_drag")) is not None:
+        return blocked
+    try:
+        fx1, fy1 = _shot_number(x1, "x1"), _shot_number(y1, "y1")
+        fx2, fy2 = _shot_number(x2, "x2"), _shot_number(y2, "y2")
+        duration = _bounded_ms(duration_ms, 300, 50, 5000, "duration_ms")
+    except ValueError as exc:
+        return _error(exc)
+    return await _coordinate_action(
+        "browser_drag", {"x1": fx1, "y1": fy1, "x2": fx2, "y2": fy2, "duration_ms": duration},
+        "drag", (fx1, fy1, fx2, fy2, duration), TIMEOUT + duration / 1000.0,
+        f"Dragged from ({fx1:g}, {fy1:g}) to ({fx2:g}, {fy2:g}) over {duration} ms.")
+
+
+@tool("browser_key", "Press a key in the in-app browser: a named key (enter, tab, escape, backspace, "
+      "delete, space, arrowup, arrowdown, arrowleft, arrowright, home, end, pageup, pagedown, shift, "
+      "control, alt, meta, f1-f12) or one printable character. hold_ms holds the key down before "
+      "release. No field value is ever returned. The first coordinate action on a page needs the "
+      "user's approval; a focused password field asks every time. " + SAFETY,
+      {"type": "object", "properties": {
+          "key": {"type": "string", "description": "key name or one printable character"},
+          "hold_ms": {"type": "integer", "default": 60, "minimum": 0, "maximum": 5000}},
+       "required": ["key"]})
+async def browser_key(key="", hold_ms=60) -> str | Result:
+    if (blocked := _off() or _plan_block("browser_key")) is not None:
+        return blocked
+    try:
+        name = _key_name(key)
+        hold = _bounded_ms(hold_ms, 60, 0, 5000, "hold_ms")
+    except ValueError as exc:
+        return _error(exc)
+    return await _coordinate_action(
+        "browser_key", {"key": name, "hold_ms": hold}, "key", (name, hold),
+        TIMEOUT + hold / 1000.0, f"Pressed key {name} (hold {hold} ms).", is_key=True)
+
+
 @after("extensions.tools.title")
 def safe_browser_title(call) -> None:
     """Tool headers never echo typed text, including before a password target is classified."""
@@ -497,5 +686,14 @@ def safe_browser_title(call) -> None:
             call.result = f"Click {arguments.get('ref', '?')}"
         elif name == "browser_scroll":
             call.result = "Scroll browser " + str(arguments.get("direction") or "down")
+        elif name == "browser_tap_xy":
+            call.result = f"Tap ({arguments.get('x', '?')}, {arguments.get('y', '?')})"
+        elif name == "browser_mouse_move":
+            call.result = f"Hover ({arguments.get('x', '?')}, {arguments.get('y', '?')})"
+        elif name == "browser_drag":
+            call.result = (f"Drag ({arguments.get('x1', '?')}, {arguments.get('y1', '?')}) to "
+                           f"({arguments.get('x2', '?')}, {arguments.get('y2', '?')})")
+        elif name == "browser_key":
+            call.result = f"Key {arguments.get('key', '?')} ({arguments.get('hold_ms', 60)} ms)"
     except Exception:
         pass

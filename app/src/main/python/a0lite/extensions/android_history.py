@@ -20,6 +20,18 @@ from extensions.android import (_debug_log, get_mode, schedule_on_loop, set_mode
 
 _HISTORY_TOOL_CAP = 8_000  # characters of a tool result kept per call, at save time
 
+def _short_title(text):
+    import re
+    text = ' '.join(text.split())
+    topic = re.sub(r'^(?:(?:hi|hello|hey|please|can you|could you|would you|help me|i need you to)[, !]+)+', '', text, flags=re.I) or text
+    topic = re.split(r'[.!?](?:\s|$)', topic, 1)[0] or text
+    words = topic.split()[:7]
+    while len(words) > 1 and len(' '.join(words)) > 40:
+        words.pop()
+    short = ' '.join(words)
+    return short[:39] + '…' if len(short) > 40 else short
+
+
 _staged_image_names: list[str] = []
 _turn_was_interrupted = False
 _save_lock = threading.Lock()  # the app's onPause thread saves beside the loop's turn-end saves
@@ -153,7 +165,7 @@ def history_capture() -> dict:
         pass
     conv = {
         "id": _conversation_id(),
-        "title": (title[:40] + "…") if len(title) > 40 else title,
+        "title": _short_title(title),
         "created": str(chat_mod.meta.get("created") or time.strftime("%Y-%m-%d %H:%M:%S")),
         "updated": time.strftime("%Y-%m-%d %H:%M:%S"),
         "model": model,
@@ -223,8 +235,9 @@ def history_list(query: str = "") -> str:
         current = ""
     if query.strip():
         found = store.search(base, query.strip())
+        pinned = {entry["id"] for entry in store.list_index(base) if entry.get("pinned")}
         rows = [{"id": row["id"], "title": row.get("title") or "(untitled)",
-                 "subtitle": row.get("snippet") or row.get("updated", ""), "pinned": False,
+                 "subtitle": row.get("snippet") or row.get("updated", ""), "pinned": row["id"] in pinned,
                  "current": row["id"] == current}
                 for row in found]
         return json.dumps({"groups": [{"section": "Search", "rows": rows}]})

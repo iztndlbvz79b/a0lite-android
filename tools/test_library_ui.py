@@ -236,7 +236,7 @@ def part_render_tables():
 def part_settings_visual():
     """Settings rows keep a clear, tappable card hierarchy in both themes."""
     check("settings rows have rounded surface cards and 48dp+ tap targets",
-          "Glass.surface(this, 18)" in MAIN and "row.setMinimumHeight(dip(72))" in MAIN
+          "Glass.surface(this, 18)" in MAIN and "row.setMinimumHeight(dip(compact ? 56 : 72))" in MAIN
           and "row.setElevation(dip(2))" in MAIN)
     check("settings rows show leading icons and a trailing navigation cue",
           "settingsIcon(label)" in MAIN and "R.drawable.ic_chevron_right" in MAIN)
@@ -355,7 +355,7 @@ def part_liquid_glass():
           and "setElevation" in glass and "Build.VERSION.SDK_INT >= 21" in glass)
     check("glass surfaces use larger radii and retain the purple accent",
           "Glass.surface(this, 18)" in MAIN and "Glass.surface(this, 30, true)" in MAIN
-          and "ACCENT = 0xFFB69CFF" in theme)
+          and "ACCENT = 0xFFE4E4E4" in theme)
     scroll_tags = re.findall(r"<(?:ScrollView|HorizontalScrollView)\b[^>]*>", LAYOUT)
     check("every XML scroll container hides scrollbars",
           bool(scroll_tags) and all('android:scrollbars="none"' in tag for tag in scroll_tags))

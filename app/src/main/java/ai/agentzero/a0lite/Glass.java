@@ -29,12 +29,9 @@ final class Glass {
         return Math.round(value * context.getResources().getDisplayMetrics().density);
     }
 
-    /** Lighten the fill without reducing its alpha; the highlight must not become a hole. */
+    /** Surfaces are flat: the former top highlight is the fill itself. */
     private static int highlight(int fill) {
-        return Color.argb(Color.alpha(fill),
-                Math.min(255, Color.red(fill) + 28),
-                Math.min(255, Color.green(fill) + 24),
-                Math.min(255, Color.blue(fill) + 32));
+        return fill;
     }
 
     /** A subtle dark-purple screen gradient; the alpha lets the window blur show through. */
@@ -69,9 +66,7 @@ final class Glass {
 
     /** Accent-tinted pill/button fill, still translucent rather than a flat opaque button. */
     static GradientDrawable accent(Context context, float radiusDp) {
-        int base = Theme.ACCENT_SOFT;
-        int fill = Color.argb(Theme.isDark(context) ? 0xB0 : 0xFF,
-                Color.red(base), Color.green(base), Color.blue(base));
+        int fill = Theme.GLASS_USER;
         GradientDrawable drawable = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
                 new int[]{highlight(fill), fill, fill});
         drawable.setGradientType(GradientDrawable.LINEAR_GRADIENT);

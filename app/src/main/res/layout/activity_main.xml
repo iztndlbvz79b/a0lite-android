@@ -91,7 +91,7 @@
                     android:paddingLeft="16dp"
                     android:paddingTop="10dp"
                     android:paddingRight="16dp"
-                    android:paddingBottom="24dp" />
+                    android:paddingBottom="48dp" />
             </ScrollView>
 
             <!-- The empty screen: centered app mark and a short welcome (item 39). -->
@@ -105,8 +105,8 @@
 
                 <ImageView
                     android:id="@+id/empty_logo"
-                    android:layout_width="64dp"
-                    android:layout_height="64dp"
+                    android:layout_width="128dp"
+                    android:layout_height="128dp"
                     android:src="@drawable/ic_foreground"
                     android:contentDescription="A0 Lite"
                     android:importantForAccessibility="no" />
@@ -128,6 +128,15 @@
                     android:textSize="12sp" />
                         </LinearLayout>
 
+            <!-- The pixel cat strolls along the bottom of a chat; it reacts to touch. -->
+            <ai.agentzero.a0lite.CatPet
+                android:id="@+id/cat_pet"
+                android:layout_width="48dp"
+                android:layout_height="60dp"
+                android:layout_gravity="bottom|left"
+                android:contentDescription="Pixel cat"
+                android:visibility="gone" />
+
             <!-- Jump to the latest: a 40dp circle floating over the chat (item 38);
                  an overlay now, so it never steals viewport height. -->
             <ImageView
@@ -144,8 +153,9 @@
                 android:importantForAccessibility="yes" />
         </FrameLayout>
 
-        <!-- Thinking level and Build/Plan chips above the pill (item 37). -->
+        <!-- Thinking level and Build/Plan chips -->
         <LinearLayout
+            android:id="@+id/chat_modes"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:orientation="horizontal"
@@ -281,145 +291,158 @@
         android:layout_width="280dp"
         android:layout_height="match_parent"
         android:layout_margin="12dp"
-        android:orientation="vertical"
+        android:orientation="horizontal"
         android:translationX="-304dp"
         android:clipToOutline="true"
         android:elevation="8dp">
 
-        <Button
-            android:id="@+id/drawer_new_chat"
-            android:layout_width="match_parent"
-            android:layout_height="48dp"
-            android:layout_marginLeft="12dp"
-            android:layout_marginTop="8dp"
-            android:layout_marginRight="12dp"
-            android:text="New chat"
-            android:textSize="14sp" />
-
-        <EditText
-            android:id="@+id/drawer_search"
-            android:layout_width="match_parent"
-            android:layout_height="44dp"
-            android:layout_marginLeft="12dp"
-            android:layout_marginTop="4dp"
-            android:layout_marginRight="12dp"
-            android:hint="Search chats"
-            android:inputType="text"
-            android:singleLine="true"
-            android:textSize="14sp" />
-
-        <ScrollView
-            android:id="@+id/drawer_scroll"
-            android:layout_width="match_parent"
-            android:layout_height="0dp"
+        <LinearLayout
+            android:id="@+id/drawer_history"
+            android:layout_width="0dp"
             android:layout_weight="1"
-            android:fillViewport="true"
-            android:scrollbars="none">
-
-            <!-- Everything below the pinned header scrolls as one column: the chat list,
-                 then the nav rows. On a short landscape screen the nav rows stay reachable. -->
-            <LinearLayout
-                android:id="@+id/drawer_scroll_body"
+            android:layout_height="match_parent"
+            android:orientation="vertical">
+            <Button
+                android:id="@+id/drawer_new_chat"
                 android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:orientation="vertical"
-                android:paddingBottom="8dp">
+                android:layout_height="48dp"
+                android:layout_marginLeft="12dp"
+                android:layout_marginTop="8dp"
+                android:layout_marginRight="12dp"
+                android:text="New chat"
+                android:textSize="14sp" />
 
+            <EditText
+                android:id="@+id/drawer_search"
+                android:layout_width="match_parent"
+                android:layout_height="44dp"
+                android:layout_marginLeft="12dp"
+                android:layout_marginTop="4dp"
+                android:layout_marginRight="12dp"
+                android:hint="Search chats"
+                android:inputType="text"
+                android:singleLine="true"
+                android:textSize="14sp" />
+
+            <ScrollView
+                android:id="@+id/drawer_scroll"
+                android:layout_width="match_parent"
+                android:layout_height="0dp"
+                android:layout_weight="1"
+                android:fillViewport="true"
+                android:scrollbars="none">
+
+                <!-- Everything below the pinned header scrolls as one column: the chat list,
+                     then the nav rows. On a short landscape screen the nav rows stay reachable. -->
                 <LinearLayout
-                    android:id="@+id/history_list"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:orientation="vertical"
-                    android:paddingTop="4dp" />
-
-                <View
-                    android:layout_width="match_parent"
-                    android:layout_height="0dp"
-                    android:layout_weight="1" />
-
-                <LinearLayout
-                    android:id="@+id/history_undo_bar"
-                    android:layout_width="match_parent"
-                    android:layout_height="48dp"
-                    android:orientation="horizontal"
-                    android:gravity="center_vertical"
-                    android:paddingStart="16dp"
-                    android:paddingEnd="8dp"
-                    android:visibility="gone">
-
-                    <TextView
-                        android:id="@+id/history_undo_text"
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:textSize="13sp"
-                        android:singleLine="true"
-                        android:ellipsize="end"
-                        android:contentDescription="@null" />
-
-                    <TextView
-                        android:id="@+id/history_undo"
-                        android:layout_width="wrap_content"
-                        android:layout_height="48dp"
-                        android:gravity="center"
-                        android:minWidth="48dp"
-                        android:paddingStart="12dp"
-                        android:paddingEnd="12dp"
-                        android:text="UNDO"
-                        android:textSize="13sp"
-                        android:clickable="true"
-                        android:focusable="true"
-                        android:contentDescription="Undo the deletion" />
-                </LinearLayout>
-
-                <View
-                    android:layout_width="match_parent"
-                    android:layout_height="1dp" />
-
-                <LinearLayout
-                    android:id="@+id/drawer_nav"
+                    android:id="@+id/drawer_scroll_body"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:orientation="vertical"
                     android:paddingBottom="8dp">
 
-                    <TextView
-                        android:id="@+id/nav_skills"
-                        style="@style/DrawerRow"
-                        android:text="Skills" />
+                    <LinearLayout
+                        android:id="@+id/history_list"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical"
+                        android:paddingTop="4dp" />
 
-                    <TextView
-                        android:id="@+id/nav_instructions"
-                        style="@style/DrawerRow"
-                        android:text="Instructions" />
+                    <View
+                        android:layout_width="match_parent"
+                        android:layout_height="0dp"
+                        android:layout_weight="1" />
 
-                    <TextView
-                        android:id="@+id/nav_terminal"
-                        style="@style/DrawerRow"
-                        android:text="Terminal" />
+                    <LinearLayout
+                        android:id="@+id/history_undo_bar"
+                        android:layout_width="match_parent"
+                        android:layout_height="48dp"
+                        android:orientation="horizontal"
+                        android:gravity="center_vertical"
+                        android:paddingStart="16dp"
+                        android:paddingEnd="8dp"
+                        android:visibility="gone">
 
-                    <TextView
-                        android:id="@+id/nav_browser"
-                        style="@style/DrawerRow"
-                        android:text="Browser" />
+                        <TextView
+                            android:id="@+id/history_undo_text"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:textSize="13sp"
+                            android:singleLine="true"
+                            android:ellipsize="end"
+                            android:contentDescription="@null" />
 
-                    <TextView
-                        android:id="@+id/nav_connectors"
-                        style="@style/DrawerRow"
-                        android:text="Connectors" />
+                        <TextView
+                            android:id="@+id/history_undo"
+                            android:layout_width="wrap_content"
+                            android:layout_height="48dp"
+                            android:gravity="center"
+                            android:minWidth="48dp"
+                            android:paddingStart="12dp"
+                            android:paddingEnd="12dp"
+                            android:text="UNDO"
+                            android:textSize="13sp"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:contentDescription="Undo the deletion" />
+                    </LinearLayout>
 
-                    <TextView
-                        android:id="@+id/nav_settings"
-                        style="@style/DrawerRow"
-                        android:text="Settings" />
+                    <View
+                        android:layout_width="match_parent"
+                        android:layout_height="1dp" />
 
-                    <TextView
-                        android:id="@+id/nav_about"
-                        style="@style/DrawerRow"
-                        android:text="About" />
+                    <LinearLayout
+                        android:id="@+id/drawer_nav"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical"
+                        android:paddingBottom="8dp">
+
+                        <TextView
+                            android:id="@+id/nav_skills"
+                            style="@style/DrawerRow"
+                            android:text="Skills" />
+
+                        <TextView
+                            android:id="@+id/nav_instructions"
+                            style="@style/DrawerRow"
+                            android:text="Instructions" />
+
+                        <TextView
+                            android:id="@+id/nav_terminal"
+                            style="@style/DrawerRow"
+                            android:text="Terminal" />
+
+                        <TextView
+                            android:id="@+id/nav_browser"
+                            style="@style/DrawerRow"
+                            android:text="Browser" />
+
+                        <TextView
+                            android:id="@+id/nav_connectors"
+                            style="@style/DrawerRow"
+                            android:text="Connectors" />
+
+                        <TextView
+                            android:id="@+id/nav_settings"
+                            style="@style/DrawerRow"
+                            android:text="Settings" />
+
+                        <TextView
+                            android:id="@+id/nav_about"
+                            style="@style/DrawerRow"
+                            android:text="About" />
+                    </LinearLayout>
                 </LinearLayout>
-            </LinearLayout>
-        </ScrollView>
+            </ScrollView>
+        </LinearLayout>
+        <ScrollView
+            android:id="@+id/drawer_shortcuts"
+            android:layout_width="172dp"
+            android:layout_height="match_parent"
+            android:scrollbars="none"
+            android:visibility="gone" />
     </LinearLayout>
 
     <!-- Full-screen pages over the chat, each with a back arrow (item 32). -->
@@ -674,7 +697,7 @@
                 android:layout_width="48dp"
                 android:layout_height="48dp"
                 android:padding="12dp"
-                android:src="@drawable/ic_plug"
+                android:src="@drawable/ic_plus"
                 android:contentDescription="Add a connector"
                 android:importantForAccessibility="yes" />
         </LinearLayout>
@@ -683,26 +706,49 @@
             android:id="@+id/divider_connectors"
             style="@style/PageDivider" />
 
-        <ScrollView android:scrollbars="none"
+        <ScrollView
             android:layout_width="match_parent"
             android:layout_height="0dp"
-            android:layout_weight="1">
+            android:layout_weight="1"
+            android:fillViewport="true"
+            android:scrollbars="none">
 
             <LinearLayout
-                android:id="@+id/connector_list"
+                android:id="@+id/connector_content"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:orientation="vertical"
-                android:padding="4dp" />
-        </ScrollView>
+                android:paddingVertical="16dp">
 
-        <Button
-            android:id="@+id/connector_browse"
-            android:layout_width="match_parent"
-            android:layout_height="48dp"
-            android:layout_margin="4dp"
-            android:text="Browse library"
-            android:textSize="14sp" />
+                <LinearLayout
+                    android:id="@+id/connector_list"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical" />
+
+                <LinearLayout
+                    android:id="@+id/connector_actions"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical">
+                    <Button
+                        android:id="@+id/connector_browse"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="16dp"
+                        android:text="Browse library"
+                        android:textSize="15sp" />
+
+                    <Button
+                        android:id="@+id/connector_custom"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="10dp"
+                        android:text="Add server by URL"
+                        android:textSize="15sp" />
+                </LinearLayout>
+            </LinearLayout>
+        </ScrollView>
     </LinearLayout>
 
     <!-- The Connector Library: the catalog of installable servers (section C). Colors
@@ -718,6 +764,7 @@
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="48dp"
+            android:id="@+id/library_header"
             android:orientation="horizontal"
             android:gravity="center_vertical">
 
@@ -1005,6 +1052,15 @@
                 android:visibility="gone" />
 
             <ImageView
+                android:id="@+id/browser_home"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:padding="12dp"
+                android:src="@drawable/ic_search"
+                android:contentDescription="Go to DuckDuckGo"
+                android:importantForAccessibility="yes" />
+
+            <ImageView
                 android:id="@+id/browser_reload"
                 android:layout_width="48dp"
                 android:layout_height="48dp"
@@ -1016,7 +1072,8 @@
 
         <View
             android:id="@+id/divider_browser"
-            style="@style/PageDivider" />
+            style="@style/PageDivider"
+            android:visibility="gone" />
 
         <ProgressBar
             android:id="@+id/browser_progress"

@@ -125,6 +125,7 @@ public class MainActivity extends Activity {
     private final java.util.HashMap<String, PermissionCard> permissionCards = new java.util.HashMap<>();
     private final java.util.HashMap<String, SubagentCard> subagentCards = new java.util.HashMap<>();
     private EditText input;
+    private static final int REQ_VOICE = 5381;
     private ScrollView scroll;
     private ImageView jumpLatest;
     private TextView workIndicator;
@@ -137,18 +138,23 @@ public class MainActivity extends Activity {
     private View emptyState;
     private TextView emptyProvider;
     private LinearLayout settingsList;
+    private LinearLayout settingsPair;
+    private int settingsRevision;
     private TextView aboutText;
+    private final WideLayout wideLayout = new WideLayout(this);
+    private String connectorPayload;
     private LinearLayout connectorList;
+    private View closingConnectorPage;
     private LinearLayout toolsList;
     private View[] overlayPages = new View[9]; // skills, instructions, connectors, settings, about, tools, library, terminal, browser
     private LinearLayout libraryList;
+    private final java.util.HashMap<String, String> libraryDocs = new java.util.HashMap<>();
     private LinearLayout libraryChips;
     private EditText librarySearch;
     private volatile String libraryJson = "";   // the catalog payload as last fetched, "" = not loaded
     private String installedJson = ""; // connectors_list as of the library's last fetch
     private String libraryCategory = "All"; // the selected chip
     private String libraryDetailId = "";    // the expanded library card, "" = none
-    private final java.util.HashMap<String, JSONObject> libraryById = new java.util.HashMap<>();
     private static volatile String pendingOauthId = ""; // survives rotation, like turnBusy
     private static volatile String pendingOauthCallback = ""; // a0lite:// redirect that beat Python's boot
     private static String handledLaunchOauthUri = ""; // the launch redirect handled, so a recreate does not repeat it
@@ -208,6 +214,8 @@ public class MainActivity extends Activity {
     private WebView browserView;
     private BrowserBridge browserBridge;
     private AgentCursorView agentCursor;
+    private boolean returnToBrowser;
+    private final ReadAloud readAloud = new ReadAloud();
     private ImageView browserStop;
     private static volatile boolean browserAgentBusy;
     private static volatile String pendingAgentToolPayload = "";
@@ -260,6 +268,8 @@ public class MainActivity extends Activity {
     private int sendModeState = -1; // -1 means the first paint of a new Activity: no replay animation
     private int terminalSendState = -1;
     private boolean planOffered; // one switch-to-Build button per turn
+    private static final String PREF_BROWSER_HOME = "browser_home_each_turn";
+    private static final String BROWSER_HOME = "https://duckduckgo.com/";
 
     private final Handler ticker = new Handler(Looper.getMainLooper());
     private android.animation.ValueAnimator pulseAnim; // the thinking label's breathing
@@ -273,7 +283,7 @@ public class MainActivity extends Activity {
             }
             long seconds = (System.currentTimeMillis() - thinkingSince) / 1000;
             workIndicator.setText("Thinking… " + seconds + "s");
-            leadingIcon(workIndicator, R.drawable.ic_thinking, THINK_COLOR(), 13);
+            thinkingIcon();
             ticker.postDelayed(this, 1000);
         }
     };
@@ -332,6 +342,24 @@ public class MainActivity extends Activity {
         checkUncleanExit();
         chatList = findViewById(R.id.chat_list);
         input = findViewById(R.id.input);
+        ImageView mic = new ImageView(this);
+        mic.setImageResource(R.drawable.ic_mic);
+        mic.setColorFilter(TEXT_COLOR());
+        mic.setContentDescription("Voice input");
+        mic.setPadding(dip(10), dip(10), dip(10), dip(10));
+        mic.setOnClickListener(v -> {
+            // Android's speech activity owns microphone access, only after a tap.
+            Intent voice = new Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+            voice.putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                    android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+            try {
+                startActivityForResult(voice, REQ_VOICE);
+            } catch (android.content.ActivityNotFoundException | SecurityException unavailable) {
+                android.widget.Toast.makeText(this, "Voice input unavailable on this device", android.widget.Toast.LENGTH_SHORT).show();
+            }
+        });
+        LinearLayout bar = (LinearLayout) input.getParent();
+        bar.addView(mic, bar.indexOfChild(input) + 1, new LinearLayout.LayoutParams(dip(42), dip(42)));
         scroll = findViewById(R.id.scroll);
         installChatInsets();
         jumpLatest = findViewById(R.id.jump_latest);
@@ -386,6 +414,23 @@ public class MainActivity extends Activity {
             });
         }
         emptyState = findViewById(R.id.empty_state);
+        LinearLayout suggestions = new LinearLayout(this);
+        suggestions.setGravity(android.view.Gravity.CENTER_HORIZONTAL); // CENTER clipped the chips
+        for (String label : new String[]{"Search the web", "Run a command", "Explain a file"}) {
+            TextView chip = new TextView(this);
+            chip.setText(label);
+            chip.setGravity(android.view.Gravity.CENTER);
+            chip.setTextSize(12);
+            chip.setTextColor(TEXT_COLOR());
+            chip.setBackground(Glass.surface(this, Theme.RADIUS_CARD));
+            chip.setPadding(dip(6), dip(5), dip(6), dip(5));
+            chip.setMinHeight(dip(44));
+            chip.setOnClickListener(v -> insertDraft(label + ": "));
+            LinearLayout.LayoutParams cell = new LinearLayout.LayoutParams(0, -2, 1);
+            cell.setMargins(dip(3), dip(8), dip(3), 0);
+            suggestions.addView(chip, cell);
+        }
+        ((LinearLayout) emptyState).addView(suggestions);
         emptyProvider = findViewById(R.id.empty_provider);
         settingsList = findViewById(R.id.settings_list);
         aboutText = findViewById(R.id.about_text);
@@ -416,15 +461,16 @@ public class MainActivity extends Activity {
         findViewById(R.id.nav_terminal).setOnClickListener(v -> showPage(PAGE_TERMINAL));
         findViewById(R.id.nav_browser).setOnClickListener(v -> showPage(PAGE_BROWSER));
         findViewById(R.id.connector_add).setOnClickListener(v -> connectorForm(null, "", null));
+        findViewById(R.id.connector_custom).setOnClickListener(v -> connectorForm(null, "", null));
         findViewById(R.id.connector_browse).setOnClickListener(v -> showPage(6));
         findViewById(R.id.nav_about).setOnClickListener(v -> showPage(4));
         int[] backs = {R.id.back_skills, R.id.back_instructions, R.id.back_connectors,
                 R.id.back_settings, R.id.back_about, R.id.back_tools, R.id.back_library,
                 R.id.back_terminal, R.id.back_browser};
         for (int id : backs) {
-            final int which = id == R.id.back_skills ? 0 : id == R.id.back_instructions ? 1
-                    : id == R.id.back_connectors ? 2 : id == R.id.back_settings ? 3 : 4;
-            findViewById(id).setOnClickListener(v -> showPage(-1));
+            findViewById(id).setOnClickListener(v -> {
+                if (closingConnectorPage == null) showPage(id == R.id.back_library ? 2 : -1);
+            });
         }
         findViewById(R.id.overflow).setOnClickListener(v -> overflowMenu());
         findViewById(R.id.new_chat).setOnClickListener(v -> requestNewChat());
@@ -475,6 +521,7 @@ public class MainActivity extends Activity {
         setupTerminal(); // bind the page fields first, so paintChrome reaches them all
         setupBrowser();
         paintChrome(); // after every page view is bound, so the theme tokens reach them all
+        wideLayout.update(getResources().getConfiguration());
         applyFontFamilyTree(content);
         watchFontFamilyTree(content);
 
@@ -504,7 +551,11 @@ public class MainActivity extends Activity {
             bootStarted = true;
             new Thread(() -> boot.callAttr("start", getFilesDir().getAbsolutePath(), bridge, BuildConfig.VERSION_NAME), "a0lite").start();
         }
-        dispatchAgentToolIntent(launch);
+        publishShortcuts();
+        if (!receiveShare(launch)) {
+            if (savedInstanceState == null) runShortcut(launch, 0);
+            dispatchAgentToolIntent(launch);
+        }
         new Handler(Looper.getMainLooper()).postDelayed(() -> checkForUpdates(false, false), 1800);
         if (previousSpikeUnfinished) new Handler(Looper.getMainLooper()).postDelayed(() -> { if (!new File(getFilesDir(), "spike-crash.txt").isFile()) showSpikeReport("Last run did not finish\n\n" + readSpikeFile(spikeLogFile())); }, 400);
     }
@@ -517,6 +568,10 @@ public class MainActivity extends Activity {
      */
     @Override
     public boolean dispatchTouchEvent(android.view.MotionEvent event) {
+        // An outgoing page is still visible. Do not let a tap activate one of its controls.
+        if (closingConnectorPage != null && event.getActionMasked() == android.view.MotionEvent.ACTION_DOWN) {
+            return true;
+        }
         if (touchFeedback != null && Motion.enabled(this)) {
             int action = event.getActionMasked();
             if (action == android.view.MotionEvent.ACTION_DOWN) {
@@ -748,7 +803,7 @@ public class MainActivity extends Activity {
             terminalBar.setPadding(dip(Theme.SPACE_M), dip(Theme.SPACE_XS),
                     dip(Theme.SPACE_XS), dip(Theme.SPACE_XS));
         }
-        for (int id : new int[]{R.id.terminal_clear, R.id.terminal_reset, R.id.browser_reload}) {
+        for (int id : new int[]{R.id.terminal_clear, R.id.terminal_reset, R.id.browser_reload, R.id.browser_home}) {
             ImageView icon = findViewById(id);
             if (icon != null) {
                 icon.setColorFilter(TEXT_COLOR());
@@ -770,6 +825,7 @@ public class MainActivity extends Activity {
         if (browserView != null) {
             browserView.setBackgroundColor(BG0());
         }
+        paintBrowserPage();
         paintBrowserReload(); // last: the reload/Go icon follows the painted bar and page
     }
 
@@ -777,7 +833,15 @@ public class MainActivity extends Activity {
         paintPill(findViewById(R.id.skill_add), true);
         paintPill(findViewById(R.id.instructions_save), true);
         paintPill(findViewById(R.id.instructions_reset), false);
-        paintPill(findViewById(R.id.connector_browse), true);
+        Button browse = findViewById(R.id.connector_browse);
+        paintPill(browse, true);
+        GradientDrawable fill = new GradientDrawable();
+        fill.setCornerRadius(dip(26));
+        fill.setColor(Theme.TEXT);
+        browse.setBackground(new android.graphics.drawable.RippleDrawable(
+                android.content.res.ColorStateList.valueOf(Theme.DIM), fill, null));
+        browse.setTextColor(Theme.BG);
+        paintPill(findViewById(R.id.connector_custom), false);
         if (instructionsCount != null) {
             instructionsCount.setTextColor(MUTED_COLOR());
         }
@@ -793,6 +857,11 @@ public class MainActivity extends Activity {
             note.setTextColor(MUTED_COLOR());
         }
         if (librarySearch != null) {
+            android.graphics.drawable.Drawable lens = getDrawable(R.drawable.ic_search).mutate();
+            lens.setTint(MUTED_COLOR());
+            lens.setBounds(0, 0, dip(20), dip(20));
+            librarySearch.setCompoundDrawablesRelative(lens, null, null, null);
+            librarySearch.setCompoundDrawablePadding(dip(8));
             librarySearch.setTextColor(TEXT_COLOR());
             librarySearch.setHintTextColor(MUTED_COLOR());
             librarySearch.setBackground(searchWell()); // the page search matches the dialog wells
@@ -853,7 +922,118 @@ public class MainActivity extends Activity {
     }
 
     /** The Settings screen rows (item 32): font, theme, thinking default, timeouts, history. */
+    private boolean receiveShare(Intent intent) {
+        if (intent == null || !Intent.ACTION_SEND.equals(intent.getAction())) return false;
+        setIntent(new Intent(this, MainActivity.class));
+        try {
+            openDrawer(false);
+            showPage(-1);
+            CharSequence text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT);
+            if (text != null && text.length() > 0) insertDraft(text.toString());
+            if (intent.getType() != null && intent.getType().startsWith("image/")) {
+                android.net.Uri uri = intent.getParcelableExtra(Intent.EXTRA_STREAM);
+                if (uri == null && intent.getClipData() != null && intent.getClipData().getItemCount() > 0)
+                    uri = intent.getClipData().getItemAt(0).getUri();
+                if (uri == null || !"content".equals(uri.getScheme()) || (getPackageName() + ".files").equals(uri.getAuthority())
+                        || (intent.getFlags() & Intent.FLAG_GRANT_READ_URI_PERMISSION) == 0)
+                    throw new IllegalArgumentException();
+                addImage(uri, queryName(uri));
+            }
+        } catch (RuntimeException invalid) {
+            android.widget.Toast.makeText(this, "Unable to open shared item", android.widget.Toast.LENGTH_SHORT).show();
+        }
+        return true;
+    }
+
+    private static String greeting() {
+        int hour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY);
+        if (hour < 5) return "Up late? A0 Lite is ready.";
+        if (hour < 12) return "Good morning. A0 Lite is ready.";
+        if (hour < 18) return "Good afternoon. A0 Lite is ready.";
+        return "Good evening. A0 Lite is ready.";
+    }
+
+    private static final String SHORTCUT_NEW_CHAT = "ai.agentzero.a0lite.NEW_CHAT";
+    private static final String SHORTCUT_BROWSER = "ai.agentzero.a0lite.BROWSER";
+
+    /** The entries shown when the app icon is long-pressed. */
+    private void publishShortcuts() {
+        android.content.pm.ShortcutManager manager = getSystemService(android.content.pm.ShortcutManager.class);
+        if (manager == null) return;
+        String[][] entries = {{"new_chat", "New chat", SHORTCUT_NEW_CHAT}, {"browser", "Browser", SHORTCUT_BROWSER}};
+        java.util.List<android.content.pm.ShortcutInfo> list = new ArrayList<>();
+        for (String[] entry : entries) {
+            list.add(new android.content.pm.ShortcutInfo.Builder(this, entry[0])
+                    .setShortLabel(entry[1])
+                    .setIcon(android.graphics.drawable.Icon.createWithResource(this, R.mipmap.ic_launcher))
+                    .setIntent(new Intent(this, MainActivity.class).setAction(entry[2]))
+                    .build());
+        }
+        try {
+            manager.setDynamicShortcuts(list);
+        } catch (RuntimeException ignored) { // some launchers refuse: the app works without them
+        }
+    }
+
+    private void runShortcut(Intent intent, int attempt) {
+        if (intent == null) return;
+        String action = intent.getAction();
+        if (SHORTCUT_BROWSER.equals(action)) {
+            intent.setAction(null);
+            showPage(PAGE_BROWSER);
+        } else if (SHORTCUT_NEW_CHAT.equals(action)) {
+            if (!ready && attempt < 40) { // a cold start: wait for the session
+                new Handler(Looper.getMainLooper()).postDelayed(() -> runShortcut(intent, attempt + 1), 500);
+                return;
+            }
+            intent.setAction(null);
+            showPage(-1);
+            requestNewChat();
+        }
+    }
+
+    private void savedPrompts() {
+        SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
+        String key = "saved_prompts";
+        java.util.Set<String> saved = new java.util.TreeSet<>(prefs.getStringSet(key, java.util.Collections.emptySet()));
+        ArrayList<String> choices = new ArrayList<>(saved);
+        choices.add(0, "Save current draft");
+        Dialogs.newBuilder(this).setTitle("Saved prompts")
+                .setItems(choices.toArray(new String[0]), (dialog, index) -> {
+                    if (index == 0) {
+                        String draft = input.getText().toString().trim();
+                        if (draft.isEmpty()) {
+                            android.widget.Toast.makeText(this, "Type a prompt in the composer first", 0).show();
+                            return;
+                        }
+                        saved.add(draft);
+                        prefs.edit().putStringSet(key, saved).apply();
+                        savedPrompts();
+                        return;
+                    }
+                    String prompt = choices.get(index);
+                    Dialogs.newBuilder(this).setTitle("Saved prompt").setMessage(prompt)
+                            .setPositiveButton("Insert", (d, w) -> {
+                                openDrawer(false);
+                                showPage(-1);
+                                insertDraft(prompt);
+                            }).setNeutralButton("Delete", (d, w) -> {
+                                saved.remove(prompt);
+                                prefs.edit().putStringSet(key, saved).apply();
+                                savedPrompts();
+                            }).setNegativeButton("Cancel", null).show();
+                }).setNegativeButton("Close", null).show();
+    }
+
+    private void insertDraft(String text) {
+        if (input.length() > 0) input.append("\n");
+        input.append(text);
+        input.requestFocus();
+        input.setSelection(input.length());
+    }
+
     private void buildSettings() {
+        int revision = ++settingsRevision;
         settingsList.removeAllViews();
         settingsGroupStart = false;
         SharedPreferences prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE);
@@ -872,12 +1052,38 @@ public class MainActivity extends Activity {
                     android.widget.Toast.LENGTH_SHORT).show();
             showPage(4);
         });
+        String style = prefs.getString(PixelCat.PREF_STYLE, "classic");
+        settingsAdd("Thinking animation", PixelCat.lookName(style), v -> {
+            int current = Math.max(0, java.util.Arrays.asList(PixelCat.LOOKS).indexOf(style));
+            Dialogs.newBuilder(this).setTitle("Thinking animation")
+                    .setSingleChoiceItems(PixelCat.LOOK_NAMES, current, (dialog, which) -> {
+                        prefs.edit().putString(PixelCat.PREF_STYLE, PixelCat.LOOKS[which]).apply();
+                        dialog.dismiss();
+                        paintHomeLogo(); // home and chat pets change at once
+                        findViewById(R.id.cat_pet).invalidate();
+                        buildSettings();
+                    })
+                    .setNegativeButton("Cancel", null).show();
+        });
         boolean soundsOn = prefs.getBoolean(Sounds.PREF_SOUNDS, true);
         settingsAdd("Sounds", soundsOn ? "On: subtle tap, send, success, error" : "Off", v -> {
             prefs.edit().putBoolean(Sounds.PREF_SOUNDS, !soundsOn).apply();
             buildSettings(); // the row re-reads the pref at once: Sounds.play reads it per sound
         });
         settingsSection("Agent");
+        boolean alerts = prefs.getBoolean("task_alerts", false);
+        settingsAdd("Task notifications", alerts ? "On: approvals and tasks over 30 seconds" : "Off", v -> {
+            prefs.edit().putBoolean("task_alerts", !alerts).apply();
+            if (!alerts && android.os.Build.VERSION.SDK_INT >= 33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != 0)
+                requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, 3842);
+            buildSettings();
+        });
+        boolean startHome = prefs.getBoolean(PREF_BROWSER_HOME, false);
+        settingsAdd("Start on DuckDuckGo", startHome ? "On: each new message leaves the last site"
+                : "Off: the browser stays on the last page", v -> {
+            prefs.edit().putBoolean(PREF_BROWSER_HOME, !startHome).apply();
+            buildSettings();
+        });
         settingsAdd("Default thinking level", labelOf(prefs.getString(PREF_THINKING, "default")),
                 v -> thinkingDialog());
         settingsAdd("Connector tool timeout", prefs.getInt(PREF_TOOL_TIMEOUT, 60) + " seconds",
@@ -901,7 +1107,7 @@ public class MainActivity extends Activity {
             }
             final String optionsJson = options;
             final String storageJson = used;
-            runUi(() -> buildHistorySettings(optionsJson, storageJson));
+            runUi(() -> { if (revision == settingsRevision) buildHistorySettings(optionsJson, storageJson); });
         });
     }
 
@@ -1138,6 +1344,7 @@ public class MainActivity extends Activity {
 
     /** A small accent label that opens a group of settings rows. */
     private void settingsSection(String title) {
+        settingsPair = null;
         LinearLayout head = new LinearLayout(this);
         head.setOrientation(LinearLayout.HORIZONTAL);
         head.setGravity(android.view.Gravity.CENTER_VERTICAL);
@@ -1167,10 +1374,12 @@ public class MainActivity extends Activity {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(android.view.Gravity.CENTER_VERTICAL);
-        row.setMinimumHeight(dip(72));
+        boolean compact = wideLayout.isWide();
+        row.setMinimumHeight(dip(compact ? 56 : 72));
         row.setElevation(dip(2));
         int horizontal = dip(Theme.SPACE_M);
-        row.setPadding(horizontal, dip(Theme.SPACE_S), horizontal, dip(Theme.SPACE_S));
+        int vertical = dip(compact ? 4 : Theme.SPACE_S);
+        row.setPadding(horizontal, vertical, horizontal, vertical);
         GradientDrawable panel = Glass.surface(this, Theme.RADIUS_CARD);
         if (open != null) {
             GradientDrawable mask = new GradientDrawable();
@@ -1228,11 +1437,22 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams rowParams = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         rowParams.bottomMargin = dip(Theme.SPACE_S);
-        settingsList.addView(row, rowParams);
+        if (compact) {
+            if (settingsPair == null || settingsPair.getChildCount() == 2) {
+                settingsPair = new LinearLayout(this);
+                settingsPair.setWeightSum(2);
+                settingsList.addView(settingsPair);
+            }
+            rowParams.width = 0;
+            rowParams.weight = 1;
+            rowParams.setMarginEnd(dip(4));
+            rowParams.setMarginStart(dip(4));
+            settingsPair.addView(row, rowParams);
+        } else settingsList.addView(row, rowParams);
         if (open != null) {
             int delay = Math.min(60, settingsList.getChildCount() * 6);
             row.postDelayed(() -> {
-                if (row.getParent() == settingsList && settingsList.getVisibility() == View.VISIBLE
+                if (row.isAttachedToWindow() && settingsList.getVisibility() == View.VISIBLE
                         && overlayPages[3].getVisibility() == View.VISIBLE) {
                     enterView(row, 6, Motion.SMALL);
                 } else {
@@ -1247,13 +1467,18 @@ public class MainActivity extends Activity {
     private int settingsIcon(String label) {
         switch (label) {
             case "Theme": return R.drawable.ic_settings;
+            case "Font family": return R.drawable.ic_typeface;
+            case "Terminal spike": return R.drawable.ic_terminal;
+            case "Execution backend": return R.drawable.ic_backend;
             case "Font size": return R.drawable.ic_font;
-            case "Motion": return R.drawable.ic_loop;
+            case "Motion":
+            case "Thinking animation": return R.drawable.ic_loop;
             case "Sounds": return R.drawable.ic_volume;
             case "Default thinking level":
             case "Save reasoning text": return R.drawable.ic_thinking_bolt;
             case "Connector tool timeout":
             case "Auto-delete after": return R.drawable.ic_clock;
+            case "Start on DuckDuckGo": return R.drawable.ic_search;
             case "Tools": return R.drawable.ic_terminal;
             case "Provider & model": return R.drawable.ic_plug;
             case "History":
@@ -1746,6 +1971,7 @@ public class MainActivity extends Activity {
     }
 
     private void clearAndStart(boolean startNewChat) {
+        readAloud.stop();
         welcomeShown = false; // the fresh chat gets its own welcome line
         synchronized (SEGMENTS) {
             SEGMENTS.clear();
@@ -1813,6 +2039,7 @@ public class MainActivity extends Activity {
     }
 
     private void stopThinking() {
+        ((CatPet) findViewById(R.id.cat_pet)).typing(false);
         ticker.removeCallbacks(tick);
         if (pulseAnim != null) {
             pulseAnim.cancel();
@@ -1881,23 +2108,68 @@ public class MainActivity extends Activity {
     }
 
 
+    @Override
+    public void onConfigurationChanged(android.content.res.Configuration config) {
+        super.onConfigurationChanged(config);
+        if (wideLayout.update(config)) {
+            if (overlayPages[3].getVisibility() == View.VISIBLE) buildSettings();
+            boolean follow = atBottom;
+            if (connectorPayload != null) renderConnectors(connectorPayload);
+            if (overlayPages[6].getVisibility() == View.VISIBLE) {
+                renderLibrary();
+                if (!libraryDetailId.isEmpty()) focusLibraryItem(libraryDetailId, true, false);
+            }
+            scrollAfter(follow);
+        }
+    }
+
     // --- Tabs ------------------------------------------------------------------------------------
 
     /** Opens one full-screen page over the chat, or closes them all for -1 (item 32). */
     private void showPage(int which) {
-        if (which != PAGE_BROWSER && agentCursor != null) {
-            agentCursor.hide();
+        if (which != PAGE_BROWSER) {
+            // REQ B: leaving the browser page ends the cursor task (clears the task flag
+            // and the idle safety net too, not just the visual hide).
+            if (browserBridge != null) {
+                browserBridge.endTask();
+            } else if (agentCursor != null) {
+                agentCursor.hide();
+            }
         }
+        boolean fromLibrary = which == 2 && overlayPages[6].isShown();
+        View outgoing = fromLibrary ? overlayPages[6]
+                : which == -1 && overlayPages[2].isShown() ? overlayPages[2] : null;
+        closingConnectorPage = outgoing != null && canAnimate() ? outgoing : null;
         for (int i = 0; i < overlayPages.length; i++) {
             View page = overlayPages[i];
             page.animate().cancel();
-            if (i == which) {
+            if (page == closingConnectorPage) {
+                // Leave the destination stationary while the top page slides off it.
+                page.animate().translationX(dip(56)).alpha(0f).setDuration(240)
+                        .setInterpolator(new android.view.animation.PathInterpolator(.4f, 0f, .8f, 1f))
+                        .withEndAction(() -> {
+                            if (closingConnectorPage != page) return;
+                            closingConnectorPage = null;
+                            hideOverlayPage(page);
+                        }).start();
+            } else if (i == which) {
+                boolean opening = page.getVisibility() != View.VISIBLE;
                 page.setVisibility(View.VISIBLE);
-                enterView(page, 8, Motion.SMALL); // same quick settle as the drawer
+                // Never move or fade the live browser or terminal: the agent taps and captures
+                // them by position, and reopens the browser while it is already showing.
+                if (opening && !fromLibrary && i != PAGE_BROWSER && i != PAGE_TERMINAL && canAnimate()) {
+                    page.setTranslationY(0f);
+                    page.setTranslationX(dip(56));
+                    page.setAlpha(0f);
+                    page.animate().translationX(0f).alpha(1f).setDuration(Motion.ENTRANCE)
+                            .setInterpolator(Motion.EASE).start();
+                } else {
+                    page.setTranslationX(0f);
+                    page.setTranslationY(0f);
+                    page.setAlpha(1f);
+                }
             } else {
-                page.setVisibility(View.GONE);
-                page.setAlpha(1f);
-                page.setTranslationY(0f);
+                hideOverlayPage(page);
             }
         }
         openDrawer(false);
@@ -1925,6 +2197,13 @@ public class MainActivity extends Activity {
         }
     }
 
+    private static void hideOverlayPage(View page) {
+        page.setVisibility(View.GONE);
+        page.setAlpha(1f);
+        page.setTranslationY(0f);
+        page.setTranslationX(0f);
+    }
+
     /** The drawer, scrim and rows share one 180ms transition (item 43 timing). */
     private void openDrawer(boolean open) {
         if (drawer == null) {
@@ -1934,8 +2213,8 @@ public class MainActivity extends Activity {
                 ? drawer.getLeft() + drawer.getWidth() + dip(Theme.SPACE_L)
                 : dip(280 + 2 * Theme.SPACE_L));
         if (canAnimate()) {
-            drawer.animate().translationX(open ? 0 : closedX).setDuration(Motion.SMALL)
-                    .setInterpolator(new android.view.animation.DecelerateInterpolator()).start();
+            drawer.animate().translationX(open ? 0 : closedX).setDuration(Motion.ENTRANCE)
+                    .setInterpolator(Motion.EASE).start();
             if (drawerScrim != null) {
                 Motion.fadeVisibility(drawerScrim, open);
             }
@@ -1949,7 +2228,7 @@ public class MainActivity extends Activity {
         int i = 0;
         for (int c = 0; c < drawer.getChildCount(); c++) {
             View row = drawer.getChildAt(c);
-            final long delay = open && canAnimate() ? Math.min(i, 4) * 15L : 0L;
+            final long delay = open && canAnimate() ? Math.min(i, 8) * 28L : 0L;
             row.postDelayed(() -> {
                 if (open) {
                     enterView(row, 6, Motion.SMALL);
@@ -2032,6 +2311,16 @@ public class MainActivity extends Activity {
     /** Paints the archive index: section headers, rows, the current chat highlighted. */
     private void renderHistory(String json) {
         historyList.removeAllViews();
+        Button prompts = new Button(this);
+        prompts.setText("Saved prompts");
+        prompts.setAllCaps(false);
+        // a flat drawer row, not the platform's grey button
+        prompts.setBackground(Glass.surface(this, Theme.RADIUS_CARD));
+        prompts.setStateListAnimator(null);
+        prompts.setTextColor(TEXT_COLOR());
+        prompts.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        prompts.setOnClickListener(v -> savedPrompts());
+        historyList.addView(prompts);
         String query = drawerSearch.getText().toString().trim();
         java.util.List<String[]> rows;
         try {
@@ -3281,81 +3570,135 @@ public class MainActivity extends Activity {
             try {
                 json = boot.callAttr("connectors_list").toString();
             } catch (Exception e) {
-                json = "{\"connectors\": []}";
+                json = "{}";
             }
             final String payload = json;
             runUi(() -> renderConnectors(payload));
         });
     }
 
+    private TextView connectorText(String value, int size, int color, boolean bold) {
+        TextView text = new TextView(this);
+        text.setText(value);
+        text.setTextSize(size);
+        text.setTextColor(color);
+        if (bold) text.setTypeface(Typeface.DEFAULT_BOLD);
+        return text;
+    }
+
+    private View connectorMark(JSONObject connector) {
+        int icon = ConnectorIcons.forEndpoint(entryUrl(connector));
+        if (icon != 0) {
+            ImageView logo = new ImageView(this);
+            logo.setImageResource(icon);
+            logo.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            logo.setLayoutParams(new LinearLayout.LayoutParams(dip(42), dip(42)));
+            return logo;
+        }
+        String name = connector.optString("name");
+        String initial = name.isEmpty() ? "?" : name.substring(0, name.offsetByCodePoints(0, 1));
+        int[] palette = {Theme.LINK, Theme.WARN, Theme.ERROR, Theme.ACCENT};
+        int color = palette[name.hashCode() & 3];
+        TextView mark = connectorText(initial.toUpperCase(java.util.Locale.ROOT), 18, color, true);
+        mark.setGravity(android.view.Gravity.CENTER);
+        mark.setBackground(Glass.tint(this, color, 12));
+        mark.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        mark.setLayoutParams(new LinearLayout.LayoutParams(dip(42), dip(42)));
+        return mark;
+    }
+
     private void renderConnectors(String json) {
+        connectorPayload = json;
         connectorList.removeAllViews();
-        JSONArray list = new JSONArray();
-        long totalTokens = 0;
-        boolean truncated = false;
+        LinearLayout content = findViewById(R.id.connector_content);
+        JSONObject data;
         try {
-            JSONObject data = new JSONObject(json);
-            list = data.optJSONArray("connectors") == null ? new JSONArray() : data.optJSONArray("connectors");
-            totalTokens = data.optLong("total_tokens", 0);
-            truncated = data.optBoolean("truncated", false);
+            data = new JSONObject(json);
         } catch (Exception ignored) {
+            data = new JSONObject();
         }
-        TextView cost = new TextView(this);
-        cost.setText(list.length() == 0 ? "No connectors yet. Add a remote MCP server with the plug icon."
-                : String.format(java.util.Locale.US,
-                        "Enabled tools cost about %.1fK tokens per message.", totalTokens / 1000.0)
-                        + (truncated ? " Over the 64-tool limit: only the first 64 are offered." : ""));
-        cost.setTextColor(MUTED_COLOR());
-        cost.setTextSize(Theme.TYPE_META);
-        cost.setLineSpacing(0, 1.15f);
-        cost.setPadding(dip(Theme.SPACE_XS), dip(Theme.SPACE_XS),
-                dip(Theme.SPACE_XS), dip(Theme.SPACE_S));
-        connectorList.addView(cost);
+        JSONArray list = data.optJSONArray("connectors");
+        boolean empty = list == null || list.length() == 0;
+        boolean wide = wideLayout.isWide();
+        content.setGravity(empty ? android.view.Gravity.CENTER_VERTICAL : android.view.Gravity.TOP);
+        LinearLayout actions = findViewById(R.id.connector_actions);
+        // On wide screens the illustration sits beside the setup copy and its two actions.
+        if (actions.getChildCount() > 2) actions.removeViews(0, actions.getChildCount() - 2);
+        if (list == null) {
+            connectorList.addView(connectorText("Couldn’t load connectors", 18, TEXT_COLOR(), true));
+            connectorList.addView(skillButton("Try again", v -> refreshConnectors()));
+            return;
+        }
+        if (empty) {
+            connectorList.addView(new ConnectorArt(this), ViewGroup.LayoutParams.MATCH_PARENT, dip(140));
+            TextView title = connectorText("Connect your tools", 24, TEXT_COLOR(), true);
+            title.setGravity(android.view.Gravity.CENTER);
+            title.setPadding(0, dip(24), 0, dip(8));
+            LinearLayout intro = wide ? actions : connectorList;
+            if (wide) title.setPadding(0, 0, 0, dip(4));
+            intro.addView(title, wide ? 0 : -1);
+            TextView body = connectorText("Choose which tools A0 Lite can use from remote MCP servers.",
+                    15, MUTED_COLOR(), false);
+            body.setGravity(android.view.Gravity.CENTER);
+            body.setLineSpacing(dip(2), 1f);
+            body.setPadding(dip(12), 0, dip(12), dip(12));
+            if (wide) body.setPadding(0, 0, 0, 0);
+            intro.addView(body, wide ? 1 : -1);
+            return;
+        }
+        int enabled = 0;
         for (int i = 0; i < list.length(); i++) {
-            try {
-                connectorList.addView(connectorRow(list.getJSONObject(i)));
-            } catch (Exception ignored) {
-            }
+            JSONObject item = list.optJSONObject(i);
+            if (item != null && item.optBoolean("enabled", true)) enabled++;
         }
-        TextView stdio = new TextView(this);
-        stdio.setText("Remote servers only (a URL). Local stdio servers cannot run on Android. "
-                + "Resources and prompts of a server are not offered. The library below lists "
-                + "servers that can be added in a few taps.");
-        stdio.setTextColor(MUTED_COLOR());
-        stdio.setTextSize(Theme.TYPE_META);
-        stdio.setLineSpacing(0, 1.15f);
-        stdio.setPadding(dip(Theme.SPACE_XS), dip(Theme.SPACE_M),
-                dip(Theme.SPACE_XS), dip(Theme.SPACE_XS));
-        connectorList.addView(stdio);
+        connectorList.addView(connectorText("Your connectors", 20, TEXT_COLOR(), true));
+        int count = data.optInt("total_tools");
+        TextView summary = connectorText(enabled + " enabled  ·  " + count + (count == 1 ? " tool" : " tools")
+                + "  ·  ~" + java.text.NumberFormat.getIntegerInstance().format(data.optLong("total_tokens"))
+                + " tokens per message", 13, MUTED_COLOR(), false);
+        summary.setPadding(0, dip(4), 0, dip(16));
+        connectorList.addView(summary);
+        if (data.optBoolean("truncated")) {
+            TextView warning = connectorText("Only the first 64 enabled tools are available.", 14, Theme.WARN, false);
+            warning.setPadding(0, 0, 0, dip(12));
+            connectorList.addView(warning);
+        }
+        for (int i = 0; i < list.length(); i++) {
+            JSONObject item = list.optJSONObject(i);
+            if (item != null) connectorList.addView(connectorRow(item));
+        }
     }
 
     private LinearLayout connectorRow(JSONObject c) {
         String id = c.optString("id");
         String name = c.optString("name");
         boolean enabled = c.optBoolean("enabled", true);
-        String status = c.optString("status", "ok");
-        String error = c.optString("error", "");
+        boolean expired = "expired".equals(c.optString("oauth_status")) || "expired".equals(c.optString("status"));
+        boolean failed = "error".equals(c.optString("status"));
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.VERTICAL);
-        int pad = dip(Theme.SPACE_M);
+        int pad = dip(14);
         row.setPadding(pad, pad, pad, pad);
-        row.setMinimumHeight(dip(56));
         row.setBackground(cardClickBackdrop());
         LinearLayout.LayoutParams span = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        span.setMargins(0, 0, 0, dip(Theme.SPACE_S));
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        span.bottomMargin = dip(10);
         row.setLayoutParams(span);
         LinearLayout head = new LinearLayout(this);
-        head.setOrientation(LinearLayout.HORIZONTAL);
         head.setGravity(android.view.Gravity.CENTER_VERTICAL);
-        TextView title = new TextView(this);
-        title.setText(name);
-        title.setTextColor("error".equals(status) ? ERROR_COLOR() : enabled ? TEXT_COLOR() : MUTED_COLOR());
-        title.setTextSize(Theme.TYPE_TITLE);
-        title.setTypeface(Typeface.DEFAULT_BOLD);
-        title.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        head.addView(title);
+        head.addView(connectorMark(c));
+        LinearLayout labels = new LinearLayout(this);
+        labels.setOrientation(LinearLayout.VERTICAL);
+        labels.setPadding(dip(12), 0, dip(8), 0);
+        labels.addView(connectorText(name, 16, TEXT_COLOR(), true));
+        TextView host = connectorText(c.optString("host"), 13, MUTED_COLOR(), false);
+        host.setSingleLine();
+        host.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
+        labels.addView(host);
+        head.addView(labels, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         android.widget.Switch on = themedSwitch(enabled, "Enable " + name);
+        on.setMinimumHeight(dip(48));
+        on.setMinimumWidth(dip(48));
         on.setOnCheckedChangeListener((v, checked) -> runBg(() -> {
             try {
                 boot.callAttr("connectors_set_enabled", id, checked);
@@ -3365,19 +3708,14 @@ public class MainActivity extends Activity {
         }));
         head.addView(on);
         row.addView(head);
-        TextView sub = new TextView(this);
-        String line = c.optString("host") + " · " + c.optInt("tool_count", 0) + " tools"
-                + ("header".equals(c.optString("auth")) ? " · custom header" : "");
-        if ("error".equals(status)) {
-            line = line + " · " + (error.isEmpty() ? "error" : error);
-        } else if (!enabled) {
-            line = line + " · disabled";
-        }
-        sub.setText(line);
-        sub.setTextColor("error".equals(status) ? ERROR_COLOR() : MUTED_COLOR());
-        sub.setTextSize(Theme.TYPE_META);
-        sub.setPadding(0, dip(Theme.SPACE_XS), 0, 0);
+        String state = !enabled ? "Disabled" : expired ? "Authorization expired" : failed ? "Connection error" : "Enabled";
+        int count = c.optInt("tool_count");
+        TextView sub = connectorText(state + "  ·  " + count + (count == 1 ? " tool" : " tools")
+                + "  ·  " + authBadge(c.optString("auth")), 13,
+                enabled && (expired || failed) ? ERROR_COLOR() : MUTED_COLOR(), false);
+        sub.setPadding(0, dip(10), 0, 0);
         row.addView(sub);
+        row.setFocusable(true);
         row.setOnClickListener(v -> connectorDetail(id, name, c));
         return row;
     }
@@ -3438,6 +3776,13 @@ public class MainActivity extends Activity {
         box.setOrientation(android.widget.LinearLayout.VERTICAL);
         int pad = dip(Theme.SPACE_L);
         box.setPadding(pad, 0, pad, 0);
+        LinearLayout server = new LinearLayout(this);
+        server.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        server.addView(connectorMark(c));
+        TextView address = connectorText(c.optString("host"), 14, MUTED_COLOR(), false);
+        address.setPadding(dip(12), 0, 0, 0);
+        server.addView(address);
+        box.addView(server);
         if ("error".equals(c.optString("status", "ok")) && !c.optString("error", "").isEmpty()) {
             TextView errorLine = new TextView(this);
             errorLine.setText(c.optString("error"));
@@ -3487,11 +3832,13 @@ public class MainActivity extends Activity {
         Button test = skillButtonDim("Test connection", v -> testConnector(name, c.optString("url"),
                 c.optString("auth", "none"), c.optString("header_name", ""), id, (Button) v));
         test.setContentDescription("Test the connection to " + name);
+        test.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
         box.addView(test);
         JSONArray tools = c.optJSONArray("tools") == null ? new JSONArray() : c.optJSONArray("tools");
         if (tools.length() > 0) {
             TextView toolsHead = new TextView(this);
-            toolsHead.setText("TOOLS");
+            toolsHead.setText("TOOLS  ·  " + tools.length());
             toolsHead.setTextColor(OK_COLOR());
             toolsHead.setTextSize(Theme.TYPE_META_SMALL);
             toolsHead.setLetterSpacing(0.08f);
@@ -3505,6 +3852,8 @@ public class MainActivity extends Activity {
                 String toolName = tool.optString("name");
                 android.widget.Switch toggle = themedSwitch(tool.optBoolean("enabled", true),
                         "Enable tool " + toolName + " of " + name);
+                toggle.setMinimumHeight(dip(48));
+                toggle.setSwitchPadding(dip(12));
                 toggle.setText(toolName);
                 toggle.setTextSize(Theme.TYPE_BODY);
                 toggle.setTextColor(TEXT_COLOR());
@@ -3554,20 +3903,43 @@ public class MainActivity extends Activity {
         box.setOrientation(android.widget.LinearLayout.VERTICAL);
         int pad = dip(Theme.SPACE_L); // the screen-margin rhythm the other forms use
         box.setPadding(pad, 0, pad, 0);
-        android.widget.EditText nameField = field(box, "Name", name);
-        android.widget.EditText urlField = field(box, "URL (https://...)",
-                c == null ? "https://" : c.optString("url", "https://"));
-        android.widget.EditText headerField = field(box, "Header name (custom header auth only)",
+        LinearLayout fields = new LinearLayout(this);
+        LinearLayout server = new LinearLayout(this);
+        LinearLayout credentials = new LinearLayout(this);
+        server.setOrientation(LinearLayout.VERTICAL);
+        credentials.setOrientation(LinearLayout.VERTICAL);
+        fields.addView(server);
+        fields.addView(credentials);
+        box.addView(fields);
+        fieldLabel(server, "Name");
+        android.widget.EditText nameField = field(server, "My server", name);
+        fieldLabel(server, "Remote MCP server URL");
+        android.widget.EditText urlField = field(server, "https://example.com/mcp",
+                c == null ? "" : c.optString("url"));
+        urlField.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_URI);
+        fieldLabel(credentials, "Authentication");
+        LinearLayout headerBox = new LinearLayout(this);
+        headerBox.setOrientation(LinearLayout.VERTICAL);
+        fieldLabel(headerBox, "Header name");
+        android.widget.EditText headerField = field(headerBox, "X-API-Key",
                 c == null ? "" : c.optString("header_name", ""));
-        android.widget.EditText secretField = field(box, "Token / header value (stored encrypted)",
-                "");
+        LinearLayout secretBox = new LinearLayout(this);
+        secretBox.setOrientation(LinearLayout.VERTICAL);
+        fieldLabel(secretBox, "Token or header value (encrypted)");
+        android.widget.EditText secretField = field(secretBox,
+                id == null ? "Enter value" : "Leave blank to keep saved value", "");
         secretField.setInputType(android.text.InputType.TYPE_CLASS_TEXT
                 | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
         String[] auth = new String[]{c == null ? "none" : c.optString("auth", "none")};
         boolean oauthEntry = "oauth".equals(auth[0]);
         android.widget.Button authPick = new android.widget.Button(this);
-        authPick.setText(authLabel(auth[0]));
-        authPick.setTextColor(TEXT_COLOR());
+        paintPill(authPick, false);
+        Runnable updateFields = () -> {
+            authPick.setText(authLabel(auth[0]));
+            headerBox.setVisibility("header".equals(auth[0]) ? View.VISIBLE : View.GONE);
+            secretBox.setVisibility("header".equals(auth[0]) || "bearer".equals(auth[0]) ? View.VISIBLE : View.GONE);
+        };
+        updateFields.run();
         if (oauthEntry) {
             // OAuth cannot be entered by hand here: it is granted through the browser.
             // Tapping explains instead of offering kinds that would drop the grant.
@@ -3582,13 +3954,19 @@ public class MainActivity extends Activity {
                     .setTitle("Auth")
                     .setItems(new CharSequence[]{"None", "Bearer token", "Custom header"}, (d2, w2) -> {
                         auth[0] = w2 == 0 ? "none" : w2 == 1 ? "bearer" : "header";
-                        authPick.setText(authLabel(auth[0]));
+                        updateFields.run();
                     }).show());
         }
-        box.addView(authPick);
+        credentials.addView(authPick);
+        credentials.addView(headerBox);
+        credentials.addView(secretBox);
+        TextView problem = connectorText("", 14, ERROR_COLOR(), false);
+        problem.setVisibility(View.GONE);
+        box.addView(problem);
         TextView notice = new TextView(this);
-        notice.setText("Tool inputs and outputs go to this server, and its results go to the "
-                + "model provider. Only add servers you trust.");
+        notice.setPadding(0, dip(6), 0, dip(4));
+        notice.setText("Only add trusted servers. They receive tool inputs and outputs. "
+                + "Your model provider receives the results.");
         notice.setTextColor(MUTED_COLOR());
         notice.setTextSize(12);
         box.addView(notice);
@@ -3599,42 +3977,52 @@ public class MainActivity extends Activity {
                 .setPositiveButton("Save", null) // replaced below: Save only after the fields check out
                 .setNegativeButton("Cancel", null)
                 .show();
+        wideLayout.bindConnectorForm(dialog, fields);
         dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
             String what = nameField.getText().toString().trim();
             String url = urlField.getText().toString().trim();
-            String secret = secretField.getText().toString().trim();
-            if (what.isEmpty() || url.isEmpty() || ("header".equals(auth[0]) && secret.isEmpty()
-                    && id == null)) {
-                chatNote("A connector needs a name and a URL; header auth needs a header name and a value.");
+            String secret = secretBox.getVisibility() == View.GONE ? "" : secretField.getText().toString().trim();
+            String header = "header".equals(auth[0]) ? headerField.getText().toString().trim() : "";
+            if (what.isEmpty() || url.isEmpty() || ("header".equals(auth[0]) && header.isEmpty())
+                    || (id == null && secretBox.getVisibility() == View.VISIBLE && secret.isEmpty())) {
+                problem.setText("Fill in all visible fields to save this connector.");
+                problem.setVisibility(View.VISIBLE);
                 return;
             }
+            problem.setVisibility(View.GONE);
+            v.setEnabled(false);
+            String kind = auth[0];
             final String cid = id;
             runBg(() -> {
                 String result;
                 try {
                     result = (cid == null
-                            ? boot.callAttr("connectors_add", what, url, auth[0],
+                            ? boot.callAttr("connectors_add", what, url, kind,
                                     secret.isEmpty() ? null : secret,
-                                    headerField.getText().toString().trim())
-                            : boot.callAttr("connectors_update", cid, what, url, auth[0],
+                                    header)
+                            : boot.callAttr("connectors_update", cid, what, url, kind,
                                     secret.isEmpty() ? null : secret,
-                                    headerField.getText().toString().trim())
+                                    header)
                     ).toString();
                 } catch (Exception e) {
                     result = "{\"ok\": false, \"error\": \"" + pythonMessage(e).replace("\"", "'") + "\"}";
                 }
                 final String payload = result;
                 runUi(() -> {
+                    v.setEnabled(true);
                     try {
                         if (new JSONObject(payload).optBoolean("ok", false)) {
                             dialog.dismiss();
                             refreshConnectors();
                             refreshLibrary(); // a Configure opened from the library keeps it current
                         } else {
-                            chatNote("Could not save the connector: "
+                            problem.setVisibility(View.VISIBLE);
+                            problem.setText("Could not save the connector: "
                                     + new JSONObject(payload).optString("error", "unknown error"));
                         }
                     } catch (Exception ignored) {
+                        problem.setText("Could not save this connector. Try again.");
+                        problem.setVisibility(View.VISIBLE);
                     }
                 });
             });
@@ -3642,9 +4030,9 @@ public class MainActivity extends Activity {
     }
 
     private String authLabel(String kind) {
-        return "bearer".equals(kind) ? "Auth: Bearer token"
-                : "header".equals(kind) ? "Auth: custom header"
-                : "oauth".equals(kind) ? "Auth: OAuth" : "Auth: none";
+        return "bearer".equals(kind) ? "Bearer token"
+                : "header".equals(kind) ? "Custom header"
+                : "oauth".equals(kind) ? "OAuth" : "None";
     }
 
     /** The input well every dialog field sits in: the output-well token (docs/ui-style.md)
@@ -3739,6 +4127,7 @@ public class MainActivity extends Activity {
                 installedJson = installedPayload;
                 renderLibraryChips();
                 renderLibrary();
+                enterView(libraryList, 6, Motion.ENTRANCE);
             });
         });
     }
@@ -3787,12 +4176,20 @@ public class MainActivity extends Activity {
             chip.setGravity(android.view.Gravity.CENTER_VERTICAL);
             GradientDrawable pill = selected ? Glass.accent(this, Theme.RADIUS_PILL)
                     : Glass.surface(this, Theme.RADIUS_PILL);
+            if (selected) {
+                pill.setColor(Theme.TEXT);
+                chip.setTextColor(Theme.BG);
+            }
+            chip.setSelected(selected);
             chip.setBackground(pill);
             chip.setContentDescription("Show " + category + " connectors");
             chip.setOnClickListener(v -> {
                 libraryCategory = category;
+                libraryDetailId = "";
                 renderLibraryChips();
                 renderLibrary();
+                ((ScrollView) libraryList.getParent()).scrollTo(0, 0);
+                enterView(libraryList, 4, Motion.SMALL);
             });
             LinearLayout.LayoutParams chipSize = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, dip(32));
@@ -3807,7 +4204,6 @@ public class MainActivity extends Activity {
             return;
         }
         libraryList.removeAllViews();
-        libraryById.clear();
         JSONObject catalog = null;
         try {
             catalog = libraryJson.isEmpty() ? null : new JSONObject(libraryJson);
@@ -3893,7 +4289,6 @@ public class MainActivity extends Activity {
                 if (id.isEmpty() || !seen.add(id)) {
                     continue;
                 }
-                libraryById.put(id, entry);
                 if (!libraryCategory.equals("All") && !categoriesOf(entry).contains(libraryCategory)) {
                     continue;
                 }
@@ -3905,20 +4300,46 @@ public class MainActivity extends Activity {
             if (!rows.isEmpty()) {
                 TextView header = new TextView(this);
                 header.setText(headers.get(s));
-                header.setTextColor(MUTED_COLOR());
-                header.setTextSize(Theme.TYPE_META);
+                header.setTextColor(TEXT_COLOR());
+                header.setTextSize(18);
                 header.setTypeface(Typeface.DEFAULT_BOLD);
                 header.setPadding(0, dip(Theme.SPACE_M), 0, dip(Theme.SPACE_XS));
                 libraryList.addView(header);
-                for (View row : rows) {
-                    libraryList.addView(row);
-                }
+                addLibraryRows(rows);
                 any = true;
             }
         }
         if (!any) {
             libraryList.addView(hintRow(query.isEmpty()
                     ? "The library is empty." : "No connectors match the search."));
+        }
+    }
+
+    /** Pair cards in landscape. Place a selected card's detail below the entire pair. */
+    private void addLibraryRows(java.util.List<View> rows) {
+        if (!wideLayout.isWide()) {
+            for (View row : rows) libraryList.addView(row);
+            return;
+        }
+        for (int i = 0; i < rows.size(); i += 2) {
+            LinearLayout pair = new LinearLayout(this);
+            View detail = null;
+            for (int n = i; n < i + 2; n++) {
+                LinearLayout cell = n < rows.size() ? (LinearLayout) rows.get(n) : new LinearLayout(this);
+                if (cell.getChildCount() > 1) {
+                    detail = cell.getChildAt(1);
+                    cell.removeView(detail);
+                }
+                LinearLayout.LayoutParams slot = new LinearLayout.LayoutParams(0,
+                        ViewGroup.LayoutParams.MATCH_PARENT, 1f);
+                if (cell.getChildCount() > 0) {
+                    cell.getChildAt(0).getLayoutParams().height = ViewGroup.LayoutParams.MATCH_PARENT;
+                }
+                if (n > i) slot.setMarginStart(dip(10));
+                pair.addView(cell, slot);
+            }
+            libraryList.addView(pair);
+            if (detail != null) libraryList.addView(detail);
         }
     }
 
@@ -4033,9 +4454,12 @@ public class MainActivity extends Activity {
     private View libraryCell(JSONObject entry, java.util.HashMap<String, JSONObject> installed) {
         LinearLayout cell = new LinearLayout(this);
         cell.setOrientation(LinearLayout.VERTICAL);
+        cell.setTag(entry.optString("id"));
         cell.addView(libraryCard(entry, installed));
         if (entry.optString("id").equals(libraryDetailId)) {
-            cell.addView(libraryDetail(entry, installedFor(entry, installed)));
+            View detail = libraryDetail(entry, installedFor(entry, installed));
+            detail.setTag("detail/" + libraryDetailId);
+            cell.addView(detail);
         }
         return cell;
     }
@@ -4043,6 +4467,16 @@ public class MainActivity extends Activity {
     private static JSONObject installedFor(JSONObject entry, java.util.HashMap<String, JSONObject> installed) {
         JSONObject mine = installed.get(entry.optString("id"));
         return mine == null ? installed.get(entry.optString("name")) : mine;
+    }
+
+    private Button libraryAction(String label, String id) {
+        Button button = skillButton(label, v -> toggleLibraryDetail(id));
+        button.setGravity(android.view.Gravity.CENTER);
+        button.setIncludeFontPadding(false);
+        button.setMinimumWidth(dip(68));
+        button.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        return button;
     }
 
     /** One library card: avatar, name, description, publisher, badges, the right-hand action. */
@@ -4053,50 +4487,20 @@ public class MainActivity extends Activity {
         JSONObject mine = installedFor(entry, installed);
         boolean isInstalled = mine != null;
         LinearLayout card = new LinearLayout(this);
-        card.setOrientation(LinearLayout.HORIZONTAL);
-        card.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        card.setOrientation(LinearLayout.VERTICAL);
         card.setMinimumHeight(dip(56));
-        card.setBackground(cardBackdrop());
-        card.setElevation(dip(2));
-        int pad = dip(Theme.SPACE_M);
+        card.setBackground(cardClickBackdrop());
+        int pad = dip(14);
         card.setPadding(pad, pad, pad, pad);
-        card.setClickable(true);
         card.setFocusable(true);
-        card.setContentDescription(name + ", " + authBadge(auth)
-                + (isInstalled ? ", installed" : "") + ". Opens the details.");
-
-        // The avatar is the name's first letter on a well: never a downloaded image.
-        TextView avatar = new TextView(this);
-        avatar.setText(name.isEmpty() ? "?"
-                : name.substring(0, 1).toUpperCase(java.util.Locale.US));
-        avatar.setTextColor(TEXT_COLOR());
-        avatar.setTextSize(16);
-        avatar.setTypeface(Typeface.DEFAULT_BOLD);
-        avatar.setGravity(android.view.Gravity.CENTER);
-        GradientDrawable circle = Glass.well(this, Theme.RADIUS_CARD);
-        circle.setShape(GradientDrawable.OVAL);
-        avatar.setBackground(circle);
-        card.addView(avatar, new LinearLayout.LayoutParams(dip(36), dip(36)));
-
+        LinearLayout head = new LinearLayout(this);
+        head.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        head.addView(connectorMark(entry));
         LinearLayout text = new LinearLayout(this);
         text.setOrientation(LinearLayout.VERTICAL);
-        text.setPadding(dip(Theme.SPACE_S), 0, dip(Theme.SPACE_S), 0);
-        TextView title = new TextView(this);
-        title.setText(name);
-        title.setTextColor(TEXT_COLOR());
-        title.setTextSize(Theme.TYPE_TITLE);
-        title.setTypeface(Typeface.DEFAULT_BOLD);
-        text.addView(title);
-        String description = entry.optString("description");
-        if (!description.isEmpty()) {
-            TextView body = new TextView(this);
-            body.setText(description);
-            body.setTextColor(MUTED_COLOR());
-            body.setTextSize(Theme.TYPE_META_SMALL);
-            text.addView(body);
-        }
-        // publisher and auth badge, with the connection state tinted when installed
-        String meta = entry.optString("publisher") + " · " + authBadge(auth);
+        text.setPadding(dip(12), 0, dip(8), 0);
+        text.addView(connectorText(name, 16, TEXT_COLOR(), true));
+        String meta = authBadge(auth);
         String status = "";
         int statusColor = MUTED_COLOR();
         if (isInstalled) {
@@ -4122,18 +4526,23 @@ public class MainActivity extends Activity {
         TextView metaView = new TextView(this);
         metaView.setText(metaLine);
         metaView.setTextColor(MUTED_COLOR());
-        metaView.setTextSize(Theme.TYPE_META_SMALL);
+        metaView.setTextSize(13);
         text.addView(metaView);
-        card.addView(text, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        Button action = skillButton(isInstalled ? "Configure" : "Connect", v -> toggleLibraryDetail(id));
+        head.addView(text, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        boolean open = id.equals(libraryDetailId);
+        Button action = libraryAction(open ? "Close" : isInstalled ? "Manage" : "Details", id);
+        paintPill(action, true);
         action.setTextSize(12);
-        action.setMinHeight(dip(48));
-        if (!isInstalled) {
-            paintPill(action, true); // the main action of the card leads in the accent tint
+        action.setContentDescription((open ? "Hide details for " : "Show details for ") + name);
+        head.addView(action);
+        card.addView(head);
+        String description = entry.optString("description");
+        if (!description.isEmpty() && (!open || wideLayout.isWide())) {
+            TextView body = connectorText(description, 14, MUTED_COLOR(), false);
+            body.setPadding(0, dip(10), 0, 0);
+            body.setLineSpacing(dip(2), 1f);
+            card.addView(body);
         }
-        action.setContentDescription((isInstalled ? "Configure " : "Connect ") + name);
-        card.addView(action);
         card.setOnClickListener(v -> toggleLibraryDetail(id));
         LinearLayout.LayoutParams cardSpan = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -4142,14 +4551,43 @@ public class MainActivity extends Activity {
         return card;
     }
 
+    private void focusLibraryItem(String id, boolean open, boolean animate) {
+        View target = libraryList.findViewWithTag(open ? "detail/" + id : id);
+        if (target != null) {
+            if (animate) enterView(target, 5, Motion.ENTRANCE);
+            target.post(() -> {
+                if (!target.isAttachedToWindow()) return;
+                int top = target.getTop();
+                if (target.getParent() != libraryList) top += ((View) target.getParent()).getTop();
+                ScrollView viewport = (ScrollView) libraryList.getParent();
+                int y = Math.max(0, top - dip(!open || wideLayout.isWide() ? 4 : 86));
+                if (animate && canAnimate()) viewport.smoothScrollTo(0, y);
+                else viewport.scrollTo(0, y);
+            });
+        }
+    }
+
     private void toggleLibraryDetail(String id) {
         boolean open = !libraryDetailId.equals(id);
         libraryDetailId = open ? id : "";
-        renderLibrary();
-        if (!open) {
-            return;
+        if (!open && canAnimate()) {
+            View detail = libraryList.findViewWithTag("detail/" + id);
+            if (detail != null && detail.isShown()) {
+                detail.animate().cancel();
+                detail.animate().alpha(0f).translationY(-dip(12)).setDuration(Motion.SMALL)
+                        .withEndAction(() -> {
+                            if (!detail.isAttachedToWindow() || !libraryDetailId.isEmpty()) return;
+                            renderLibrary();
+                            focusLibraryItem(id, false, true);
+                        }).start();
+                return;
+            }
         }
-        runBg(() -> { // the docs URL and the added date live in the detail payload, not the list
+        renderLibrary();
+        focusLibraryItem(id, open, true);
+        if (!open || libraryDocs.containsKey(id)) return;
+        // Fill the documentation link without replacing a card while it animates.
+        runBg(() -> {
             String said;
             try {
                 said = boot.callAttr("connectors_library_detail", id).toString();
@@ -4158,23 +4596,13 @@ public class MainActivity extends Activity {
             }
             final String payload = said;
             runUi(() -> {
-                if (!id.equals(libraryDetailId)) {
-                    return; // the card was closed again while the fetch ran
-                }
                 try {
                     JSONObject detail = new JSONObject(payload).optJSONObject("entry");
-                    JSONObject entry = libraryById.get(id);
-                    if (detail != null && entry != null) {
-                        for (String key : new String[]{"docs", "docs_url", "added"}) {
-                            if (entry.optString(key).isEmpty() && !detail.optString(key).isEmpty()) {
-                                entry.put(key, detail.optString(key));
-                            }
-                        }
-                        if (!entryUrl(entry).isEmpty() && entry.optString("url").isEmpty()) {
-                            entry.put("url", entryUrl(detail));
-                        }
-                        renderLibrary();
-                    }
+                    if (detail == null) return;
+                    String docs = detail.optString("docs", detail.optString("docs_url"));
+                    libraryDocs.put(id, docs);
+                    TextView link = libraryList.findViewWithTag("docs/" + id);
+                    if (link != null && !docs.isEmpty()) showLibraryDocs(link, docs);
                 } catch (Exception ignored) {
                 }
             });
@@ -4206,8 +4634,21 @@ public class MainActivity extends Activity {
         title.setTextColor(TEXT_COLOR());
         title.setTextSize(Theme.TYPE_TITLE);
         title.setTypeface(Typeface.DEFAULT_BOLD);
-        card.addView(title);
-        card.addView(detailLine("Publisher", entry.optString("publisher")));
+        LinearLayout heading = new LinearLayout(this);
+        heading.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        heading.addView(connectorMark(entry));
+        LinearLayout identity = new LinearLayout(this);
+        identity.setOrientation(LinearLayout.VERTICAL);
+        identity.setPadding(dip(12), 0, 0, 0);
+        identity.addView(title);
+        identity.addView(detailLine("Publisher", entry.optString("publisher")));
+        heading.addView(identity, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        if (wideLayout.isWide()) {
+            Button close = libraryAction("Close", entry.optString("id"));
+            close.setContentDescription("Close details for " + name);
+            heading.addView(close);
+        }
+        card.addView(heading);
         String description = entry.optString("description");
         if (!description.isEmpty()) {
             TextView body = new TextView(this);
@@ -4254,23 +4695,15 @@ public class MainActivity extends Activity {
         if (!categories.isEmpty()) {
             card.addView(detailLine("Categories", categories));
         }
-        String docs = entry.optString("docs", entry.optString("docs_url", ""));
-        if (!docs.isEmpty()) {
-            TextView link = new TextView(this);
-            link.setText(docs);
-            link.setTextColor(ECHO_COLOR());
-            link.setTextSize(Theme.TYPE_META);
-            link.setPadding(0, dip(Theme.SPACE_XS), 0, 0);
-            link.setContentDescription("Open the documentation of " + name);
-            link.setOnClickListener(v -> {
-                try {
-                    openInAppBrowser(docs);
-                } catch (Exception e) {
-                    chatNote("Nothing on this phone opens web links.");
-                }
-            });
-            card.addView(link);
-        }
+        String id = entry.optString("id");
+        String docs = libraryDocs.getOrDefault(id, entry.optString("docs", entry.optString("docs_url")));
+        TextView link = connectorText("View documentation", 14, ECHO_COLOR(), false);
+        link.setTag("docs/" + id);
+        link.setPadding(0, dip(8), 0, dip(4));
+        link.setVisibility(View.GONE);
+        link.setContentDescription("Open the documentation of " + name);
+        if (!docs.isEmpty()) showLibraryDocs(link, docs);
+        card.addView(link);
         String version = entry.optString("version");
         if (!version.isEmpty()) {
             card.addView(detailLine("Version", version));
@@ -4281,7 +4714,7 @@ public class MainActivity extends Activity {
         LinearLayout actions = new LinearLayout(this);
         actions.setOrientation(LinearLayout.VERTICAL);
         if (installed == null) {
-            actions.addView(skillButton("Connect", v -> connectLibraryEntry(entry, (Button) v)));
+            actions.addView(skillButtonPrimary("Connect", v -> connectLibraryEntry(entry, (Button) v)));
         } else {
             actions.addView(skillButton("Disconnect", v -> setConnectorEnabled(cid, false)));
             actions.addView(skillButton("Reconnect", v -> reconnectConnector(cid, name)));
@@ -4309,6 +4742,11 @@ public class MainActivity extends Activity {
         card.addView(actions2);
         }
         return card;
+    }
+
+    private void showLibraryDocs(TextView link, String docs) {
+        link.setVisibility(View.VISIBLE);
+        link.setOnClickListener(v -> openInAppBrowser(docs));
     }
 
     private TextView detailLine(String label, String value) {
@@ -4799,7 +5237,9 @@ public class MainActivity extends Activity {
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        if (receiveShare(intent)) return;
         setIntent(intent);
+        runShortcut(intent, 0);
         android.net.Uri data = intent == null ? null : intent.getData();
         dispatchOauthCallback(data);
         dispatchAgentToolIntent(intent);
@@ -4854,6 +5294,12 @@ public class MainActivity extends Activity {
             return;
         }
         Log.i("a0lite-tooltest", "dispatch " + name);
+        // DEBUG-only canvas test harness (REQ C): never a registered model tool, never in release.
+        if ("__canvas_test_page".equals(name) || "__canvas_dump".equals(name)
+                || "__canvas_reset".equals(name)) {
+            runCanvasDebugTool(name);
+            return;
+        }
         runBg(() -> {
             String result;
             try {
@@ -4862,6 +5308,102 @@ public class MainActivity extends Activity {
                 result = "{\"ok\":false,\"error\":\"" + reasonForLog(error) + "\"}";
             }
             agentToolLog("result " + result);
+        });
+    }
+
+    /**
+     * DEBUG canvas test harness: load the asset page into about:blank, or dump/reset its
+     * event log. The dump returns window.__dump() (meta + log) as JSON via evaluateJavascript;
+     * the reset calls window.__reset(). No model-facing tool and no release exposure.
+     */
+    private void runCanvasDebugTool(String name) {
+        if ("__canvas_test_page".equals(name)) {
+            loadCanvasTestPage();
+            return;
+        }
+        final String script = "__canvas_dump".equals(name)
+                ? "(window.__dump ? window.__dump() : {ok:false,error:'no canvas page'})"
+                : "(window.__reset ? window.__reset() : {ok:false,error:'no canvas page'})";
+        runOnUiThread(() -> {
+            if (browserView == null) {
+                agentToolLog("result {\"ok\":false,\"error\":\"no webview\"}");
+                return;
+            }
+            browserView.evaluateJavascript(script,
+                    value -> agentToolLog("result " + (value == null ? "{\"ok\":false}" : value)));
+        });
+    }
+
+    /** Read the canvas asset, show the browser page on about:blank, then write the page in. */
+    private void loadCanvasTestPage() {
+        final String html;
+        try {
+            java.io.InputStream input = getAssets().open("canvas_test.html");
+            java.io.ByteArrayOutputStream buffer = new java.io.ByteArrayOutputStream();
+            byte[] chunk = new byte[8192];
+            int read;
+            while ((read = input.read(chunk)) > 0) {
+                buffer.write(chunk, 0, read);
+            }
+            input.close();
+            html = buffer.toString("UTF-8");
+        } catch (Exception error) {
+            agentToolLog("result {\"ok\":false,\"error\":\"" + reasonForLog(error) + "\"}");
+            return;
+        }
+        runOnUiThread(() -> {
+            if (browserView == null) {
+                agentToolLog("result {\"ok\":false,\"error\":\"no webview\"}");
+                return;
+            }
+            browserUrl.setText("about:blank");
+            browserUrl.clearFocus();
+            hideKeyboard(browserUrl);
+            showPage(PAGE_BROWSER);
+            if (browserEmpty != null) {
+                browserEmpty.setVisibility(View.GONE);
+            }
+            browserView.loadUrl("about:blank");
+            injectCanvasTestPage(html, 0);
+        });
+    }
+
+    /**
+     * Wait for about:blank to commit, then document.open/write/close the asset HTML.
+     * The write does not fire onPageStarted, so the generation stays stable for the
+     * coordinate tools. A verify pass re-injects if a late commit wiped the page.
+     */
+    private void injectCanvasTestPage(String html, int attempt) {
+        if (browserView == null) {
+            return;
+        }
+        boolean loaded = "about:blank".equals(browserView.getUrl())
+                && browserView.getProgress() >= 100;
+        if ((!loaded || attempt == 0) && attempt < 60) {
+            long delay = attempt == 0 ? 400 : 100;
+            new Handler(Looper.getMainLooper())
+                    .postDelayed(() -> injectCanvasTestPage(html, attempt + 1), delay);
+            return;
+        }
+        String script = "document.open();document.write(" + JSONObject.quote(html)
+                + ");document.close();";
+        browserView.evaluateJavascript(script, value -> verifyCanvasTestPage(html, attempt));
+    }
+
+    private void verifyCanvasTestPage(String html, int attempt) {
+        if (browserView == null) {
+            return;
+        }
+        browserView.evaluateJavascript("window.__ready === true", value -> {
+            if ("true".equals(value)) {
+                agentToolLog("result {\"ok\":true,\"tool\":\"__canvas_test_page\"}");
+            } else if (attempt < 60) {
+                new Handler(Looper.getMainLooper())
+                        .postDelayed(() -> injectCanvasTestPage(html, attempt + 1), 150);
+            } else {
+                agentToolLog("result {\"ok\":false,\"tool\":\"__canvas_test_page\","
+                        + "\"error\":\"page did not initialise\"}");
+            }
         });
     }
 
@@ -5433,23 +5975,60 @@ public class MainActivity extends Activity {
     }
 
     /** The Allow card for a connector or built-in tool call (item 22). */
+    /** "browser_action_mouse_move_123" or "browser_screenshot" as words a person can judge. */
+    private static String browserCardTitle(String tool) {
+        String action = tool.replaceFirst("^browser_(action_)?", "").replaceFirst("_[0-9]+$", "");
+        return "Browser: " + action.replace('_', ' ');
+    }
+
     private void showPermissionCard(String requestId, String connector, String tool,
                                     String arguments, boolean readOnly, boolean approvalRequired) {
         CrashReporter.log("Allow " + connector + " / " + tool + "?");
         if (permissionCards.containsKey(requestId)) {
             return;
         }
+        taskAlert("Approval needed");
         approvalRequired = approvalRequired || githubApprovalRequired(connector, tool, arguments);
-        String title = (connector == null || connector.isEmpty() ? "Tool" : connector)
+        String title = (tool != null && tool.startsWith("browser_")) ? browserCardTitle(tool)
+                : (connector == null || connector.isEmpty() ? "Tool" : connector)
                 + " / " + (tool == null ? "" : tool)
                 + (approvalRequired ? " - approval required" : "");
         append(title, K_PERMISSION, arguments == null ? "" : arguments,
                 (approvalRequired ? "approval:" : readOnly ? "readonly:" : "write:") + "waiting",
                 requestId);
+        // The card lives in the chat: a browser page on top would hide it and stall the agent.
+        if (agentBrowserVisible()) {
+            returnToBrowser = true;
+            showPage(-1);
+        }
+    }
+
+    /** Reopens the browser an approval card covered, unless the user has gone somewhere else. */
+    private void reopenBrowserAfterApproval(String answeredId) {
+        if (!returnToBrowser) {
+            return;
+        }
+        for (PermissionCard other : permissionCards.values()) {
+            if (!other.settled && !other.requestId.equals(answeredId)) {
+                return; // another approval is still waiting in the chat
+            }
+        }
+        returnToBrowser = false;
+        for (View page : overlayPages) {
+            if (page.getVisibility() == View.VISIBLE) {
+                return;
+            }
+        }
+        showPage(PAGE_BROWSER);
+        // No entry animation: the approved tool may take a screenshot straight away.
+        overlayPages[PAGE_BROWSER].animate().cancel();
+        overlayPages[PAGE_BROWSER].setAlpha(1f);
+        overlayPages[PAGE_BROWSER].setTranslationY(0f);
     }
 
     private void answerPermission(String requestId, String decision) {
         PermissionCard card = permissionCards.get(requestId);
+        reopenBrowserAfterApproval(requestId);
         runBg(() -> {
             String payload = "";
             try {
@@ -6217,6 +6796,13 @@ public class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_VOICE) {
+            if (resultCode == RESULT_OK && data != null) {
+                java.util.List<String> words = data.getStringArrayListExtra(android.speech.RecognizerIntent.EXTRA_RESULTS);
+                if (words != null && !words.isEmpty() && words.get(0) != null) insertDraft(words.get(0));
+            }
+            return;
+        }
         if (requestCode == REQ_PHOTO) {
             if (resultCode == RESULT_OK && data != null && data.getData() != null) {
                 addImage(data.getData(), queryName(data.getData()));
@@ -6368,13 +6954,66 @@ public class MainActivity extends Activity {
     // --- Stop ---------------------------------------------------------------------------------------
 
     /** Send becomes STOP while an answer or command runs: the input keeps what was typed. */
+    private boolean background;
+    private long taskStarted;
+    private boolean taskFailed;
+    private static final int TASK_ALERT = 3842;
+
+    @Override protected void onStart() {
+        super.onStart();
+        background = false;
+        getSystemService(android.app.NotificationManager.class).cancel(TASK_ALERT);
+    }
+
+    @Override protected void onStop() {
+        readAloud.stop();
+        background = true;
+        super.onStop();
+    }
+
+    private void taskAlert(String title) {
+        if (!background || !getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean("task_alerts", false)) return;
+        android.app.NotificationManager manager = getSystemService(android.app.NotificationManager.class);
+        if (!manager.areNotificationsEnabled()) return;
+        manager.createNotificationChannel(new android.app.NotificationChannel("agent_tasks", "Agent tasks",
+                android.app.NotificationManager.IMPORTANCE_DEFAULT));
+        android.app.PendingIntent open = android.app.PendingIntent.getActivity(this, 0,
+                new Intent(this, MainActivity.class), android.app.PendingIntent.FLAG_IMMUTABLE);
+        manager.notify(TASK_ALERT, new android.app.Notification.Builder(this, "agent_tasks")
+                .setSmallIcon(R.drawable.ic_foreground).setContentTitle(title)
+                .setContentIntent(open).setAutoCancel(true).build());
+    }
+
     private void setTurnBusy(boolean on) {
         boolean was = turnBusy;
         turnBusy = on;
+        if (on) { // a long task must not be cut off by the screen timing out
+            getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            readAloud.stop();
+        } else {
+            getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        }
+        if (on && !was) taskFailed = false;
+        if (on && !was) taskStarted = android.os.SystemClock.elapsedRealtime();
+        if (was && !on && !stopPressed && android.os.SystemClock.elapsedRealtime() - taskStarted >= 30000)
+            taskAlert("Task finished");
+        if (on && !was) {
+            homeForNewTurn();
+        }
+        CatPet pet = findViewById(R.id.cat_pet);
+        if (pet != null) {
+            pet.setBusy(on);
+            if (was && !on && !stopPressed && !taskFailed) pet.result(true);
+        }
+        if (browserBridge != null) {
+            // REQ B: a model turn owns the cursor task end (no idle-hide mid-turn);
+            // turn end hides the cursor even if Python's turnDone hook is late.
+            browserBridge.turnBusy(on);
+        }
         applySendMode();
         if (!on) {
             stopThinking(); // whatever the turn's end, no thinking timer may tick on
-            if (was && !stopPressed) {
+            if (was && !stopPressed && !taskFailed) {
                 Sounds.play(this, Sounds.SUCCESS); // a turn that finished: not one the user stopped
             }
         }
@@ -6710,6 +7349,26 @@ public class MainActivity extends Activity {
             return engine == null ? BrowserBridge.unavailable() : engine.screenshot();
         }
 
+        public String browserTapXY(double x, double y) {
+            BrowserBridge engine = BrowserBridge.active();
+            return engine == null ? BrowserBridge.unavailable() : engine.tapXY(x, y);
+        }
+
+        public String browserMouseMove(double x, double y) {
+            BrowserBridge engine = BrowserBridge.active();
+            return engine == null ? BrowserBridge.unavailable() : engine.mouseMove(x, y);
+        }
+
+        public String browserDrag(double x1, double y1, double x2, double y2, long durationMs) {
+            BrowserBridge engine = BrowserBridge.active();
+            return engine == null ? BrowserBridge.unavailable() : engine.drag(x1, y1, x2, y2, durationMs);
+        }
+
+        public String browserKey(String key, long holdMs) {
+            BrowserBridge engine = BrowserBridge.active();
+            return engine == null ? BrowserBridge.unavailable() : engine.key(key, holdMs);
+        }
+
         // A status line, such as "Done": quieter than the reply around it. When the turn
         // made or changed files in the workspace, cards for them follow the status line.
         public void writeStatus(final String text) {
@@ -6898,13 +7557,36 @@ public class MainActivity extends Activity {
         });
     }
 
+    private boolean pixelThinking() {
+        return !"classic".equals(getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .getString(PixelCat.PREF_STYLE, "classic"));
+    }
+
+    /** The mark beside "Thinking…": the classic icon, or the pixel cat (still when motion is off). */
+    private void thinkingIcon() {
+        if (!pixelThinking()) {
+            leadingIcon(workIndicator, R.drawable.ic_thinking, THINK_COLOR(), 13);
+            return;
+        }
+        if (workIndicator.getCompoundDrawables()[0] instanceof PixelCat) {
+            return; // the one-second ticker must not restart it
+        }
+        float density = getResources().getDisplayMetrics().density;
+        PixelCat loader = new PixelCat(canAnimate());
+        int size = Math.round(1.5f * density) * PixelCat.COLUMNS;
+        loader.setBounds(0, 0, size, size);
+        workIndicator.setCompoundDrawablePadding(Math.round(8 * density));
+        workIndicator.setCompoundDrawables(loader, null, null, null);
+    }
+
     private void startThinking() {
+        ((CatPet) findViewById(R.id.cat_pet)).typing(true);
         thinkingSince = System.currentTimeMillis();
         workIndicator.setText("Thinking… 0s");
-        leadingIcon(workIndicator, R.drawable.ic_thinking, THINK_COLOR(), 13);
+        thinkingIcon();
         ticker.removeCallbacks(tick);
         ticker.post(tick);
-        if (canAnimate()) { // a quiet breathing of the label; the ticker still owns text and icon
+        if (canAnimate() && !pixelThinking()) { // a quiet breathing of the label; the ticker still owns text and icon
             if (pulseAnim != null) {
                 pulseAnim.cancel();
             }
@@ -6986,6 +7668,8 @@ public class MainActivity extends Activity {
             }
         }
         if (K_ERROR.equals(kind) && !replaying && !archiveReplay) {
+            taskFailed = true;
+            ((CatPet) findViewById(R.id.cat_pet)).result(false);
             Sounds.play(this, Sounds.ERROR); // live error lines only: replays stay silent
         }
         paint(segment);
@@ -7246,21 +7930,62 @@ public class MainActivity extends Activity {
         }
         boolean empty = chatList == null || chatList.getChildCount() == 0;
         emptyState.setVisibility(empty ? View.VISIBLE : View.GONE);
+        paintHomeLogo();
+        CatPet pet = findViewById(R.id.cat_pet);
+        if (pet != null) {
+            pet.setVisibility(empty ? View.GONE : View.VISIBLE);
+            pet.setBusy(turnBusy);
+        }
         if (empty) { // welcome pieces arrive in a short stagger; the logo floats gently
             if (canAnimate()) {
                 startHomeMotion();
             } else {
                 stopHomeMotion();
             }
-            View welcome = findViewById(R.id.empty_welcome);
+            TextView welcome = findViewById(R.id.empty_welcome);
+            welcome.setText(greeting());
             View provider = findViewById(R.id.empty_provider);
-            enterView(welcome, 6, Motion.SMALL);
+            enterView(welcome, 6, Motion.ENTRANCE);
+            View logo = findViewById(R.id.empty_logo);
+            if (logo != null && canAnimate()) { // the logo pops in with a small spring
+                logo.setScaleX(0.4f);
+                logo.setScaleY(0.4f);
+                logo.animate().scaleX(1f).scaleY(1f).setDuration(520)
+                        .setInterpolator(new android.view.animation.OvershootInterpolator(2.2f)).start();
+            }
             if (provider != null) {
-                provider.postDelayed(() -> enterView(provider, 6, Motion.SMALL), 60);
+                provider.postDelayed(() -> enterView(provider, 6, Motion.ENTRANCE), 120);
             }
         } else {
             stopHomeMotion();
         }
+    }
+
+    /** The grey pixel cat on the home screen; still when motion is off. */
+    private void paintHomeLogo() {
+        String chosen = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .getString(PixelCat.PREF_STYLE, "classic");
+        PixelCat.look = "classic".equals(chosen) ? "pixel" : chosen; // classic keeps the grey cat
+        ImageView logo = findViewById(R.id.empty_logo);
+        if (logo == null) {
+            return;
+        }
+        logo.invalidate();
+        boolean moving = Motion.enabled(this);
+        if (!(logo.getDrawable() instanceof PixelCat) || logo.getTag() != (Object) moving) {
+            logo.setTag(moving);
+            logo.setImageDrawable(new PixelCat(moving));
+        }
+        logo.setOnClickListener(v -> { // a tap pets the big cat
+            ((PixelCat) logo.getDrawable()).pet(900);
+            logo.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY);
+            if (Motion.enabled(this)) {
+                logo.setScaleX(.86f);
+                logo.setScaleY(.86f);
+                logo.animate().scaleX(1f).scaleY(1f).setDuration(420)
+                        .setInterpolator(new android.view.animation.OvershootInterpolator(3f)).start();
+            }
+        });
     }
 
     /** The home logo drifts a few dp up and down; only when motion is on. */
@@ -7279,7 +8004,7 @@ public class MainActivity extends Activity {
         floatAnim.setInterpolator(new android.view.animation.AccelerateDecelerateInterpolator());
         floatAnim.addUpdateListener(a -> {
             float t = (float) a.getAnimatedValue();
-            logo.setTranslationY((float) Math.sin(t * Math.PI) * 4f);
+            logo.setTranslationY((float) Math.sin(t * Math.PI) * dip(6));
         });
         floatAnim.start();
     }
@@ -7320,6 +8045,9 @@ public class MainActivity extends Activity {
         line.setLineSpacing(0f, 1.4f);
         line.setPadding(0, dip(2), 0, 0);
         line.setContentDescription("Status: " + text);
+        if (text.startsWith("Done")) { // a normal finish stays quiet: see Reply details
+            line.setVisibility(View.GONE);
+        }
         line.setOnClickListener(v -> {
             boolean open = line.getMaxLines() == 1;
             line.setMaxLines(open ? 12 : 1);
@@ -7372,8 +8100,20 @@ public class MainActivity extends Activity {
         row.addView(iconAction(R.drawable.ic_more, "Reply actions", MUTED_COLOR(), v -> {
             PopupMenu menu = new PopupMenu(this, v);
             menu.getMenu().add("Share");
+            menu.getMenu().add(readAloud.speaking() ? "Stop reading" : "Read aloud");
+            final String details = lastDoneStatus();
+            if (details != null) {
+                menu.getMenu().add("Reply details");
+            }
             menu.setOnMenuItemClickListener(item -> {
-                if ("Share".equals(item.getTitle().toString())) {
+                if ("Read aloud".equals(item.getTitle().toString())) {
+                    readAloud.speak(this, reply);
+                } else if ("Stop reading".equals(item.getTitle().toString())) {
+                    readAloud.stop();
+                } else if ("Reply details".equals(item.getTitle().toString())) {
+                    Dialogs.newBuilder(this).setTitle("Reply details").setMessage(details)
+                            .setPositiveButton("Close", null).show();
+                } else if ("Share".equals(item.getTitle().toString())) {
                     android.content.Intent send = new android.content.Intent(android.content.Intent.ACTION_SEND);
                     send.setType("text/plain");
                     send.putExtra(android.content.Intent.EXTRA_TEXT, reply);
@@ -7383,7 +8123,39 @@ public class MainActivity extends Activity {
             });
             menu.show();
         }));
+        for (int i = 0; i < row.getChildCount(); i++) { // 18dp glyphs in 40dp targets
+            View icon = row.getChildAt(i);
+            icon.setPadding(dip(11), dip(11), dip(11), dip(11));
+            icon.setLayoutParams(new LinearLayout.LayoutParams(dip(40), dip(40)));
+        }
+        row.setTranslationX(-dip(11)); // the first glyph lines up with the reply text
+        if (canAnimate()) { // the icons pop in one after another
+            for (int i = 0; i < row.getChildCount(); i++) {
+                final View icon = row.getChildAt(i);
+                icon.setAlpha(0f);
+                icon.setScaleX(.3f);
+                icon.setScaleY(.3f);
+                icon.animate().alpha(1f).scaleX(1f).scaleY(1f).setStartDelay(90L * i)
+                        .setDuration(Motion.ENTRANCE)
+                        .setInterpolator(new android.view.animation.OvershootInterpolator(2.4f))
+                        .withEndAction(() -> icon.animate().setStartDelay(0)).start();
+            }
+        }
         return row;
+    }
+
+    /** The latest "Done" line: time, model and token counts. */
+    private String lastDoneStatus() {
+        synchronized (SEGMENTS) {
+            java.util.Iterator<String[]> iterator = SEGMENTS.descendingIterator();
+            while (iterator.hasNext()) {
+                String[] segment = iterator.next();
+                if (K_STATUS.equals(segment[1]) && segment[0].startsWith("Done")) {
+                    return segment[0];
+                }
+            }
+        }
+        return null;
     }
 
     /** One 24dp icon action with a 48dp touch target and a content description. */
@@ -7477,6 +8249,12 @@ public class MainActivity extends Activity {
             if (!K_REPLY_ACTIONS.equals(segment[1])) {
                 enterView(view, 6, Motion.SMALL);
             }
+            if (K_ECHO.equals(segment[1]) && canAnimate()) { // the sent message pops from the right
+                view.setPivotX(chatList.getWidth() - chatList.getPaddingRight() * 2);
+                view.setScaleX(.7f);
+                view.setScaleY(.7f);
+                view.animate().scaleX(1f).scaleY(1f);
+            }
         }
         // Chat content stays still while reading, selecting and streaming.
     }
@@ -7516,27 +8294,24 @@ public class MainActivity extends Activity {
         ActivityGroup() {
             super(MainActivity.this);
             setOrientation(LinearLayout.VERTICAL);
-            setBackground(cardBackdrop());
-            setElevation(dip(2));
-            setPadding(dip(6), dip(1), dip(6), dip(2));
-            open = false; // Activity starts as one slim line; failures may opt into opening it
+            // one quiet line with no box around it: the details are one tap away
+            open = false; // failures may opt into opening it
             LinearLayout headRow = new LinearLayout(MainActivity.this);
             headRow.setOrientation(LinearLayout.HORIZONTAL);
             headRow.setGravity(Gravity.CENTER_VERTICAL);
-            headRow.setMinimumHeight(dip(20));
-            headRow.setPadding(0, 0, 0, 0);
+            headRow.setMinimumHeight(dip(36));
             headRow.setOnClickListener(v -> toggle());
-            headRow.setContentDescription("Tool activity; tap to expand or collapse");
-            arrow = tintedIcon(R.drawable.ic_chevron_right, MUTED_COLOR(), 10);
-            LinearLayout.LayoutParams ap = new LinearLayout.LayoutParams(dip(10), dip(10));
-            headRow.addView(arrow, ap);
-            head = monoText(11, MUTED_COLOR());
+            head = new TextView(MainActivity.this);
+            head.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+            head.setTextColor(MUTED_COLOR());
             head.setSingleLine(true);
             head.setEllipsize(android.text.TextUtils.TruncateAt.END);
-            LinearLayout.LayoutParams hp = new LinearLayout.LayoutParams(0,
-                    ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-            hp.setMargins(dip(4), 0, 0, 0);
-            headRow.addView(head, hp);
+            headRow.addView(head, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            arrow = tintedIcon(R.drawable.ic_chevron_right, MUTED_COLOR(), 12);
+            LinearLayout.LayoutParams ap = new LinearLayout.LayoutParams(dip(12), dip(12));
+            ap.setMargins(dip(4), 0, 0, 0);
+            headRow.addView(arrow, ap);
             addView(headRow);
             rows = new LinearLayout(MainActivity.this);
             rows.setOrientation(LinearLayout.VERTICAL);
@@ -7546,7 +8321,28 @@ public class MainActivity extends Activity {
             applyAll();
         }
 
+        /** Reasoning alone opens in a sheet; a run with tools folds open in place. */
+        private boolean thoughtsOnly() {
+            for (int i = 0; i < rows.getChildCount(); i++) {
+                if (!((ToolCard) rows.getChildAt(i)).st.thinking()) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
         void toggle() {
+            if (thoughtsOnly()) {
+                StringBuilder all = new StringBuilder();
+                for (int i = 0; i < rows.getChildCount(); i++) {
+                    if (all.length() > 0) {
+                        all.append("\n\n");
+                    }
+                    all.append(((ToolCard) rows.getChildAt(i)).st.thinkingText());
+                }
+                showThoughts(all.toString());
+                return;
+            }
             open = !open;
             applyAll();
         }
@@ -7600,13 +8396,16 @@ public class MainActivity extends Activity {
             }
             StringBuilder text;
             if (tools == 0) {
-                text = new StringBuilder("Activity · ").append(think)
-                        .append(think == 1 ? " thinking block" : " thinking blocks");
+                double took = 0;
+                for (int i = 0; i < rows.getChildCount(); i++) {
+                    took += ((ToolCard) rows.getChildAt(i)).st.took;
+                }
+                text = new StringBuilder(took > 0
+                        ? "Thought for " + Math.max(1, Math.round(took)) + "s" : "Thought process");
             } else {
-                text = new StringBuilder("Activity · ").append(tools)
-                        .append(tools == 1 ? " tool call" : " tool calls");
-                if (think > 0) {
-                    text.append(" · ").append(think).append(" thinking");
+                text = new StringBuilder("Used ").append(tools).append(tools == 1 ? " tool" : " tools");
+                if (bad > 0) {
+                    text.append(" · ").append(bad).append(" failed");
                 }
             }
             if (run > 0) {
@@ -7614,6 +8413,7 @@ public class MainActivity extends Activity {
             }
             head.setText(text);
             head.setTextColor(run > 0 ? WARN_COLOR() : bad > 0 ? ERROR_COLOR() : MUTED_COLOR());
+            boolean open = this.open && tools > 0; // reasoning alone never unfolds
             arrow.setImageResource(open ? R.drawable.ic_chevron_down : R.drawable.ic_chevron_right);
             boolean changed = rowsExpanded != open;
             rowsExpanded = open;
@@ -7623,6 +8423,54 @@ public class MainActivity extends Activity {
                 // Replay or reduced-motion mode must settle an in-flight fold immediately.
                 Motion.setFolded(rows, open);
             }
+        }
+    }
+
+    /** The model's reasoning in a bottom sheet; back or a tap outside closes it. */
+    private void showThoughts(String thoughts) {
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackground(Glass.surface(this, Theme.RADIUS_CARD, true));
+        root.setClipToOutline(true);
+        root.setPadding(dip(20), dip(16), dip(20), dip(20));
+        TextView title = new TextView(this);
+        title.setText("Thought process");
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        title.setTextColor(TEXT_COLOR());
+        title.setPadding(0, 0, 0, dip(12));
+        root.addView(title);
+        final int cap = Math.round(getResources().getDisplayMetrics().heightPixels * 0.65f);
+        ScrollView scroll = new ScrollView(this) {
+            @Override
+            protected void onMeasure(int width, int height) {
+                super.onMeasure(width, View.MeasureSpec.makeMeasureSpec(cap, View.MeasureSpec.AT_MOST));
+            }
+        };
+        scroll.setVerticalScrollBarEnabled(false);
+        TextView body = new TextView(this);
+        body.setText(thoughts);
+        body.setTextSize(TypedValue.COMPLEX_UNIT_SP, Math.max(13, FONT_SIZES[fontIndex] - 1));
+        body.setTextColor(MUTED_COLOR());
+        body.setLineSpacing(0f, 1.35f);
+        body.setTextIsSelectable(true);
+        scroll.addView(body);
+        root.addView(scroll);
+        android.app.Dialog sheet = new android.app.Dialog(this);
+        sheet.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE);
+        sheet.setContentView(root);
+        sheet.show();
+        if (Motion.enabled(this)) { // the panel slides up into place
+            root.setTranslationY(dip(240));
+            root.setAlpha(0f);
+            root.animate().translationY(0f).alpha(1f).setDuration(Motion.ENTRANCE)
+                    .setInterpolator(Motion.EASE).start();
+        }
+        android.view.Window window = sheet.getWindow();
+        if (window != null) {
+            window.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(0));
+            window.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            window.setGravity(Gravity.BOTTOM);
         }
     }
 
@@ -8579,6 +9427,7 @@ public class MainActivity extends Activity {
 
     @Override
     public void onBackPressed() {
+        if (closingConnectorPage != null) return;
         // The browser walks its own history before the back key closes the page.
         if (overlayPages[PAGE_BROWSER] != null
                 && overlayPages[PAGE_BROWSER].getVisibility() == View.VISIBLE
@@ -8588,7 +9437,7 @@ public class MainActivity extends Activity {
         }
         for (View page : overlayPages) {
             if (page != null && page.getVisibility() == View.VISIBLE) {
-                showPage(-1);
+                showPage(page == overlayPages[6] ? 2 : -1);
                 return;
             }
         }
@@ -8647,6 +9496,7 @@ public class MainActivity extends Activity {
         if (githubDeviceFlow != null) {
             githubDeviceFlow.close(false); // leave the server-side grant retryable after rotation
         }
+        readAloud.close();
         stopHomeMotion();
         ticker.removeCallbacks(subagentTick);
         terminalTicker.removeCallbacks(terminalTick);
@@ -9911,6 +10761,10 @@ public class MainActivity extends Activity {
                 }
             });
         }
+        ImageView home = findViewById(R.id.browser_home);
+        if (home != null) {
+            home.setOnClickListener(v -> browserHome());
+        }
         ImageView reload = findViewById(R.id.browser_reload);
         if (reload != null) {
             reload.setOnClickListener(v -> browserReloadOrGo());
@@ -9924,6 +10778,8 @@ public class MainActivity extends Activity {
         WebSettings settings = browserView.getSettings();
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
+        // browser_click is a script click, not a finger: without this, videos it opens never start.
+        settings.setMediaPlaybackRequiresUserGesture(false);
         settings.setUseWideViewPort(true);
         settings.setLoadWithOverviewMode(true);
         settings.setSupportZoom(true);
@@ -10054,7 +10910,35 @@ public class MainActivity extends Activity {
             browserEmpty.setText("Search or type a URL");
             browserEmpty.setVisibility(View.VISIBLE);
         }
+        paintBrowserPage();
         paintBrowserReload();
+    }
+
+    /**
+     * The browser is edge to edge with a flat, opaque bar. Background and controls are painted
+     * together on every open, so light controls can never sit on an unpainted white window.
+     */
+    private void paintBrowserPage() {
+        android.view.ViewGroup page = findViewById(R.id.page_browser);
+        if (page == null) {
+            return;
+        }
+        page.setPadding(0, 0, 0, 0);
+        page.setBackgroundColor(BG0());
+        View bar = page.getChildAt(0);
+        bar.setBackgroundColor(Theme.SURFACE);
+        bar.setClipToOutline(false);
+        bar.setElevation(0);
+        ImageView back = findViewById(R.id.back_browser);
+        if (back != null) {
+            back.setColorFilter(TEXT_COLOR());
+        }
+        if (browserUrl != null) {
+            browserUrl.setTextColor(TEXT_COLOR());
+            browserUrl.setHintTextColor(MUTED_COLOR());
+            browserUrl.setBackground(searchWell());
+            browserUrl.setPadding(dip(Theme.SPACE_M), 0, dip(Theme.SPACE_M), 0);
+        }
     }
 
     /** Focuses the address bar and raises the keyboard (the empty/error hint was tapped). */
@@ -10122,6 +11006,32 @@ public class MainActivity extends Activity {
         browserView.loadUrl(url);
     }
 
+    /** Back to the search page, whatever the browser was showing. */
+    private void browserHome() {
+        if (browserView == null || browserUrl == null) {
+            return;
+        }
+        browserUrl.setText(BROWSER_HOME);
+        browserUrl.clearFocus();
+        hideKeyboard(browserUrl);
+        if (browserEmpty != null) {
+            browserEmpty.setVisibility(View.GONE);
+        }
+        browserView.loadUrl(BROWSER_HOME);
+    }
+
+    /** With the setting on, a new message starts from the search page, not the last site. */
+    private void homeForNewTurn() {
+        if (!getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(PREF_BROWSER_HOME, false)
+                || browserView == null) {
+            return;
+        }
+        String current = browserView.getUrl();
+        if (current != null && !"about:blank".equals(current) && !BROWSER_HOME.equals(current)) {
+            browserHome();
+        }
+    }
+
     /** The reload button: reloads the current page, or loads a different address typed in the bar. */
     private void browserReloadOrGo() {
         if (browserView == null) {
@@ -10140,6 +11050,10 @@ public class MainActivity extends Activity {
     }
 
     private void showBrowserUrl(String url) {
+        if (browserUrl != null && "about:blank".equals(url) && !browserUrl.hasFocus()) {
+            browserUrl.setText(""); // show the hint, not an internal address
+            return;
+        }
         if (browserUrl == null || url == null || url.isEmpty() || browserUrl.hasFocus()) {
             paintBrowserReload();
             return; // the user is editing: never overwrite the bar under their cursor

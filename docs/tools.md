@@ -56,6 +56,7 @@ allow-for-chat). Blocked in Plan mode.
 | `web_fetch` | Anthropic web_fetch | `url`, `max_chars` | ask once per chat | allowed | ~110 |
 | `browser_open` / `browser_read` / `browser_click` / `browser_type` | model browser control | `url`; `max_chars`; `ref`; `ref`, `text`, `clear`, `submit` | one Browser row, ask once per chat; sensitive actions ask every time | read only | ~700 total |
 | `browser_scroll` / `browser_back` / `browser_screenshot` | model browser control | `direction`, `amount_px`, optional `ref`; none; none | same Browser row; screenshot is read-only | scroll/back blocked; screenshot allowed | ~250 total |
+| `browser_tap_xy` / `browser_mouse_move` / `browser_drag` / `browser_key` | coordinate browser control (canvas-capable) | `x`, `y`; `x`, `y`; `x1`, `y1`, `x2`, `y2`, `duration_ms` (300, 50..5000); `key`, `hold_ms` (60, 0..5000) | same Browser row; first coordinate action per page asks (Allow once only); password pages ask every time | blocked | ~450 total (deferred behind tool_search) |
 | `web_search` | vendor web search | `query`, `max_results` (5, max 8) | ask once per chat (needs setup) | allowed | ~100 |
 | `memory` | Anthropic memory_20250818 | `command`, `path`, `file_text`/`old_str`/`new_str`/`insert_line`/`new_path` | ask once per chat; OFF by default | `view` only | ~200 |
 | `image_generation` | OpenAI Images API | `prompt`, `model` (`gpt-image-1`), `size` | ask before each generation; OFF by default; provider must support `/images/generations` | blocked | ~100 |
@@ -80,7 +81,7 @@ results, cards, history and crash output pass through `bridge.redact`.
 
 ## Browser safety
 
-The browser tools drive the existing hardened in-app WebView through `evaluateJavascript` only;
+The DOM browser tools drive the existing hardened in-app WebView through `evaluateJavascript` only;
 there is no JavascriptInterface. `browser_read` returns page text and numbered `gN:eM` element refs
 inside an explicit untrusted-data wrapper. Navigation increments the generation, so a stale ref
 fails closed and must be refreshed with `browser_read`. Password values are never extracted or
@@ -93,6 +94,22 @@ only and is not satisfied by Allow for chat. Unknown metadata also asks. The bro
 cancels pending operations, completes their waiters, stops loading, and hides the native cursor.
 Screenshots draw only the WebView (with a PixelCopy fallback), save under app-private workspace
 `browser_screenshots/`, and never include the cursor overlay. No storage permission is added.
+
+Coordinate controls (`browser_tap_xy`, `browser_mouse_move`, `browser_drag`, `browser_key`) take
+`browser_screenshot` PIXELS (the returned width x height). The bridge records the last shot's
+scaled dims, view dims, generation and URL, and maps by a pure per-axis scale
+`vx = sx * viewW / shotW` (no density/zoom term: the capture bitmap already is view pixels).
+Input is native: finger DOWN/UP MotionEvents for tap and drag (interpolated MOVE chain, ~16 ms
+steps, cap 120), ACTION_HOVER_MOVE + TOOL_TYPE_MOUSE via dispatchGenericMotionEvent for hover
+(documented ACTION_MOVE fallback), and keyCode-table / KeyCharacterMap KeyEvents with real hold
+timing for keys. Missing, stale-generation, wrong-URL, out-of-bounds (rejected, never clamped) or
+aspect-resized (>1%, keyboard/rotation) shots fail closed with a "take a new browser_screenshot"
+error. A cancelled gesture dispatches exactly one ACTION_CANCEL (keys release with ACTION_UP);
+no UI-thread sleeps. Canvas pixels carry no DOM metadata, so the FIRST coordinate action per
+generation+URL takes the Allow-once-only approval card; a password input anywhere on the page
+makes EVERY coordinate action ask, and browser_key asks every time while a password field is
+focused (the probe reads activeElement tag/type only, never a value). Results echo only
+model-supplied arguments plus settled url/title/generation, untrusted-framed and redacted.
 
 Host tests: `tools/test_android_tools.py` (bash persistence/truncation/timeout, text_editor
 edge cases and path escapes, apply_patch rollback, memory caps/traversal/redaction, web_fetch

@@ -1,39 +1,39 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <style name="AppTheme" parent="android:Theme.Material.NoActionBar">
-        <item name="android:windowBackground">#11111B</item>
-        <item name="android:statusBarColor">#11111B</item>
-        <item name="android:navigationBarColor">#11111B</item>
-        <item name="android:colorAccent">#B69CFF</item>
+        <item name="android:windowBackground">#141414</item>
+        <item name="android:statusBarColor">#141414</item>
+        <item name="android:navigationBarColor">#141414</item>
+        <item name="android:colorAccent">#E4E4E4</item>
         <item name="android:alertDialogTheme">@style/AppDialog</item>
         <item name="android:dialogTheme">@style/AppDialog</item>
         <item name="android:popupMenuStyle">@style/AppPopup</item>
     </style>
     <style name="AppDialog" parent="@android:style/Theme.Material.Dialog.Alert">
-        <item name="android:colorAccent">#B69CFF</item>
+        <item name="android:colorAccent">#E4E4E4</item>
         <!-- the dialog's own text tokens (Theme.java): title, message, fields -->
-        <item name="android:textColorPrimary">#F5F3FF</item>
-        <item name="android:textColorSecondary">#A5A1B8</item>
-        <item name="android:colorBackground">#1B1B2A</item>
+        <item name="android:textColorPrimary">#EDEDED</item>
+        <item name="android:textColorSecondary">#A0A0A0</item>
+        <item name="android:colorBackground">#1E1E1E</item>
         <item name="android:windowAnimationStyle">@style/DialogMotion</item>
     </style>
     <!-- The light variant, applied in MainActivity.onCreate when the app is set to Light or
          System (day) and Android chooses its light widget and dialog styling. -->
     <style name="AppThemeLight" parent="android:Theme.Material.Light.NoActionBar">
-        <item name="android:windowBackground">#FAFAF8</item>
-        <item name="android:statusBarColor">#FAFAF8</item>
-        <item name="android:navigationBarColor">#FAFAF8</item>
-        <item name="android:colorAccent">#6D28D9</item>
+        <item name="android:windowBackground">#FFFFFF</item>
+        <item name="android:statusBarColor">#FFFFFF</item>
+        <item name="android:navigationBarColor">#FFFFFF</item>
+        <item name="android:colorAccent">#222222</item>
         <item name="android:alertDialogTheme">@style/AppDialogLight</item>
         <item name="android:dialogTheme">@style/AppDialogLight</item>
         <item name="android:popupMenuStyle">@style/AppPopupLight</item>
     </style>
     <style name="AppDialogLight" parent="@android:style/Theme.Material.Light.Dialog.Alert">
-        <item name="android:colorAccent">#6D28D9</item>
+        <item name="android:colorAccent">#222222</item>
         <!-- the dialog's own text tokens (Theme.java): title, message, fields -->
         <item name="android:textColorPrimary">#1A1A1A</item>
-        <item name="android:textColorSecondary">#5F6672</item>
-        <item name="android:colorBackground">#F1F0EE</item>
+        <item name="android:textColorSecondary">#636363</item>
+        <item name="android:colorBackground">#F7F7F7</item>
         <item name="android:windowAnimationStyle">@style/DialogMotion</item>
     </style>
     <!-- Popup menus (top-bar overflow, attach, archive rows): the app panel, not the
